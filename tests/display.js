@@ -159,7 +159,8 @@ const only = process.argv[2] || "";
     // --- From the start page: a page tab with the screen, and the session toolbar of an RDP session.
     await page.goto(BASE + "/?open=" + rdp.id, { waitUntil: "networkidle" });
     await sleep(2500);
-    const tabFrame = page.frames().find(f => /\/display\/.+\/screen/.test(f.url()));
+    // By the connection: a tab of another one (restored from an earlier run) may be open beside it.
+    const tabFrame = page.frames().find(f => f.url().includes("/display/" + rdp.id + "/screen"));
     check("RDP: opening it shows the screen in a tab, without Guacamole", [!!tabFrame, page.frames().some(f => /guacamole/.test(f.url()))], [true, false]);
     if (tabFrame) {
       await waitFrames(tabFrame, 3);

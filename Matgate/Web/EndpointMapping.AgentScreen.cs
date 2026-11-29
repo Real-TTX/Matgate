@@ -340,6 +340,7 @@ public static partial class EndpointMapping
                     : "{fps} fps (at most {limit}), round trip {rtt} ms, {kbps} kbit/s, {agent} ms per picture on the machine, encoder: {encoder}",
                 fullscreen = de ? "Vollbild" : "Full screen",
                 pasting = de ? "Füge ein ..." : "Pasting ...",
+                filesWaiting = de ? "Die Verbindung war weg - die Dateien gehen rein, sobald sie wieder steht." : "The connection was gone - the files go in once it is back.",
                 clipFailed = de ? "Die Zwischenablage des Rechners hat das nicht angenommen." : "The machine's clipboard did not take this.",
                 clipFiles = de ? "Auf dem Rechner kopierte Dateien" : "Files copied on the machine",
                 download = de ? "Herunterladen" : "Download",

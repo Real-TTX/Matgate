@@ -300,6 +300,9 @@ public static class AgentScreenPage
             let ended = false;
             let retry = 0;
             let retryTimer = 0;
+            // Files picked while the connection was away (on a phone the file picker puts the page in the
+            // background, and the connection may not survive that): they go in once the session is back.
+            let waitingFiles = null;
             const send = (op, data, payload) => {
                 if (socket && socket.readyState === WebSocket.OPEN) {
                     socket.send(encodeFrame(op, data || {}, payload));
@@ -884,6 +887,11 @@ public static class AgentScreenPage
                         padAvailability = kind === 'agent' && typeof data.gamepad === 'string' ? data.gamepad : '';
                         onDevicesKnown();
                         window.setTimeout(notifyShell, 0);
+                        if (waitingFiles && clipFiles) {
+                            const files = waitingFiles;
+                            waitingFiles = null;
+                            window.setTimeout(() => uploadFiles(files, 'files'), 300);
+                        }
                         if (kind === 'agent') {
                             // Whether this agent knows its windows: it answers, or it does not.
                             send('screen.windows', {});
@@ -3277,6 +3285,12 @@ public static class AgentScreenPage
                 pasteFiles: files => {
                     if (!clipFiles || !files || !files.length) {
                         return false;
+                    }
+                    if (!socket || socket.readyState !== WebSocket.OPEN) {
+                        waitingFiles = Array.from(files);
+                        // In the notice over the picture: the status line tells of the connection meanwhile.
+                        showNotice(text.filesWaiting);
+                        return true;
                     }
                     uploadFiles(Array.from(files), 'files');
                     return true;

@@ -9836,6 +9836,34 @@ public sealed partial class HtmlViews
                     }
                 };
 
+                // The device's file picker for a screen tab. One input in the page (iOS opens the picker only for an
+                // input that is part of it, and only from the tap itself); what is picked goes to the tab it was picked
+                // for, looked up again then - the session may have reconnected meanwhile.
+                let screenFilePicker = null;
+                function pickFilesForScreen(shellTab) {
+                    if (!screenFilePicker) {
+                        screenFilePicker = document.createElement('input');
+                        screenFilePicker.type = 'file';
+                        screenFilePicker.multiple = true;
+                        screenFilePicker.className = 'hidden';
+                        screenFilePicker.setAttribute('data-screen-file-picker', '');
+                        document.body.appendChild(screenFilePicker);
+                        screenFilePicker.addEventListener('change', () => {
+                            const files = Array.from(screenFilePicker.files || []);
+                            const target = screenFilePicker.target;
+                            screenFilePicker.value = '';
+                            const screenApi = target ? agentScreenOf(target)?.api : null;
+                            if (files.length && screenApi) {
+                                // The page says how it went in its status (pasting, waiting for the connection).
+                                screenApi.pasteFiles(files);
+                            }
+                        });
+                    }
+
+                    screenFilePicker.target = shellTab;
+                    screenFilePicker.click();
+                }
+
                 function addAgentScreenActions(shellTab) {
                     const screen = agentScreenOf(shellTab);
                     // Looked up at the time of the click: the page may have loaded (or reloaded) since.
@@ -9974,6 +10002,18 @@ public sealed partial class HtmlViews
                         },
                         '',
                         true));
+
+                    // Files of this device into the session, as with Guacamole - on a phone the only way at all: they go
+                    // onto the machine's clipboard as real files and are pasted where the session is (an open folder,
+                    // the desktop). Where the session cannot take files (VNC) there is no such button.
+                    if (screen.api && typeof screen.api.canPasteFiles === 'function' && screen.api.canPasteFiles()) {
+                        addTabAction('upload', createTabActionButton(
+                            actionIcons.upload,
+                            uiText.xferUpload || 'Send files to the session',
+                            () => pickFilesForScreen(shellTab),
+                            '',
+                            true));
+                    }
 
                     if (sessionPrefs.ctrlAltDelHotkey) {
                         addTabAction('cad', createTabActionButton(
