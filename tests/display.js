@@ -163,8 +163,10 @@ const only = process.argv[2] || "";
     const tabFrame = page.frames().find(f => f.url().includes("/display/" + rdp.id + "/screen"));
     check("RDP: opening it shows the screen in a tab, without Guacamole", [!!tabFrame, page.frames().some(f => /guacamole/.test(f.url()))], [true, false]);
     if (tabFrame) {
-      await waitFrames(tabFrame, 3);
-      check("RDP: the picture arrives there", (await frames(tabFrame)) >= 3, true);
+      // One picture is enough: on a quiet desktop xrdp often sends the whole screen in one or two updates - more only
+      // when the session changes its size on the way. What counts is that the desktop is on it.
+      await waitFrames(tabFrame, 1);
+      check("RDP: the picture arrives there", (await frames(tabFrame)) >= 1 && (await picture(tabFrame)).content, true);
       for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.querySelector("#connection-tab-actions [data-action='resolution']"))); i++) { await sleep(300); }
       const actions = await page.evaluate(() => [...document.querySelectorAll("#connection-tab-actions [data-action]")].map(x => x.dataset.action));
       check("RDP: the session toolbar steers it (no agent overview, but sound)", [["fullscreen", "resolution", "sound", "clipboard", "disconnect"].every(a => actions.includes(a)), actions.includes("agent-overview")], [true, false]);

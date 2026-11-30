@@ -128,7 +128,7 @@ public sealed class DriveTests : IDisposable
             (status, _) = Request(0x00, 0, Create("\\C:\\Windows\\win.ini", 0x80000000, 1, 0x40));
             Assert.Equal(0xC0000022u, status);
             (status, _) = Request(0x00, 0, Create("\\fehlt.txt", 0x80000000, 1, 0x40));
-            Assert.Equal(0xC0000034u, status);
+            Assert.Equal(0xC000000Fu, status);
         }
         finally
         {

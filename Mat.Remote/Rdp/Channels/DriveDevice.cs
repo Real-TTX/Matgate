@@ -23,7 +23,10 @@ internal sealed class DriveDevice
     private const uint StatusInvalidHandle = 0xC0000008;
     private const uint StatusInvalidParameter = 0xC000000D;
     private const uint StatusAccessDenied = 0xC0000022;
-    private const uint StatusObjectNameNotFound = 0xC0000034;
+    // A file that is not there. STATUS_NO_SUCH_FILE, not STATUS_OBJECT_NAME_NOT_FOUND: that is what FreeRDP and mstsc answer,
+    // and xrdp only reads this one as "does not exist" (to look a name up before creating it) - anything else is an I/O
+    // error there, and no file could ever be created on the drive. Windows takes it the same way.
+    private const uint StatusNoSuchFile = 0xC000000F;
     private const uint StatusObjectNameCollision = 0xC0000035;
     private const uint StatusObjectPathNotFound = 0xC000003A;
     private const uint StatusSharingViolation = 0xC0000043;
@@ -272,7 +275,7 @@ internal sealed class DriveDevice
 
             if (disposition is FileOpen or FileOverwrite)
             {
-                reply.Fail(StatusObjectNameNotFound, MajorCreate);
+                reply.Fail(StatusNoSuchFile, MajorCreate);
                 return;
             }
 
@@ -360,7 +363,7 @@ internal sealed class DriveDevice
         FileSystemInfo info = file.IsDirectory ? new DirectoryInfo(file.Path) : new FileInfo(file.Path);
         if (!info.Exists)
         {
-            reply.Fail(StatusObjectNameNotFound, MajorQueryInformation);
+            reply.Fail(StatusNoSuchFile, MajorQueryInformation);
             return;
         }
 
@@ -718,7 +721,7 @@ internal sealed class DriveDevice
     private static uint StatusOf(Exception exception) => exception switch
     {
         UnauthorizedAccessException => StatusAccessDenied,
-        FileNotFoundException => StatusObjectNameNotFound,
+        FileNotFoundException => StatusNoSuchFile,
         DirectoryNotFoundException => StatusObjectPathNotFound,
         IOException io when (io.HResult & 0xFFFF) is 32 or 33 => StatusSharingViolation,
         IOException io when (io.HResult & 0xFFFF) is 39 or 112 => StatusDiskFull,
