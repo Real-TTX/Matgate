@@ -191,6 +191,45 @@ public sealed class WebsiteSiteService(ILogger<WebsiteSiteService> logger)
 
         internal DateTimeOffset LastUsed { get; set; } = DateTimeOffset.UtcNow;
 
+        // Until when the website is open at most: the end of the capped sign-in sessions that opened it (SsoSessions.CapEnd). Once a
+        // session without such an end used it, it has none - the site is the user's, shared by the user's sessions.
+        private readonly object _limitGate = new();
+        private DateTimeOffset? _until;
+        private bool _unbounded;
+
+        public void LimitTo(DateTimeOffset? end)
+        {
+            lock (_limitGate)
+            {
+                if (end is null)
+                {
+                    _unbounded = true;
+                    _until = null;
+                }
+                else if (!_unbounded)
+                {
+                    _until = _until is { } until && until > end ? until : end;
+                }
+            }
+        }
+
+        // The limit of the website a page of this one led to (another address of the same connection).
+        public void LimitLike(Site other)
+        {
+            lock (other._limitGate)
+            {
+                LimitTo(other._unbounded ? null : other._until);
+            }
+        }
+
+        public bool Expired(DateTimeOffset now)
+        {
+            lock (_limitGate)
+            {
+                return _until is { } until && until <= now;
+            }
+        }
+
         // A ticket the shell puts into the address it opens: good once, and not for long.
         public string Ticket()
         {
@@ -249,7 +288,19 @@ public sealed class WebsiteSiteService(ILogger<WebsiteSiteService> logger)
         }
     }
 
-    public bool TryGet(string label, out Site site) => _sites.TryGetValue(label, out site!);
+    // The website under this label - not one whose sign-in session has ended (Site.LimitTo): that one goes now.
+    public bool TryGet(string label, out Site site)
+    {
+        if (_sites.TryGetValue(label, out site!) && site.Expired(DateTimeOffset.UtcNow))
+        {
+            var expired = site;
+            Forget(candidate => ReferenceEquals(candidate, expired));
+            site = null!;
+            return false;
+        }
+
+        return site is not null;
+    }
 
     public void ForgetServer(Guid serverId) => Forget(site => site.ServerId == serverId);
 
@@ -633,6 +684,7 @@ public sealed class WebsiteSiteService(ILogger<WebsiteSiteService> logger)
     {
         var site = Open(from.UserId, server, address);
         site.ShellOrigin = from.ShellOrigin;
+        site.LimitLike(from);
         return EnterAddress(context, site, address.PathAndQuery + address.Fragment);
     }
 

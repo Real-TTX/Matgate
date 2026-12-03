@@ -122,6 +122,8 @@ public static partial class EndpointMapping
 
             if (!running.Screen.Completion.IsCompleted)
             {
+                // Now it belongs to the session viewing it (SsoSessions.Origin).
+                running.SignIn = SsoSessions.OriginOf(context.User);
                 browser.Post(new AgentFrame { Kind = "evt", Op = "screen.ready", Data = running.Screen.Describe() });
                 var mine = running.Take(browser.Post);
                 running.Screen.Post("screen.config", new System.Text.Json.Nodes.JsonObject
@@ -161,6 +163,7 @@ public static partial class EndpointMapping
         screen.UserId = user.Id;
         screen.OnEvent = browser.Post;
         var held = new DisplayBridge.HeldScreen(screen, user.Id, id);
+        held.SignIn = SsoSessions.OriginOf(context.User);
         var handedOver = false;
         try
         {

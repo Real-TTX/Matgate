@@ -527,3 +527,128 @@ public sealed class SsoSessionTests : IDisposable
         public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
     }
 }
+
+// What a back-channel logout takes along: exactly the session or person it names, also after a restart.
+public sealed class EndedByTests : IDisposable
+{
+    private readonly string _data = Path.Combine(Path.GetTempPath(), "matgate-ended-by-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_data))
+        {
+            Directory.Delete(_data, recursive: true);
+        }
+    }
+
+    private SsoSessions Sessions()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Matgate:DataDirectory"] = _data }).Build();
+        var protector = new SecretProtector(configuration, NullLogger<SecretProtector>.Instance);
+        var store = new JsonDataStore(configuration, new Environment(_data), NullLogger<JsonDataStore>.Instance, protector);
+        return new SsoSessions(store, NullLogger<SsoSessions>.Instance);
+    }
+
+    [Fact]
+    public void Something_left_running_ends_with_its_own_session_and_its_own_person_only()
+    {
+        var origin = new SsoSessions.Origin(SsoProvider.MatIdentity, "person-1", "sid-1");
+
+        Assert.True(origin.EndedBy(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        Assert.True(origin.EndedBy(SsoProvider.MatIdentity, null, "sid-1"));
+        Assert.False(origin.EndedBy(SsoProvider.MatIdentity, "person-1", "sid-2"));
+        Assert.True(origin.EndedBy(SsoProvider.MatIdentity, "person-1", null));
+        Assert.False(origin.EndedBy(SsoProvider.MatIdentity, "person-2", null));
+        Assert.False(origin.EndedBy(SsoProvider.Entra, "person-1", "sid-1"));
+    }
+
+    [Fact]
+    public void A_password_session_has_no_origin()
+    {
+        Assert.Null(SsoSessions.OriginOf(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim("sub", "x")], "test"))));
+    }
+
+    [Fact]
+    public void A_logout_by_sid_names_the_user_also_after_a_restart()
+    {
+        var user = Guid.NewGuid();
+        _ = Sessions().ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", user, capped: true).ToList();
+
+        Assert.Equal([user], Sessions().End(SsoProvider.MatIdentity, "person-1", "sid-1"));
+    }
+
+    [Fact]
+    public void A_connection_that_comes_after_the_end_is_closed_at_once()
+    {
+        var sessions = Sessions();
+        var cookie = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: false), "test"));
+        sessions.End(SsoProvider.MatIdentity, "person-1", "sid-1");
+        var closed = false;
+
+        using var tracked = sessions.Track(cookie, Guid.Empty, () => closed = true);
+
+        Assert.True(closed);
+    }
+
+    private sealed class Environment(string root) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Test";
+
+        public string ApplicationName { get; set; } = "Matgate";
+
+        public string ContentRootPath { get; set; } = root;
+
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+}
+
+// A website under a host name of its own opened by a capped sign-in session ends with that session - unless a session without such
+// an end uses it as well (the site is the user's).
+public sealed class WebsiteLimitTests
+{
+    private static (WebsiteSiteService Sites, WebsiteSiteService.Site Site) Opened()
+    {
+        var sites = new WebsiteSiteService(NullLogger<WebsiteSiteService>.Instance);
+        var server = new ServerEndpoint { Protocol = ServerProtocol.Website, Name = "router", WebsiteUrl = "http://192.0.2.1/" };
+        return (sites, sites.Open(Guid.NewGuid(), server));
+    }
+
+    [Fact]
+    public void A_site_of_a_capped_session_goes_at_its_end()
+    {
+        var (sites, site) = Opened();
+        site.LimitTo(DateTimeOffset.UtcNow.AddSeconds(-1));
+
+        Assert.False(sites.TryGet(site.Label, out _));
+    }
+
+    [Fact]
+    public void Before_its_end_it_is_there()
+    {
+        var (sites, site) = Opened();
+        site.LimitTo(DateTimeOffset.UtcNow.AddHours(1));
+
+        Assert.True(sites.TryGet(site.Label, out var found));
+        Assert.Same(site, found);
+    }
+
+    [Fact]
+    public void A_session_without_an_end_keeps_it_open()
+    {
+        var (sites, site) = Opened();
+        site.LimitTo(null);
+        site.LimitTo(DateTimeOffset.UtcNow.AddSeconds(-1));
+
+        Assert.True(sites.TryGet(site.Label, out _));
+    }
+
+    [Fact]
+    public void The_later_end_of_two_capped_sessions_counts()
+    {
+        var (sites, site) = Opened();
+        site.LimitTo(DateTimeOffset.UtcNow.AddSeconds(-1));
+        site.LimitTo(DateTimeOffset.UtcNow.AddHours(1));
+
+        Assert.True(sites.TryGet(site.Label, out _));
+    }
+}

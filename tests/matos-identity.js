@@ -7,7 +7,8 @@
 //   - a new language and theme keep the session one from MatIdentity (capped, ended by it);
 //   - MatIdentity's "sign out everywhere" reaches Matgate (back-channel logout): a live SSH terminal closes at once, and the session
 //     ends at its next request;
-//   - signing out in Matgate ends the session at MatIdentity too (end-session): the next view asks for the password again;
+//   - signing out in Matgate ends the session at MatIdentity too (end-session): MatIdentity ends that one session (by sid), a second
+//     browser of the same person keeps its terminal and session, and the next view asks for the password again;
 //   - a token of MatIdentity (client credentials) is taken on /api/state, as GET /api says;
 //   - a logout token that is not MatIdentity's is refused.
 // It starts its own containers (MatIdentity, a Matgate, a network) and removes them again.
@@ -110,11 +111,11 @@ const source = () => {
     const ctx = await b.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-GB" });
     const page = await ctx.newPage();
     page.on("pageerror", e => { console.log("JS ERROR: " + e.message); failures.push("JS error"); });
-    const signInAtIdentity = async () => {
-      await page.fill("input[name='Input.Username']", "admin@example.com");
-      await page.fill("input[name='Input.Password']", "Start12345");
-      await Promise.all([page.waitForURL(u => u.toString().startsWith(GATE), { timeout: 30000 }), page.click("form button[type='submit']:not([data-passkey-signin])")]);
-      await page.waitForLoadState("networkidle");
+    const signInAtIdentity = async (on = page) => {
+      await on.fill("input[name='Input.Username']", "admin@example.com");
+      await on.fill("input[name='Input.Password']", "Start12345");
+      await Promise.all([on.waitForURL(u => u.toString().startsWith(GATE), { timeout: 30000 }), on.click("form button[type='submit']:not([data-passkey-signin])")]);
+      await on.waitForLoadState("networkidle");
     };
 
     // ---- the way in from a launcher of MatOS
@@ -210,6 +211,18 @@ const source = () => {
       await signInAtIdentity();
     }
     check("signed in again", new URL(page.url()).pathname, "/view/ssh");
+    // The same person in a second browser: another session at MatIdentity (another sid), with a terminal of its own.
+    const second = await (await b.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-GB" })).newPage();
+    const secondSockets = [];
+    second.on("websocket", socket => { if (/terminal-socket/.test(socket.url())) { secondSockets.push(socket); socket.on("close", () => { socket.closedAt = Date.now(); }); } });
+    await second.goto(GATE + "/view/ssh", { waitUntil: "domcontentloaded" });
+    await second.waitForURL(u => u.toString().startsWith(IDP), { timeout: 20000 });
+    await signInAtIdentity(second);
+    await second.locator("#server-manager [data-manager-server]", { hasText: "Identity-SSH" }).first().click();
+    for (let i = 0; i < 40 && !secondSockets.length; i++) { await sleep(250); }
+    await sleep(1000);
+    check("a second browser of the same person has a terminal open", secondSockets.length > 0 && !secondSockets[0].closedAt, true);
+
     // Another language first: the sign-out must still reach MatIdentity with the session's ID token.
     await page.goto(GATE + "/language/de?returnUrl=" + encodeURIComponent("/view/ssh"), { waitUntil: "networkidle" });
     await page.click("[data-viewer-menu] > summary");
@@ -218,6 +231,13 @@ const source = () => {
       page.click("[data-viewer-menu] .account-menu-logout button"),
     ]);
     check("signing out lands on the sign-in page, not straight back in", new URL(page.url()).searchParams.get("signedOut"), "1");
+    // MatIdentity ends that one session (by its sid) and tells Matgate: the second browser's session and terminal are another's.
+    await sleep(3000);
+    const gateLog = execFileSync("docker", ["logs", GATE_CONTAINER], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    check("MatIdentity told Matgate that one session ended (back-channel logout by sid)", /ended the sessions of \S+ \(sid [A-Za-z0-9_-]+\)/.test(gateLog), true);
+    check("the other browser's terminal stays open (only the ended session's things end)", !!(secondSockets[0] && !secondSockets[0].closedAt), true);
+    await second.goto(GATE + "/view/ssh", { waitUntil: "domcontentloaded" });
+    check("and its session holds", new URL(second.url()).pathname, "/view/ssh");
     await page.goto(GATE + "/view/rdp", { waitUntil: "domcontentloaded" });
     await page.waitForURL(u => u.toString().startsWith(IDP), { timeout: 20000 }).catch(() => { });
     check("the next view asks MatIdentity for the password again (end-session)",

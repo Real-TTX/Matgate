@@ -42,6 +42,7 @@ public static partial class EndpointMapping
         SsoSessions sessions,
         JsonDataStore store,
         DisplayBridge bridge,
+        WebsiteSiteService sites,
         Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions> oidc,
         MatPlatform.MatIdentityLogoutReplayCache replay,
         ILogger<SsoSessions> logger)
@@ -67,8 +68,13 @@ public static partial class EndpointMapping
             return Results.Json(new Dictionary<string, string> { ["error"] = "invalid_request", ["error_description"] = check.Error ?? "invalid" }, statusCode: StatusCodes.Status400BadRequest);
         }
 
-        // The live connections close now (SsoSessions); what the person left running for a browser to come back to (screens of the own
-        // engine, SSH shells) ends too - MatIdentity took the session, nothing of it stays.
+        // What ended, ends here too - nothing of it stays:
+        //   - its live connections close now (SsoSessions.End);
+        //   - what it left running for a browser to come back to (held screens of the own engine, SSH shells) ends - exactly what belongs
+        //     to the ended session (by sid) or person (by sub), not what another session of the same user has (SsoSessions.Origin);
+        //   - the websites under host names of their own of every user concerned close. Those are the user's, shared by all of the
+        //     user's sessions (WebsiteSiteService.Open), so they go for the user; another session of the user opens them anew with its
+        //     next tab.
         var users = new HashSet<Guid>(sessions.End(SsoProvider.MatIdentity, logout.Subject, logout.SessionId));
         if (string.IsNullOrEmpty(logout.SessionId) && !string.IsNullOrEmpty(logout.Subject))
         {
@@ -82,32 +88,28 @@ public static partial class EndpointMapping
         }
 
         var ended = 0;
-        foreach (var userId in users)
+        foreach (var (session, screen) in bridge.Held.Where(entry => entry.Value.SignIn?.EndedBy(SsoProvider.MatIdentity, logout.Subject, logout.SessionId) == true).ToList())
         {
-            ended += await EndLeftRunningAsync(bridge, userId);
-        }
-
-        logger.LogInformation("MatIdentity ended the sessions of {Subject} (sid {SessionId}); {Count} session(s) left running ended with them", logout.Subject, logout.SessionId, ended);
-        return Results.Ok();
-    }
-
-    // What a user left running for a browser to come back to: the held screens of the own engine and the SSH shells. The number ended.
-    private static async Task<int> EndLeftRunningAsync(DisplayBridge bridge, Guid userId)
-    {
-        var ended = 0;
-        foreach (var (session, screen) in bridge.Held.Where(entry => entry.Value.UserId == userId).ToList())
-        {
+            users.Add(screen.UserId);
             await EndHeldScreenAsync(bridge, session, screen);
             ended++;
         }
 
-        foreach (var (session, shell) in SshShells.Where(entry => entry.Value.UserId == userId).ToList())
+        foreach (var (session, shell) in SshShells.Where(entry => entry.Value.SignIn?.EndedBy(SsoProvider.MatIdentity, logout.Subject, logout.SessionId) == true).ToList())
         {
+            users.Add(shell.UserId);
             EndSshShell(session, shell);
             ended++;
         }
 
-        return ended;
+        foreach (var userId in users)
+        {
+            sites.ForgetUser(userId);
+        }
+
+        logger.LogInformation("MatIdentity ended the sessions of {Subject} (sid {SessionId}); {Count} session(s) left running and the websites of {Users} user(s) ended with them",
+            logout.Subject, logout.SessionId, ended, users.Count);
+        return Results.Ok();
     }
 
     // The sign-out of a session that came from MatIdentity: its session there ends too (the end-session endpoint, with the session's

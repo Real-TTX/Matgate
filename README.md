@@ -404,10 +404,14 @@ connects it by itself. None of it is needed on its own: without the variables Ma
   *Administration → Sign-in* leaves the rights to Matgate's groups, as before.
   A session that came from MatIdentity:
   - ends at once when MatIdentity says so (back-channel logout, `POST /signout-backchannel`: *sign out everywhere*, a
-    disabled account, access taken away). Its open terminals and remote screens close at that moment, and the sessions
-    it left running for the browser to come back to end too;
+    disabled account, access taken away). At that moment:
+    - its open terminals and remote screens close;
+    - the sessions it left running for the browser to come back to end, those of that session (sid) or person (sub) only;
+    - the person's websites under host names of their own close. They are shared by all of the person's sessions; another
+      session opens them anew with its next tab.
   - bound by MatOS, it also lasts at most twelve hours and does not slide; then it goes through MatIdentity again, unseen
-    while MatIdentity's own session holds, and access and role are read anew; its open connections close at that moment.
+    while MatIdentity's own session holds, and access and role are read anew. At that moment its open connections close and
+    the websites it opened end with it. What it left running for the browser can be taken back only after that new sign-in.
     Set up by hand, a session keeps the usual 30 days (sliding), as before;
   - stays all of this when its cookie is issued anew (another language, theme or name).
 

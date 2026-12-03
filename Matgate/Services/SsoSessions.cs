@@ -15,13 +15,17 @@ namespace Matgate.Services;
 //     and does not slide: then the next request goes through the sign-in again - without a word, the sign-in page goes straight on to
 //     MatIdentity there - and reads the person's access and role anew; its live connections close at that moment too. A service set up
 //     by hand keeps the cookie's own time (30 days, sliding), as before: without the shell nothing signs the person in again unasked.
-// What was ended is kept in sso-sessions.json for Retention, so a restart does not bring an ended session back.
+// What was ended is kept in sso-sessions.json for Retention, so a restart does not bring an ended session back; so is which user each
+// session (by sid) signed in, so a logout by sid after a restart still names the user.
 public sealed class SsoSessions
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromHours(12);
 
     // Longer than any cookie lives without being used (30 days, sliding) and then some: an ended session never comes back.
     public static readonly TimeSpan Retention = TimeSpan.FromDays(400);
+
+    // How many sign-ins by sid are remembered with their user.
+    private const int MaxSessionUsers = 5000;
 
     // The claims of the cookie of such a session. Every one of them is carried over when the cookie is issued anew (EndpointMapping
     // ReissueCookieAsync): a session that loses them is a password session to everything here.
@@ -39,7 +43,6 @@ public sealed class SsoSessions
     private readonly ILogger<SsoSessions> _logger;
     private readonly object _gate = new();
     private readonly List<Tracked> _live = [];
-    private readonly Dictionary<string, (Guid UserId, DateTimeOffset Seen)> _sessionUsers = new(StringComparer.Ordinal);
     private State _state;
 
     public SsoSessions(JsonDataStore store, ILogger<SsoSessions> logger, TimeProvider? time = null)
@@ -57,9 +60,12 @@ public sealed class SsoSessions
         var now = _time.GetUtcNow();
         if (!string.IsNullOrEmpty(sessionId))
         {
+            // Kept with the ended sessions, so a logout by sid after a restart still names the user (its websites end with it).
             lock (_gate)
             {
-                _sessionUsers[provider + ":" + sessionId] = (userId, now);
+                _state.SessionUsers[provider + ":" + sessionId] = new SessionUser { UserId = userId, Seen = now };
+                Prune(now);
+                Save();
             }
         }
 
@@ -79,7 +85,7 @@ public sealed class SsoSessions
     }
 
     // MatIdentity ended a session (sid) or every session of a person (subject alone). The live connections of what ended close now;
-    // the answer names the users whose session (by sid) ended, so the caller can end what they left running (held screens, shells).
+    // the answer names the users whose session ended as far as known here (by sid; the live connections), for what is theirs alone (websites).
     public IReadOnlySet<Guid> End(string provider, string? subject, string? sessionId)
     {
         var now = _time.GetUtcNow();
@@ -90,7 +96,7 @@ public sealed class SsoSessions
             if (!string.IsNullOrEmpty(sessionId))
             {
                 _state.EndedSessions[provider + ":" + sessionId] = now;
-                if (_sessionUsers.TryGetValue(provider + ":" + sessionId, out var known))
+                if (_state.SessionUsers.TryGetValue(provider + ":" + sessionId, out var known))
                 {
                     users.Add(known.UserId);
                 }
@@ -133,15 +139,21 @@ public sealed class SsoSessions
     {
         var tracked = new Tracked(this, principal, userId, close);
         var now = _time.GetUtcNow();
-        if (!Holds(principal))
+        bool holds;
+        // One lock for the check and the adding: an End in between would otherwise miss this connection.
+        lock (_gate)
+        {
+            holds = HoldsLocked(principal, now);
+            if (holds)
+            {
+                _live.Add(tracked);
+            }
+        }
+
+        if (!holds)
         {
             tracked.Close();
             return tracked;
-        }
-
-        lock (_gate)
-        {
-            _live.Add(tracked);
         }
 
         if (IsCapped(principal) && IssuedAt(principal) is { } issued)
@@ -169,7 +181,24 @@ public sealed class SsoSessions
         }
     }
 
+    // The sign-in a session left running for a browser (a held screen, an SSH shell) belongs to: the session from a service that opened or
+    // last viewed it; null for a password session. A back-channel logout ends exactly what belongs to the session (sid) or the person (sub)
+    // it names - a second browser of the same person, signed in another way or with another session at MatIdentity, keeps its own.
+    public sealed record Origin(string Provider, string Subject, string? Session)
+    {
+        public bool EndedBy(string provider, string? subject, string? session) =>
+            Provider == provider && (!string.IsNullOrEmpty(session) ? Session == session : !string.IsNullOrEmpty(subject) && Subject == subject);
+    }
+
+    public static Origin? OriginOf(ClaimsPrincipal principal) =>
+        principal.FindFirst(ProviderClaim)?.Value is { Length: > 0 } provider
+            ? new Origin(provider, principal.FindFirst(SubjectClaim)?.Value ?? "", principal.FindFirst(SessionClaim)?.Value)
+            : null;
+
     public static bool IsCapped(ClaimsPrincipal principal) => principal.FindFirst(CappedClaim)?.Value == "1";
+
+    // When a capped session ends (its Lifetime after it began); null for every other session.
+    public static DateTimeOffset? CapEnd(ClaimsPrincipal principal) => IsCapped(principal) && IssuedAt(principal) is { } issued ? issued + Lifetime : null;
 
     private static DateTimeOffset? IssuedAt(ClaimsPrincipal principal) =>
         long.TryParse(principal.FindFirst(IssuedClaim)?.Value, out var seconds) ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
@@ -215,9 +244,15 @@ public sealed class SsoSessions
             _state.SignedOut.Remove(key);
         }
 
-        foreach (var key in _sessionUsers.Where(entry => now - entry.Value.Seen > Retention).Select(entry => entry.Key).ToList())
+        foreach (var key in _state.SessionUsers.Where(entry => now - entry.Value.Seen > Retention).Select(entry => entry.Key).ToList())
         {
-            _sessionUsers.Remove(key);
+            _state.SessionUsers.Remove(key);
+        }
+
+        // Not without end either: the newest MaxSessionUsers sign-ins are enough to name a user.
+        foreach (var key in _state.SessionUsers.OrderByDescending(entry => entry.Value.Seen).Skip(MaxSessionUsers).Select(entry => entry.Key).ToList())
+        {
+            _state.SessionUsers.Remove(key);
         }
     }
 
@@ -240,6 +275,7 @@ public sealed class SsoSessions
                 {
                     EndedSessions = new(state.EndedSessions ?? [], StringComparer.Ordinal),
                     SignedOut = new(state.SignedOut ?? [], StringComparer.Ordinal),
+                    SessionUsers = new(state.SessionUsers ?? [], StringComparer.Ordinal),
                 };
             }
         }
@@ -296,5 +332,15 @@ public sealed class SsoSessions
         public Dictionary<string, DateTimeOffset> EndedSessions { get; set; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, DateTimeOffset> SignedOut { get; set; } = new(StringComparer.Ordinal);
+
+        // Which user a session (provider:sid) signed in, for a logout by sid.
+        public Dictionary<string, SessionUser> SessionUsers { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class SessionUser
+    {
+        public Guid UserId { get; set; }
+
+        public DateTimeOffset Seen { get; set; }
     }
 }
