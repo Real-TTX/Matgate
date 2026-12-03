@@ -385,7 +385,7 @@ public sealed class SsoSessionTests : IDisposable
     public void A_session_from_MatIdentity_holds_for_twelve_hours_and_not_longer()
     {
         var sessions = Sessions();
-        var cookie = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        var cookie = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: true));
 
         _time.Advance(SsoSessions.Lifetime - TimeSpan.FromMinutes(1));
         Assert.True(sessions.Holds(cookie));
@@ -397,8 +397,8 @@ public sealed class SsoSessionTests : IDisposable
     public void MatIdentity_ends_one_session_by_its_sid()
     {
         var sessions = Sessions();
-        var ended = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
-        var other = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-2"));
+        var ended = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: true));
+        var other = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-2", Guid.Empty, capped: true));
 
         sessions.End(SsoProvider.MatIdentity, "person-1", "sid-1");
 
@@ -410,13 +410,13 @@ public sealed class SsoSessionTests : IDisposable
     public void MatIdentity_ends_every_session_of_a_person_by_the_subject_alone_but_not_a_later_one()
     {
         var sessions = Sessions();
-        var before = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
-        var someoneElse = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-2", "sid-9"));
+        var before = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: true));
+        var someoneElse = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-2", "sid-9", Guid.Empty, capped: true));
 
         _time.Advance(TimeSpan.FromSeconds(5));
         sessions.End(SsoProvider.MatIdentity, "person-1", null);
         _time.Advance(TimeSpan.FromSeconds(5));
-        var after = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-3"));
+        var after = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-3", Guid.Empty, capped: true));
 
         Assert.False(sessions.Holds(before));
         Assert.True(sessions.Holds(someoneElse));
@@ -426,7 +426,7 @@ public sealed class SsoSessionTests : IDisposable
     [Fact]
     public void What_was_ended_stays_ended_after_a_restart()
     {
-        var cookie = Cookie(Sessions().ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        var cookie = Cookie(Sessions().ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: true));
         Sessions().End(SsoProvider.MatIdentity, "person-1", "sid-1");
 
         Assert.False(Sessions().Holds(cookie));
@@ -436,6 +436,75 @@ public sealed class SsoSessionTests : IDisposable
     public void A_cookie_that_says_a_service_but_not_when_holds_nothing()
     {
         Assert.False(Sessions().Holds(Cookie([new System.Security.Claims.Claim(SsoSessions.ProviderClaim, SsoProvider.MatIdentity)])));
+    }
+
+    [Fact]
+    public void A_service_set_up_by_hand_keeps_the_cookies_own_time_but_MatIdentity_can_still_end_it()
+    {
+        var sessions = Sessions();
+        var cookie = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: false));
+
+        _time.Advance(TimeSpan.FromDays(3));
+        Assert.True(sessions.Holds(cookie));
+        sessions.End(SsoProvider.MatIdentity, "person-1", "sid-1");
+        Assert.False(sessions.Holds(cookie));
+    }
+
+    [Fact]
+    public void An_ended_session_closes_its_live_connections_and_names_its_user()
+    {
+        var sessions = Sessions();
+        var user = Guid.NewGuid();
+        var ended = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", user, capped: true));
+        var other = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-2", user, capped: true));
+        var closed = new List<string>();
+        using var first = sessions.Track(ended, user, () => closed.Add("first"));
+        using var second = sessions.Track(other, user, () => closed.Add("second"));
+
+        var users = sessions.End(SsoProvider.MatIdentity, "person-1", "sid-1");
+
+        Assert.Equal(["first"], closed);
+        Assert.Equal([user], users);
+    }
+
+    [Fact]
+    public void A_live_connection_of_every_session_of_a_person_closes_when_the_person_is_signed_out_everywhere()
+    {
+        var sessions = Sessions();
+        var closed = 0;
+        using var first = sessions.Track(Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.NewGuid(), capped: false)), Guid.NewGuid(), () => closed++);
+        using var second = sessions.Track(Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-2", Guid.NewGuid(), capped: true)), Guid.NewGuid(), () => closed++);
+        using var stranger = sessions.Track(Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-2", "sid-3", Guid.NewGuid(), capped: true)), Guid.NewGuid(), () => closed += 100);
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+        sessions.End(SsoProvider.MatIdentity, "person-1", null);
+
+        Assert.Equal(2, closed);
+    }
+
+    [Fact]
+    public void A_connection_of_a_capped_session_past_its_time_is_closed_at_once()
+    {
+        var sessions = Sessions();
+        var cookie = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1", Guid.Empty, capped: true));
+        _time.Advance(SsoSessions.Lifetime + TimeSpan.FromMinutes(1));
+        var closed = false;
+
+        using var tracked = sessions.Track(cookie, Guid.Empty, () => closed = true);
+
+        Assert.True(closed);
+    }
+
+    [Fact]
+    public void A_connection_of_a_password_session_is_left_alone()
+    {
+        var sessions = Sessions();
+        var closed = false;
+        using var tracked = sessions.Track(Cookie([new System.Security.Claims.Claim("sub", "x")]), Guid.Empty, () => closed = true);
+
+        sessions.End(SsoProvider.MatIdentity, "x", null);
+
+        Assert.False(closed);
     }
 
     private sealed class MovableTime(DateTimeOffset start) : TimeProvider

@@ -4,7 +4,9 @@
 //   - MatIdentity's role "admin" makes the person an administrator of Matgate;
 //   - Administration -> Sign-in shows MatIdentity as set from outside, not to be changed;
 //   - ?local=1 still shows the password form; an unreachable MatIdentity comes back as the sign-in page with a word;
-//   - MatIdentity's "sign out everywhere" reaches Matgate (back-channel logout): the session ends at its next request;
+//   - a new language and theme keep the session one from MatIdentity (capped, ended by it);
+//   - MatIdentity's "sign out everywhere" reaches Matgate (back-channel logout): a live SSH terminal closes at once, and the session
+//     ends at its next request;
 //   - signing out in Matgate ends the session at MatIdentity too (end-session): the next view asks for the password again;
 //   - a token of MatIdentity (client credentials) is taken on /api/state, as GET /api says;
 //   - a logout token that is not MatIdentity's is refused.
@@ -22,6 +24,8 @@ const IDP = "http://127.0.0.1:18094";
 const NETWORK = "matgate-identity-test";
 const IDP_CONTAINER = "matgate-identity-idp";
 const GATE_CONTAINER = "matgate-identity-gate";
+// A machine to open a terminal on (the image the test stack uses for its own).
+const SSH_CONTAINER = "matgate-identity-ssh";
 const IDP_KEY = "identity-test-only-key";
 const GATE_KEY = "identity-test-only-api-key";
 const IMAGE = process.env.MATGATE_TEST_IMAGE || "matgate-tests-matgate";
@@ -35,8 +39,8 @@ const check = (name, got, want) => {
 const docker = args => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const removeAll = (always = false) => {
   // MATGATE_TEST_KEEP=1 leaves them for a look after the run; the next run removes them first.
-  if (!always && process.env.MATGATE_TEST_KEEP) { console.log("     kept: " + GATE_CONTAINER + ", " + IDP_CONTAINER); return; }
-  for (const name of [GATE_CONTAINER, IDP_CONTAINER]) { try { docker(["rm", "-f", name]); } catch { /* not there */ } }
+  if (!always && process.env.MATGATE_TEST_KEEP) { console.log("     kept: " + [GATE_CONTAINER, IDP_CONTAINER, SSH_CONTAINER].join(", ")); return; }
+  for (const name of [GATE_CONTAINER, IDP_CONTAINER, SSH_CONTAINER]) { try { docker(["rm", "-f", name]); } catch { /* not there */ } }
   try { docker(["network", "rm", NETWORK]); } catch { /* not there */ }
 };
 const waitFor = async (url, what) => {
@@ -77,6 +81,8 @@ const source = () => {
   execFileSync("docker", ["build", "-q", "-t", "matgate-test-matidentity", matIdentity], { stdio: ["ignore", "ignore", "inherit"] });
   removeAll(true);
   docker(["network", "create", NETWORK]);
+  docker(["run", "-d", "--name", SSH_CONTAINER, "--network", NETWORK, "-e", "USER_NAME=demo", "-e", "USER_PASSWORD=demo-only-pw",
+    "-e", "PASSWORD_ACCESS=true", "lscr.io/linuxserver/openssh-server:latest"]);
   docker(["run", "-d", "--name", IDP_CONTAINER, "--network", NETWORK, "-p", "127.0.0.1:18094:2300",
     "-e", "ASPNETCORE_ENVIRONMENT=Development", "-e", "MAT_API_KEY=" + IDP_KEY, "-e", "MatIdentity__Issuer=" + IDP + "/",
     "matgate-test-matidentity"]);
@@ -160,10 +166,41 @@ const source = () => {
     check("a logout token that is not MatIdentity's is refused", forged.status, 400);
     const people = await idp("GET", "/scim/v2/Users?filter=" + encodeURIComponent('userName eq "admin@example.com"'));
     const person = (people.Resources || [])[0];
+
+    // ---- the cookie issued anew (another language, another theme) is still the session from MatIdentity: capped, and ended by it
+    const cookieEnds = async () => {
+      const cookie = (await ctx.cookies(GATE)).find(c => c.name === "Matgate.Auth");
+      return cookie ? cookie.expires - Date.now() / 1000 : null;
+    };
+    await page.goto(GATE + "/language/en?returnUrl=" + encodeURIComponent("/view/ssh"), { waitUntil: "networkidle" });
+    await page.click("[data-viewer-menu] > summary");
+    const themeSaved = page.waitForResponse(r => new URL(r.url()).pathname === "/account" && r.request().method() === "POST");
+    await page.click("[data-viewer-menu] [data-theme-choice='dark']");
+    check("the theme is saved from the view's menu", (await themeSaved).status(), 204);
+    const left = await cookieEnds();
+    check("after a new language and theme the session still ends within twelve hours", left !== null && left > 0 && left <= 12 * 3600 + 60, true);
+
+    // ---- a live session: an SSH terminal (the own engine) to a machine on the test's network
+    await page.goto(GATE + "/admin/servers/new", { waitUntil: "networkidle" });
+    await page.evaluate(() => {
+      document.querySelector("[data-protocol-option='Ssh']").click();
+      const set = (field, value) => { const el = [...document.querySelectorAll("[name='" + field + "']")].find(e => !e.disabled); if (el) { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); } };
+      set("name", "Identity-SSH"); set("host", "matgate-identity-ssh"); set("port", "2222"); set("targetUserName", "demo"); set("targetPassword", "demo-only-pw"); set("engine", "");
+      document.querySelector("[name='name']").form.requestSubmit();
+    }).catch(() => { });
+    await sleep(1500);
+    const sockets = [];
+    page.on("websocket", socket => { if (/terminal-socket/.test(socket.url())) { sockets.push(socket); socket.on("close", () => { socket.closedAt = Date.now(); }); } });
     await page.goto(GATE + "/view/ssh", { waitUntil: "networkidle" });
     check("before: the session holds", new URL(page.url()).pathname, "/view/ssh");
+    await page.locator("#server-manager [data-manager-server]", { hasText: "Identity-SSH" }).first().click();
+    for (let i = 0; i < 40 && !sockets.length; i++) { await sleep(250); }
+    await sleep(1500);
+    check("an SSH terminal is open in the view", sockets.length > 0 && !sockets[0].closedAt, true);
+
     await idp("POST", "/api/v1/people/" + encodeURIComponent(person.id) + "/actions/signOut");
-    await sleep(2500);
+    for (let i = 0; i < 40 && sockets.length && !sockets[0].closedAt; i++) { await sleep(250); }
+    check("MatIdentity's sign-out everywhere closes the live terminal at once, not at the next request", !!(sockets[0] && sockets[0].closedAt), true);
     await page.goto(GATE + "/view/ssh", { waitUntil: "domcontentloaded" });
     await page.waitForURL(u => !u.toString().startsWith(GATE + "/view/"), { timeout: 20000 }).catch(() => { });
     check("MatIdentity's sign-out everywhere ends the Matgate session (back-channel)", page.url().startsWith(GATE + "/view/"), false);
@@ -173,6 +210,8 @@ const source = () => {
       await signInAtIdentity();
     }
     check("signed in again", new URL(page.url()).pathname, "/view/ssh");
+    // Another language first: the sign-out must still reach MatIdentity with the session's ID token.
+    await page.goto(GATE + "/language/de?returnUrl=" + encodeURIComponent("/view/ssh"), { waitUntil: "networkidle" });
     await page.click("[data-viewer-menu] > summary");
     await Promise.all([
       page.waitForURL(u => u.toString().startsWith(GATE + "/login"), { timeout: 30000 }),

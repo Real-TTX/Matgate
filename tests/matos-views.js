@@ -27,6 +27,9 @@ const SHELL_PORT = 18098;
 // A host name of the stack's websites (MATGATE_WEBSITE_HOST *.mg.localhost): twenty letters of a-z and 2-7.
 const SITE_HOST = "abcdefghijklmnopqrst.mg.localhost";
 const MINE = /^Views-(SSH|RDP|VNC)$/;
+// A user of this script without any right of its own (removed again).
+const PLAIN_USER = "ViewsPlain";
+const PLAIN_PASSWORD = "views-plain-test-only-pw";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const failures = [];
 const check = (name, got, want) => {
@@ -201,6 +204,43 @@ const headersFor = (host, path) => new Promise((resolve, reject) => {
   }));
   check("?new=1 opens the form of an RDP connection as a tab, and the address forgets the question", [/protocol=Rdp/.test(form.frame), form.address], [true, "/view/rdp"]);
   await closeTabs(page);
+
+  // ---- ?new=1 for someone who may not add connections: a note over whatever is in front, and no form.
+  const removeUser = async name => {
+    await page.goto(BASE + "/admin/users", { waitUntil: "networkidle" });
+    await page.evaluate(async who => {
+      const row = Array.from(document.querySelectorAll("tr")).find(r => ((r.querySelector("td") || {}).innerText || "").trim() === who);
+      const form = row && row.querySelector("form[action*='/delete']");
+      if (form) { await fetch(form.getAttribute("action"), { method: "POST", body: new FormData(form), credentials: "same-origin", redirect: "manual" }); }
+    }, name);
+  };
+  await removeUser(PLAIN_USER);
+  await page.goto(BASE + "/admin/users/new", { waitUntil: "networkidle" });
+  await page.fill("input[name=\"username\"]", PLAIN_USER);
+  await page.fill("input[name=\"password\"]", PLAIN_PASSWORD);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "load", timeout: 20000 }),
+    page.evaluate(() => { window.setTimeout(() => document.querySelector("input[name='username']").form.requestSubmit(), 0); }),
+  ]);
+  const plainContext = await b.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-GB" });
+  const plain = await plainContext.newPage();
+  await plain.goto(BASE + "/login?local=1&returnUrl=" + encodeURIComponent("/view/ssh?new=1"), { waitUntil: "domcontentloaded" });
+  await plain.fill("input[name=\"username\"]", PLAIN_USER);
+  await plain.fill("input[name=\"password\"]", PLAIN_PASSWORD);
+  await Promise.all([plain.waitForNavigation(), plain.click(".login-submit")]);
+  await sleep(2000);
+  const told = await plain.evaluate(() => {
+    const toast = document.querySelector("[data-viewer-notice='no-create']");
+    const box = toast ? toast.getBoundingClientRect() : null;
+    return {
+      shown: !!box && box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight,
+      form: [...document.querySelectorAll("#shell-page-panels iframe")].some(frame => (frame.getAttribute("src") || "").startsWith("/admin/servers/new")),
+    };
+  });
+  check("?new=1 without the right: a note in sight, and no form", [told.shown, told.form], [true, false]);
+  await plain.screenshot({ path: "matos-views-no-create.png" });
+  await plainContext.close();
+  await removeUser(PLAIN_USER);
 
   // ---- On a phone: the list first; a session fills the screen under its tab row, which can be seen and leads back.
   const phone = await b.newContext({ viewport: { width: 390, height: 844 }, locale: "en-GB", isMobile: true, hasTouch: true });

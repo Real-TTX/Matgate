@@ -334,6 +334,22 @@ app.Use(async (context, next) =>
 app.UseAuthentication();
 app.UseAuthorization();
 
+// A live connection (a WebSocket: a terminal, a remote screen, an agent) of a session from a sign-in service closes when that session
+// ends - MatIdentity's back-channel logout, or the end of a capped session - not only at the session's next request (SsoSessions.Track).
+app.Use(async (context, next) =>
+{
+    if (context.WebSockets.IsWebSocketRequest
+        && context.User.FindFirst(SsoSessions.ProviderClaim) is not null
+        && Guid.TryParse(context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId))
+    {
+        using var tracked = context.RequestServices.GetRequiredService<SsoSessions>().Track(context.User, userId, context.Abort);
+        await next();
+        return;
+    }
+
+    await next();
+});
+
 var hasher = app.Services.GetRequiredService<PasswordHasher>();
 var store = app.Services.GetRequiredService<JsonDataStore>();
 await store.EnsureSeedAdminAsync(hasher, app.Logger, app.Lifetime.ApplicationStopping);

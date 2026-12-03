@@ -9100,17 +9100,16 @@ public sealed partial class HtmlViews
                                     window.setTimeout(() => newConnectionIn(''), 0);
                                 }
                                 else {
-                                    // This user may not add connections: said on the page rather than nothing happening.
-                                    const notice = document.createElement('p');
-                                    notice.className = 'notice viewer-notice';
+                                    // This user may not add connections: said rather than nothing happening - as a note over whatever is in front
+                                    // (a session tab that came back may be), not on the start page behind it. A press or eight seconds take it away.
+                                    const notice = document.createElement('div');
+                                    notice.className = 'viewer-toast';
                                     notice.setAttribute('role', 'status');
                                     notice.dataset.viewerNotice = 'no-create';
                                     notice.textContent = uiText.viewerNoCreate || 'You may not add connections. An administrator can do it for you.';
-                                    const inner = document.querySelector('#new-connection-panel .connection-picker-inner');
-                                    if (inner) {
-                                        inner.prepend(notice);
-                                        window.setTimeout(() => notice.remove(), 12000);
-                                    }
+                                    document.body.append(notice);
+                                    notice.addEventListener('click', () => notice.remove());
+                                    window.setTimeout(() => notice.remove(), 8000);
                                 }
                             }
                         }
@@ -19066,9 +19065,6 @@ public sealed partial class HtmlViews
         var navigation = user is null ? "" : shellTabs;
         // A focused view (/view/ssh ...): the stylesheet leaves out the gateway around it (no header, no menus).
         var viewerAttribute = context.Items[ViewerKey] is Platform.Viewer layoutViewer ? " data-viewer=\"" + layoutViewer.Key + "\"" : "";
-        // The shells that may frame Matgate (MAT_FRAME_ANCESTORS): the only ones whose theme it follows.
-        var frameShells = context.RequestServices.GetService<IConfiguration>() is { } frameConfiguration ? MatPlatform.MatFrameAncestors.From(frameConfiguration) : [];
-        var frameShellsAttribute = frameShells.Count == 0 ? "" : " data-frame-shells=\"" + A(string.Join(' ', frameShells)) + "\"";
         var pwaEnabled = !string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase);
         var cacheControlMarkup = """<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">""";
         var pwaHeadMarkup = pwaEnabled
@@ -19085,7 +19081,7 @@ public sealed partial class HtmlViews
             : "";
         return $$"""
             <!doctype html>
-            <html lang="{{language}}" data-theme="{{theme}}"{{viewerAttribute}}{{frameShellsAttribute}} data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
+            <html lang="{{language}}" data-theme="{{theme}}"{{viewerAttribute}} data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -19257,28 +19253,6 @@ public sealed partial class HtmlViews
                             }
                         }
                         window.MatgateApplyTheme = apply;
-                    })();
-                </script>
-                <script>
-                    // Shown in the window of a shell (MatOS, an origin of MAT_FRAME_ANCESTORS): the shell may say its light, dark or system
-                    // with its hello (mat-shell-hello) or when it changes (mat-shell-theme), and Matgate looks the same - for this page and its
-                    // tabs, without saving it. Only from the shells named there, only from the window around this page.
-                    (function () {
-                        var shells = (document.documentElement.getAttribute('data-frame-shells') || '').split(' ').filter(Boolean);
-                        if (!shells.length || window.parent === window) {
-                            return;
-                        }
-                        window.addEventListener('message', function (event) {
-                            var data = event.data;
-                            if (!data || typeof data !== 'object' || event.source !== window.parent || shells.indexOf(event.origin) < 0) {
-                                return;
-                            }
-                            if ((data.type === 'mat-shell-hello' || data.type === 'mat-shell-theme')
-                                && (data.theme === 'light' || data.theme === 'dark' || data.theme === 'system')
-                                && typeof window.MatgateApplyTheme === 'function') {
-                                window.MatgateApplyTheme({ mode: data.theme });
-                            }
-                        });
                     })();
                 </script>
                 {{pwaHeadMarkup}}
@@ -19943,7 +19917,10 @@ public sealed partial class HtmlViews
                     .viewer-menu .account-menu-logout { margin: 0; }
                     .viewer-menu .account-menu-logout button { color: var(--danger); }
                     .viewer-menu .icon { height: 18px; width: 18px; }
-                    .viewer-notice { margin: 0 0 14px; }
+                    .viewer-toast {
+                        background: var(--text); border-radius: 12px; bottom: calc(52px + env(safe-area-inset-bottom)); box-shadow: var(--shadow-strong); color: var(--bg);
+                        cursor: pointer; left: 50%; max-width: min(520px, calc(100vw - 32px)); padding: 12px 16px; position: fixed; transform: translateX(-50%); z-index: 200;
+                    }
                     /* On a phone the tab row is a column (tabs, then the actions): the menu stands at the right of the tabs, a thumb wide. */
                     @media (max-width: 720px) {
                         html[data-viewer] .shell-page-row { position: relative; }

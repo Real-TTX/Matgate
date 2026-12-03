@@ -689,10 +689,7 @@ public static partial class EndpointMapping
                 if (!string.IsNullOrWhiteSpace(csrf))
                 {
                     var persistent = ShouldPersistAuthentication(context);
-                    await context.SignInAsync(
-                        CookieAuthenticationDefaults.AuthenticationScheme,
-                        BuildPrincipal(updatedUser, csrf, selectedLanguage, updatedUser.PreferredTheme, persistent),
-                        BuildAuthProperties(persistent));
+                    await ReissueCookieAsync(context, updatedUser, csrf, selectedLanguage, updatedUser.PreferredTheme, persistent);
                 }
             }
         }
@@ -757,11 +754,14 @@ public static partial class EndpointMapping
         var properties = BuildAuthProperties(true);
         if (sso is not null)
         {
-            // A session from a sign-in service (SsoSessions): it says who it is there, lasts at most SsoSessions.Lifetime without
-            // sliding, and ends when MatIdentity ends it. Its ID token stays with it, for the sign-out at the service.
-            ((ClaimsIdentity)principal.Identity!).AddClaims(context.RequestServices.GetRequiredService<SsoSessions>().ClaimsFor(sso.Provider, sso.Subject, sso.SessionId));
-            properties.AllowRefresh = false;
-            properties.ExpiresUtc = DateTimeOffset.UtcNow.Add(SsoSessions.Lifetime);
+            // A session from a sign-in service (SsoSessions): it says who it is there and ends when MatIdentity ends it; bound by a shell
+            // (capped) it also lasts at most SsoSessions.Lifetime without sliding. Its ID token stays with it, for the sign-out at the service.
+            ((ClaimsIdentity)principal.Identity!).AddClaims(context.RequestServices.GetRequiredService<SsoSessions>().ClaimsFor(sso.Provider, sso.Subject, sso.SessionId, user.Id, sso.Capped));
+            if (sso.Capped)
+            {
+                properties.AllowRefresh = false;
+                properties.ExpiresUtc = DateTimeOffset.UtcNow.Add(SsoSessions.Lifetime);
+            }
             if (!string.IsNullOrEmpty(sso.IdToken))
             {
                 properties.StoreTokens([new AuthenticationToken { Name = SingleSignOn.IdTokenName, Value = sso.IdToken }]);
@@ -4190,10 +4190,7 @@ public static partial class EndpointMapping
             var csrf = context.User.FindFirstValue("csrf") ?? "";
             if (!string.IsNullOrWhiteSpace(csrf))
             {
-                await context.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    BuildPrincipal(updatedSelfUser, csrf, updatedSelfUser.PreferredLanguage, updatedSelfUser.PreferredTheme, updatedSelfUser.RememberLoginByDefault),
-                    BuildAuthProperties(updatedSelfUser.RememberLoginByDefault));
+                await ReissueCookieAsync(context, updatedSelfUser, csrf, updatedSelfUser.PreferredLanguage, updatedSelfUser.PreferredTheme, updatedSelfUser.RememberLoginByDefault);
             }
 
             AppendRememberLoginCookie(context, true);
@@ -4472,10 +4469,7 @@ public static partial class EndpointMapping
             var csrf = context.User.FindFirstValue("csrf") ?? "";
             if (!string.IsNullOrWhiteSpace(csrf))
             {
-                await context.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    BuildPrincipal(updatedUser, csrf, updatedUser.PreferredLanguage, updatedUser.PreferredTheme, updatedUser.RememberLoginByDefault),
-                    BuildAuthProperties(updatedUser.RememberLoginByDefault));
+                await ReissueCookieAsync(context, updatedUser, csrf, updatedUser.PreferredLanguage, updatedUser.PreferredTheme, updatedUser.RememberLoginByDefault);
             }
 
             AppendRememberLoginCookie(context, true);
@@ -5877,6 +5871,39 @@ public static partial class EndpointMapping
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+    }
+
+    // The cookie of the signed-in user issued anew (another language, theme, name ...): one way for every place that does it. What the
+    // session is beside the user stays as it was - a session from a sign-in service keeps its claims (SsoSessions: who it is there, when
+    // it began, whether it is capped), its end and its not sliding, and its ID token (the sign-out at MatIdentity). Without that, a
+    // changed language would turn it into a password session that lives thirty days and that MatIdentity can no longer end.
+    private static async Task ReissueCookieAsync(HttpContext context, MatgateUser user, string csrf, string language, string theme, bool persistent)
+    {
+        var principal = BuildPrincipal(user, csrf, language, theme, persistent);
+        var properties = BuildAuthProperties(persistent);
+        var carried = context.User.Claims.Where(claim => SsoSessions.Claims.Contains(claim.Type)).Select(claim => new Claim(claim.Type, claim.Value)).ToList();
+        if (carried.Count > 0)
+        {
+            ((ClaimsIdentity)principal.Identity!).AddClaims(carried);
+            var current = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            if (current.Properties is { } before)
+            {
+                if (before.AllowRefresh == false)
+                {
+                    properties.AllowRefresh = false;
+                    properties.ExpiresUtc = before.ExpiresUtc;
+                    properties.IsPersistent = before.IsPersistent;
+                }
+
+                var tokens = before.GetTokens().ToList();
+                if (tokens.Count > 0)
+                {
+                    properties.StoreTokens(tokens);
+                }
+            }
+        }
+
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
     }
 
     private static AuthenticationProperties BuildAuthProperties(bool persistent)

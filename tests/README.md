@@ -110,7 +110,7 @@ app roles) are covered by the unit tests in `unit/Access.Tests`.
   - every row of a view is of its kind, and fewer than the start page has; no header, but the view's menu (theme, sign-out);
   - real SSH, RDP and VNC sessions in its tabs, with the keys in the session, not in the list's search;
   - the tab comes back after a reload and stays out of the start page's tabs;
-  - `?new=1`;
+  - `?new=1`, and for someone who may not add connections (the script's user `ViewsPlain`, removed again) a note in sight instead;
   - the phone: the list first, the menu reachable, a session under a visible tab row;
   - a frame of another origin, in which a session opens and the whole of Matgate keeps its header.
 
@@ -124,13 +124,16 @@ It checks:
 - a view without a session goes straight on to MatIdentity and back, and its role `admin` makes an administrator;
 - the Sign-in page shows MatIdentity as set from outside; `?local=1` still has the password form;
 - a MatIdentity token is taken on `/api/state` and a forged one isn't; a forged logout token is refused;
-- MatIdentity's *sign out everywhere* ends the Matgate session (back-channel logout);
+- after a new language and theme the cookie still ends within twelve hours: the session stays one from MatIdentity;
+- MatIdentity's *sign out everywhere* closes an open SSH terminal at once (a throwaway SSH server on the test's network) and ends
+  the Matgate session (back-channel logout);
 - signing out in Matgate ends the session at MatIdentity (end-session);
 - an unreachable MatIdentity gives the sign-in page with a word.
 
 The description itself (valid in German and English, only icons of MatUi), the values of the tiles, what a view lists, MatIdentity
-set by MatOS winning over *Administration → Sign-in*, MatIdentity's role, and the sessions from MatIdentity (twelve hours, ended by
-sid or by person, kept across a restart) are unit tests: `dotnet test unit/Platform.Tests`.
+set by MatOS winning over *Administration → Sign-in*, MatIdentity's role, and the sessions from MatIdentity (twelve hours only when
+bound by MatOS, ended by sid or by person, kept across a restart, their live connections closed) are unit tests:
+`dotnet test unit/Platform.Tests`.
 
 ## What the output means
 

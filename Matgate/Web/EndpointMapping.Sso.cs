@@ -29,7 +29,8 @@ public static partial class EndpointMapping
     }
 
     // Who a sign-in through a service was, for the session it starts (SsoSessions).
-    private sealed record SsoSignIn(string Provider, string Subject, string? SessionId, string? IdToken);
+    // Capped: MatIdentity bound by a shell - the session lasts at most SsoSessions.Lifetime (SsoSessions).
+    private sealed record SsoSignIn(string Provider, string Subject, string? SessionId, string? IdToken, bool Capped);
 
     // POST /signout-backchannel (form field logout_token), as MatDesign docs/PLATFORM.md "Sign-in with MatIdentity" asks: the token is
     // checked by MatPlatform's MatIdentityLogoutToken (signature with MatIdentity's keys, issuer, audience = the client, age, events, no
@@ -39,6 +40,8 @@ public static partial class EndpointMapping
         HttpContext context,
         SsoSettings settings,
         SsoSessions sessions,
+        JsonDataStore store,
+        DisplayBridge bridge,
         Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions> oidc,
         MatPlatform.MatIdentityLogoutReplayCache replay,
         ILogger<SsoSessions> logger)
@@ -64,9 +67,47 @@ public static partial class EndpointMapping
             return Results.Json(new Dictionary<string, string> { ["error"] = "invalid_request", ["error_description"] = check.Error ?? "invalid" }, statusCode: StatusCodes.Status400BadRequest);
         }
 
-        sessions.End(SsoProvider.MatIdentity, logout.Subject, logout.SessionId);
-        logger.LogInformation("MatIdentity ended the sessions of {Subject} (sid {SessionId})", logout.Subject, logout.SessionId);
+        // The live connections close now (SsoSessions); what the person left running for a browser to come back to (screens of the own
+        // engine, SSH shells) ends too - MatIdentity took the session, nothing of it stays.
+        var users = new HashSet<Guid>(sessions.End(SsoProvider.MatIdentity, logout.Subject, logout.SessionId));
+        if (string.IsNullOrEmpty(logout.SessionId) && !string.IsNullOrEmpty(logout.Subject))
+        {
+            foreach (var user in await store.GetUsersAsync(context.RequestAborted))
+            {
+                if (user.ExternalLogins.Any(login => login.Provider == SsoProvider.MatIdentity && login.Subject == logout.Subject))
+                {
+                    users.Add(user.Id);
+                }
+            }
+        }
+
+        var ended = 0;
+        foreach (var userId in users)
+        {
+            ended += await EndLeftRunningAsync(bridge, userId);
+        }
+
+        logger.LogInformation("MatIdentity ended the sessions of {Subject} (sid {SessionId}); {Count} session(s) left running ended with them", logout.Subject, logout.SessionId, ended);
         return Results.Ok();
+    }
+
+    // What a user left running for a browser to come back to: the held screens of the own engine and the SSH shells. The number ended.
+    private static async Task<int> EndLeftRunningAsync(DisplayBridge bridge, Guid userId)
+    {
+        var ended = 0;
+        foreach (var (session, screen) in bridge.Held.Where(entry => entry.Value.UserId == userId).ToList())
+        {
+            await EndHeldScreenAsync(bridge, session, screen);
+            ended++;
+        }
+
+        foreach (var (session, shell) in SshShells.Where(entry => entry.Value.UserId == userId).ToList())
+        {
+            EndSshShell(session, shell);
+            ended++;
+        }
+
+        return ended;
     }
 
     // The sign-out of a session that came from MatIdentity: its session there ends too (the end-session endpoint, with the session's
@@ -364,19 +405,19 @@ public static partial class EndpointMapping
             return Results.Redirect("/login?sso=disabled");
         }
 
-        await RecordExternalLoginAsync(store, user.Id, identity, FollowsRole(context, identity), context.RequestAborted);
+        await RecordExternalLoginAsync(store, user.Id, identity, BoundByShell(context, identity), context.RequestAborted);
         await configWriter.SynchronizeAsync(context.RequestAborted);
         var fresh = await store.FindUserByIdAsync(user.Id, context.RequestAborted) ?? user;
         // The service vouches for the person; a second factor is the service's business. The session remembers where it came from
         // (SsoSessions): MatIdentity can end it, and its sign-out ends MatIdentity's too.
-        var sso = new SsoSignIn(identity.Provider, identity.Subject, result.Principal.FindFirst("sid")?.Value, result.Properties?.GetTokenValue(SingleSignOn.IdTokenName));
+        var sso = new SsoSignIn(identity.Provider, identity.Subject, result.Principal.FindFirst("sid")?.Value, result.Properties?.GetTokenValue(SingleSignOn.IdTokenName), BoundByShell(context, identity));
         return await CompleteSignInAsync(context, fresh, hasher, returnUrl, sso);
     }
 
     // The account linked (or its last sign-in noted), and the user put into and out of the groups linked to what
     // the service named.
-    // Whether MatIdentity's role counts at this sign-in: only for MatIdentity bound by a shell (SingleSignOn.AdminAfterSignIn).
-    private static bool FollowsRole(HttpContext context, ExternalIdentity identity) =>
+    // A sign-in through MatIdentity bound by a shell (MatOS): its role counts (SingleSignOn.AdminAfterSignIn) and its session is capped (SsoSessions).
+    private static bool BoundByShell(HttpContext context, ExternalIdentity identity) =>
         identity.Provider == SsoProvider.MatIdentity && context.RequestServices.GetRequiredService<SsoSettingsService>().MatIdentityFixed;
 
     private static async Task RecordExternalLoginAsync(JsonDataStore store, Guid userId, ExternalIdentity identity, bool followRole, CancellationToken cancellationToken)
@@ -458,7 +499,7 @@ public static partial class EndpointMapping
         }
 
         var identity = new ExternalIdentity(link.Provider, link.Issuer, link.Subject, link.Email, link.EmailVerified, link.Name, link.UserName, link.Groups, link.GroupsIncomplete, link.Role ?? "");
-        await RecordExternalLoginAsync(store, user.Id, identity, FollowsRole(context, identity), context.RequestAborted);
+        await RecordExternalLoginAsync(store, user.Id, identity, BoundByShell(context, identity), context.RequestAborted);
     }
 
     // The account of a service taken off a user (the user page): from then on that account no longer signs in as

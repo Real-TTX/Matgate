@@ -403,17 +403,18 @@ connects it by itself. None of it is needed on its own: without the variables Ma
   role `admin` or `user` is followed at every sign-in (the last administrator stays one). MatIdentity set up by hand under
   *Administration → Sign-in* leaves the rights to Matgate's groups, as before.
   A session that came from MatIdentity:
-  - lasts at most twelve hours and does not slide; then it goes through MatIdentity again, unseen while MatIdentity's own
-    session holds, and access and role are read anew;
   - ends at once when MatIdentity says so (back-channel logout, `POST /signout-backchannel`: *sign out everywhere*, a
-    disabled account, access taken away).
+    disabled account, access taken away). Its open terminals and remote screens close at that moment, and the sessions
+    it left running for the browser to come back to end too;
+  - bound by MatOS, it also lasts at most twelve hours and does not slide; then it goes through MatIdentity again, unseen
+    while MatIdentity's own session holds, and access and role are read anew; its open connections close at that moment.
+    Set up by hand, a session keeps the usual 30 days (sliding), as before;
+  - stays all of this when its cookie is issued anew (another language, theme or name).
 
   Signing out in Matgate ends the session at MatIdentity too (end-session, back through `/signout-callback-oidc`). `/api/*`
   takes MatIdentity's tokens for Matgate's client as well as the key.
 - **A view's menu** (the dots at the end of its tab row) has the theme, the whole of Matgate and signing out.
-  - Shown in MatOS's window, Matgate takes the theme a shell named in `MAT_FRAME_ANCESTORS` sends with its `mat-shell-hello`
-    or a `mat-shell-theme` message (`theme`: `light`, `dark` or `system`).
-  - Websites under host names of their own get no frame headers of `MAT_FRAME_ANCESTORS`: they are framed by Matgate's page.
+- Websites under host names of their own get no frame headers of `MAT_FRAME_ANCESTORS`: they are framed by Matgate's page.
 - The catalog entry for MatOS is [`docs/matos/matgate.yml`](docs/matos/matgate.yml): Matgate alone, its own engine, no
   Guacamole.
 
