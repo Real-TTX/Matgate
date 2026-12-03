@@ -1,0 +1,124 @@
+using Matgate.Models;
+using Matgate.Services;
+using MatPlatform;
+
+namespace Matgate.Platform;
+
+// Matgate as an app of the platform contract of the Mat apps (MatDesign docs/PLATFORM.md, contract 2), on the shared package MatPlatform
+// (the folder MatPlatform/, a copy - never edited here). It describes Matgate at GET /api and answers its values: what a shell such as MatOS
+// shows on its page of the app, and what Matgate adds to the home screen there - Matgate itself and its three focused views (Viewers) as apps
+// of their own, each with its picture, a menu with "New connection", and a tile for the administrators.
+//
+// The variables are all optional; without them Matgate is what it always was:
+//   MAT_API_KEY            the key of /api/* (a shell sets it)
+//   MAT_FRAME_ANCESTORS    who may show Matgate in a frame (MatOS's window); MatPlatform writes the headers
+//   MATIDENTITY_*          the sign-in through MatIdentity: Matgate's own (SingleSignOn), the variables have the names of every Mat app
+public sealed class MatgatePlatform(JsonDataStore store, DisplayBridge display) : IMatPlatformState, IMatPlatformHealth
+{
+    public const string AppId = "matgate";
+
+    // The colour of Matgate in the Mat family (MatDesign AppRegistry).
+    public const string Accent = "#0a7d57";
+
+    public static void Describe(MatPlatformBuilder o)
+    {
+        var T = o.T;
+        var german = o.Language == "de";
+        o.App(AppId, "Matgate",
+            T("Ein Login für das ganze Netz: Remotedesktops, Terminals, Dateien, Datenbanken und Websites im Browser",
+              "One login for your whole network: remote desktops, terminals, files, databases and websites in the browser"),
+            Matgate.Web.HtmlViews.ApplicationVersion(), "/favicon.svg", Accent);
+
+        o.Page("overview", T("Übersicht", "Overview"), "dashboard",
+            MatSection.Tiles("connections", "screens", "users"),
+            new MatSection("tiles", ["sshConnections", "rdpConnections", "vncConnections"], T("Verbindungen nach Art", "Connections by kind")),
+            MatSection.Actions("open", "terminal", "remoteDesktop", "vnc", "administration"));
+
+        o.Tile(new MatStateItem("connections", T("Verbindungen", "Connections")) { Icon = "server" });
+        o.Tile(new MatStateItem("screens", T("Offene Bildschirme", "Open screens")) { Icon = "monitor" });
+        o.Tile(new MatStateItem("users", T("Benutzer", "Users")) { Icon = "users" });
+        o.Tile(new MatStateItem("sshConnections", "SSH") { Icon = "terminal" });
+        o.Tile(new MatStateItem("rdpConnections", "RDP") { Icon = "monitor" });
+        o.Tile(new MatStateItem("vncConnections", "VNC") { Icon = "tv" });
+
+        o.LinkAction("open", T("Matgate öffnen", "Open Matgate"), "external", "/");
+        o.LinkAction("terminal", Viewer.Terminal.Name(german), "terminal", Viewer.Terminal.Path);
+        o.LinkAction("remoteDesktop", Viewer.RemoteDesktop.Name(german), "monitor", Viewer.RemoteDesktop.Path);
+        o.LinkAction("vnc", Viewer.Vnc.Name(german), "tv", Viewer.Vnc.Path);
+        o.LinkAction("administration", T("Verwaltung", "Administration"), "settings", "/admin");
+
+        // The roles MatIdentity may give a person in Matgate (its mode "Admin"): the first is the administration of Matgate, the other a
+        // user whose connections come from groups and shares, as always. Without a role from MatIdentity Matgate gives the rights itself.
+        o.Role(ExternalIdentity.AdminRole, T("Administrator", "Administrator"));
+        o.Role(ExternalIdentity.UserRole, T("Benutzer", "User"));
+
+        // Contract 2: the sign-in through MatIdentity (Matgate's own, see SingleSignOn); the address and the window come with every app.
+        o.Consumes(MatCapabilities.IdentityOidc, optional: true);
+
+        // The home screen of a shell: Matgate itself and its focused views as apps of their own.
+        o.Launcher("matgate", "Matgate", "/favicon.svg", "/", accent: Accent);
+        foreach (var viewer in Viewer.All)
+        {
+            o.Launcher(viewer.Key, viewer.Name(german), viewer.IconPath, viewer.Path, accent: viewer.Accent);
+        }
+
+        // The menu of each icon. A shell cannot ask Matgate for one person's connections yet (docs/PLATFORM.md "Contributions": an entry is
+        // the same for everyone), so it offers what everyone can start from: a new connection of that kind, made right in the view.
+        o.QuickAction("matgate", T("Neue Verbindung", "New connection"), "plus", "/admin/servers/new");
+        o.QuickAction("matgate", Viewer.Terminal.Name(german), "terminal", Viewer.Terminal.Path);
+        o.QuickAction("matgate", Viewer.RemoteDesktop.Name(german), "monitor", Viewer.RemoteDesktop.Path);
+        o.QuickAction("ssh", T("Neue SSH-Verbindung", "New SSH connection"), "plus", Viewer.Terminal.Path + "?new=1");
+        o.QuickAction("rdp", T("Neue RDP-Verbindung", "New RDP connection"), "plus", Viewer.RemoteDesktop.Path + "?new=1");
+        o.QuickAction("vnc", T("Neue VNC-Verbindung", "New VNC connection"), "plus", Viewer.Vnc.Path + "?new=1");
+        o.QuickAction("ssh", T("Ganzes Matgate", "All of Matgate"), "external", "/");
+        o.QuickAction("rdp", T("Ganzes Matgate", "All of Matgate"), "external", "/");
+        o.QuickAction("vnc", T("Ganzes Matgate", "All of Matgate"), "external", "/");
+
+        // What runs now and what there is, for the administrators: the values are the whole gateway's, not one person's.
+        o.Widget(new MatWidget("sessions", T("Matgate", "Matgate"), MatWidgetKinds.Tiles, "medium")
+        {
+            Items = ["screens", "sshConnections", "rdpConnections", "vncConnections"],
+            Icon = "shield",
+            Url = "/",
+            Refresh = 60,
+            Audience = MatAudience.Admin,
+        });
+    }
+
+    public async Task<IReadOnlyDictionary<string, MatStateValue>> GetStateAsync(MatPlatformCall call, CancellationToken ct)
+    {
+        var servers = (await store.GetServersAsync(ct)).Where(server => server.IsEnabled).ToList();
+        int Count(ServerProtocol protocol) => servers.Count(server => server.Protocol == protocol);
+        var users = (await store.GetUsersAsync(ct)).Count(user => user.IsEnabled);
+        var screens = display.Held.Values.Count(held => !held.Screen.Completion.IsCompleted);
+        return new Dictionary<string, MatStateValue>
+        {
+            ["connections"] = new(servers.Count(server => server.Protocol != ServerProtocol.WireGuard)),
+            ["screens"] = new(screens),
+            ["users"] = new(users),
+            ["sshConnections"] = new(Count(ServerProtocol.Ssh)),
+            ["rdpConnections"] = new(Count(ServerProtocol.Rdp)),
+            ["vncConnections"] = new(Count(ServerProtocol.Vnc)),
+        };
+    }
+
+    public async Task<IReadOnlyList<MatHealthCheck>> CheckHealthAsync(MatPlatformCall call, CancellationToken ct)
+    {
+        var checks = new List<MatHealthCheck>();
+        try
+        {
+            await store.GetServersAsync(ct);
+            checks.Add(new MatHealthCheck("data", "ok"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            checks.Add(new MatHealthCheck("data", "down", call.T("Die Daten sind nicht lesbar.", "The data cannot be read.")));
+        }
+
+        // A remote session needs an engine: Matgate's own (with its H.264 encoder) or Guacamole.
+        checks.Add(DisplayBridge.Available || GuacamoleLauncher.Available
+            ? new MatHealthCheck("engine", "ok")
+            : new MatHealthCheck("engine", "degraded", call.T("Weder die eigene Engine noch Guacamole ist verfügbar.", "Neither the own engine nor Guacamole is available.")));
+        return checks;
+    }
+}

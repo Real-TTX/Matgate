@@ -62,7 +62,13 @@ public sealed class SsoSettings
 
 // Who the service says signed in - the same shape for every service.
 // GroupsIncomplete: the service has more groups for the person than it sent (Entra "group overage").
-public sealed record ExternalIdentity(string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, IReadOnlyList<string> Groups, bool GroupsIncomplete = false);
+// Role: MatIdentity's claim "role" - the person's role in Matgate when MatIdentity decides the roles of the app ("admin" or "user", the
+// roles Matgate names at GET /api); empty when Matgate gives the rights itself (MatDesign docs/PLATFORM.md "Sign-in with MatIdentity").
+public sealed record ExternalIdentity(string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, IReadOnlyList<string> Groups, bool GroupsIncomplete = false, string Role = "")
+{
+    public const string AdminRole = "admin";
+    public const string UserRole = "user";
+}
 
 public static class SingleSignOn
 {
@@ -194,7 +200,27 @@ public static class SingleSignOn
             Claim("name"),
             preferred.Length > 0 ? preferred : email,
             groups,
-            GroupsIncomplete(principal));
+            GroupsIncomplete(principal),
+            // Only MatIdentity decides a role in Matgate; Entra's roles are app roles, linked to groups like groups.
+            provider == SsoProvider.MatIdentity ? Claim("role").ToLowerInvariant() : "");
+    }
+
+    // The administrator flag a sign-in leaves a user with: MatIdentity's role when it sent one ("admin" makes an administrator, any
+    // other role a user), else what the user had. The last enabled administrator stays one - a role given away in MatIdentity must
+    // not lock everybody out of Matgate's administration.
+    public static bool AdminAfterSignIn(MatgateUser user, string role, IEnumerable<MatgateUser> all)
+    {
+        if (role.Length == 0)
+        {
+            return user.IsAdmin;
+        }
+
+        if (role == ExternalIdentity.AdminRole)
+        {
+            return true;
+        }
+
+        return user.IsAdmin && !all.Any(other => other.Id != user.Id && other.IsAdmin && other.IsEnabled);
     }
 
     // Entra puts at most ~200 groups into a token. Beyond that it sends none, but says so: "hasgroups" (implicit

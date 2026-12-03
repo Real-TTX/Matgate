@@ -1486,8 +1486,8 @@ public sealed partial class HtmlViews
                     const saved = document.getElementById('set-sync');
                     if (saved) {
                         try {
-                            if (window.top !== window && typeof window.top.MatgateSettingsSaved === 'function') {
-                                window.top.MatgateSettingsSaved(JSON.parse(saved.textContent));
+                            if (window.MatgateTop && window.MatgateTop !== window && typeof window.MatgateTop.MatgateSettingsSaved === 'function') {
+                                window.MatgateTop.MatgateSettingsSaved(JSON.parse(saved.textContent));
                             }
                         }
                         catch (e) {

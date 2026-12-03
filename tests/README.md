@@ -97,6 +97,18 @@ node sso.js
 Microsoft Entra ID cannot be tested this way, so its claims (object and tenant id, sign-in address, groups and
 app roles) are covered by the unit tests in `unit/Access.Tests`.
 
+## Matgate on MatOS
+
+`matos-views.js` checks the platform contract and the three focused views a MatOS home screen opens as apps of their own:
+`GET /api` (the launchers Matgate, Terminal, Remote Desktop and VNC, their menus), `/api/health`, `/api/state` without and with
+the key (the stack sets `MAT_API_KEY: test-only-key`), the pictures of the launchers, and `/view/ssh`, `/view/rdp`, `/view/vnc`:
+only their kind, no header, a real SSH session in a tab that comes back after a reload and stays out of the start page's tabs,
+`?new=1`, the phone (the list first, a session under its tab row) and a frame of another origin on port 18096 (the stack's
+`MAT_FRAME_ANCESTORS`), in which the whole of Matgate keeps its header. Against another Matgate: `MATGATE_TEST_BASE`,
+`MATGATE_TEST_USER`, `MATGATE_TEST_PASSWORD`, `MATGATE_TEST_API_KEY`, `MATGATE_TEST_SSH` (the name of an SSH connection).
+The description itself (valid in German and English, only icons of MatUi) and MatIdentity set by MatOS winning over
+*Administration → Sign-in* are unit tests: `dotnet test unit/Platform.Tests`.
+
 ## What the output means
 
 Every check prints one line, `ok` or `FAIL`, with what it got and what it wanted. A script exits

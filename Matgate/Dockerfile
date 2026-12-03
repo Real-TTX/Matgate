@@ -41,9 +41,10 @@ WORKDIR /app
 COPY --from=wireproxy /usr/local/bin/wireproxy /usr/local/bin/wireproxy
 
 # The H.264 encoder of Matgate's own engine for RDP and VNC: OpenH264 as the distribution builds it (BSD,
-# about 1 MB). Not libopenh264-cisco7 - that one fetches Cisco's binary at install time.
+# about 1 MB). Not libopenh264-cisco7 - that one fetches Cisco's binary at install time. curl for the
+# health check below.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libopenh264-7 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libopenh264-7 curl \
     && rm -rf /var/lib/apt/lists/*
 
 ARG MATGATE_BUILD_TAG=local
@@ -56,6 +57,11 @@ ENV MATGATE_FILES_DIR=/files
 ENV MATGATE_BUILD_TAG=${MATGATE_BUILD_TAG}
 
 EXPOSE 8080
+
+# The platform contract's health (MatDesign docs/PLATFORM.md): 200 for ok and degraded (no engine for remote sessions), 503 when the
+# data cannot be read. A degraded Matgate is not restarted.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/health > /dev/null || exit 1
 
 COPY --from=build /app/publish .
 RUN set -eu; \

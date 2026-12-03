@@ -109,6 +109,13 @@ public sealed partial class HtmlViews
         var de = Language(context) == "de";
         var service = context.RequestServices.GetService<Services.SsoSettingsService>();
         var config = service?.Load() ?? new Services.SsoConfig();
+        // MatIdentity set by a shell (MatOS): shown as it is in force, not to be changed here.
+        var identityFixed = service?.MatIdentityFixed == true;
+        if (identityFixed)
+        {
+            config = service!.WithBinding(config);
+        }
+
         var origin = context.Request.Scheme + "://" + context.Request.Host.Value;
         var secretNote = de ? "Gespeichert - leer lassen, um es zu behalten" : "Stored - leave empty to keep it";
         string Field(string label, string name, string value, string hint, string type = "text", string placeholder = "", string extra = "") => $$"""
@@ -148,7 +155,18 @@ public sealed partial class HtmlViews
                 de ? "Wie Matgate selbst MatIdentity erreicht, wenn nicht über die öffentliche Adresse - z. B. http://matidentity:2300." : "How Matgate itself reaches MatIdentity when not through the public address - e.g. http://matidentity:2300.",
                 "url", "http://matidentity:2300"),
             Copy(de ? "Umleitungs-URI für MatIdentity" : "Redirect URI for MatIdentity", origin + "/signin-oidc"),
-            Status(Services.SsoProvider.MatIdentity));
+            Status(Services.SsoProvider.MatIdentity)
+            + (identityFixed
+                ? $"""<p class="sso-note" data-sso-fixed>{E(de
+                    ? "Gesetzt von der Umgebung (MATIDENTITY_*, so verbindet MatOS seine Apps mit MatIdentity): hier nicht zu ändern. Was hier vorher gespeichert war, gilt wieder, sobald die Variablen fehlen."
+                    : "Set by the environment (MATIDENTITY_*, the way MatOS connects its apps with MatIdentity): not to be changed here. What was saved here before holds again once the variables are gone.")}</p>"""
+                : ""));
+        if (identityFixed)
+        {
+            // Not sent with the form either: the save keeps what was stored for MatIdentity.
+            matIdentity = matIdentity.Replace("<input ", "<input disabled ", StringComparison.Ordinal)
+                .Replace("data-sso-test=\"matIdentity\"", "data-sso-test=\"matIdentity\" disabled", StringComparison.Ordinal);
+        }
         // Per service: how many sign in through it, when last, and whether one of them has too many groups.
         string Status(string provider)
         {
@@ -255,7 +273,7 @@ public sealed partial class HtmlViews
             </section>
             """;
 
-        var fromEnvironment = service is { FromFile: false } && (config.MatIdentityEnabled || config.EntraEnabled)
+        var fromEnvironment = service is { FromFile: false } && ((config.MatIdentityEnabled && !identityFixed) || config.EntraEnabled)
             ? $"""<p class="sso-note">{E(de ? "Diese Werte kommen zurzeit aus Umgebungsvariablen. Speichern übernimmt sie hierher - danach gilt, was hier steht." : "These values come from environment variables at the moment. Saving takes them over - from then on what is here holds.")}</p>"""
             : "";
         return $$"""

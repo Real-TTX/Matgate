@@ -130,6 +130,17 @@ public static partial class EndpointMapping
         }
 
         var config = SsoFormConfig(form, sso.Load());
+        if (sso.MatIdentityFixed)
+        {
+            // MatIdentity is set by a shell (its fields are not in the form): what the administration saved for it before stays.
+            var stored = sso.Stored();
+            config.MatIdentityEnabled = stored.MatIdentityEnabled;
+            config.MatIdentityAuthority = stored.MatIdentityAuthority;
+            config.MatIdentityClientId = stored.MatIdentityClientId;
+            config.MatIdentityClientSecret = stored.MatIdentityClientSecret;
+            config.MatIdentityInternalUrl = stored.MatIdentityInternalUrl;
+        }
+
         // A service switched on without what it needs would only fail at the next sign-in: switched off instead.
         config.MatIdentityEnabled &= config.MatIdentityAuthority.Length > 0 && config.MatIdentityClientId.Length > 0;
         config.EntraEnabled &= config.EntraTenantId.Length > 0 && config.EntraClientId.Length > 0;
@@ -190,7 +201,7 @@ public static partial class EndpointMapping
         }
     }
 
-    private static IResult SsoStartAsync(string provider, HttpContext context, SsoSettings settings)
+    private static async Task<IResult> SsoStartAsync(string provider, HttpContext context, SsoSettings settings, ILogger<SsoSettings> logger)
     {
         var service = settings.Find(provider);
         if (service is null)
@@ -201,7 +212,18 @@ public static partial class EndpointMapping
         var returnUrl = NormalizeReturnUrl(context.Request.Query["returnUrl"].ToString());
         var properties = new AuthenticationProperties { RedirectUri = "/login/sso/done?returnUrl=" + Uri.EscapeDataString(returnUrl) };
         properties.Items["provider"] = service.Key;
-        return Results.Challenge(properties, [service.Key]);
+        try
+        {
+            await context.ChallengeAsync(service.Key, properties);
+            return Results.Empty;
+        }
+        catch (Exception exception) when (!context.Response.HasStarted && exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            // The service cannot be reached (its discovery document): back to the sign-in page with its password form and a word -
+            // with the sign-in going straight on to MatIdentity, an error page would leave nobody a way in.
+            logger.LogWarning(exception, "Sign-in through {Provider}: the service cannot be reached", service.Key);
+            return Results.Redirect("/login?sso=unreachable&returnUrl=" + Uri.EscapeDataString(returnUrl));
+        }
     }
 
     private static async Task<IResult> SsoDoneAsync(
@@ -300,6 +322,8 @@ public static partial class EndpointMapping
             login.Issuer = identity.Issuer;
             login.Email = identity.Email;
             login.LastSignInAt = DateTimeOffset.UtcNow;
+            // MatIdentity decides the role (MatOS: the person who installed Matgate is its administrator): followed at every sign-in.
+            user.IsAdmin = SingleSignOn.AdminAfterSignIn(user, identity.Role, all);
             // More groups than the service sent: the list from before stays, and so do the memberships.
             login.LastGroupsIncomplete = identity.GroupsIncomplete;
             if (!identity.GroupsIncomplete)
@@ -315,13 +339,13 @@ public static partial class EndpointMapping
         await store.UpdateGroupsAsync(groups => SingleSignOn.SyncGroups(userId, identity.Provider, identity.Groups, groups), cancellationToken);
     }
 
-    private sealed record SsoLink(Guid UserId, string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, List<string> Groups, DateTimeOffset Expires, bool GroupsIncomplete = false);
+    private sealed record SsoLink(Guid UserId, string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, List<string> Groups, DateTimeOffset Expires, bool GroupsIncomplete = false, string Role = "");
 
     private static IDataProtector SsoLinkProtector(IDataProtectionProvider protection) => protection.CreateProtector("Matgate.SsoLink.v1");
 
     private static void AppendSsoLink(HttpContext context, IDataProtectionProvider protection, ExternalIdentity identity, Guid userId)
     {
-        var link = new SsoLink(userId, identity.Provider, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.Name, identity.UserName, [.. identity.Groups], DateTimeOffset.UtcNow.AddMinutes(10), identity.GroupsIncomplete);
+        var link = new SsoLink(userId, identity.Provider, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.Name, identity.UserName, [.. identity.Groups], DateTimeOffset.UtcNow.AddMinutes(10), identity.GroupsIncomplete, identity.Role);
         context.Response.Cookies.Append(SsoLinkCookie, SsoLinkProtector(protection).Protect(JsonSerializer.Serialize(link)), new CookieOptions
         {
             HttpOnly = true,
@@ -357,7 +381,7 @@ public static partial class EndpointMapping
             return;
         }
 
-        var identity = new ExternalIdentity(link.Provider, link.Issuer, link.Subject, link.Email, link.EmailVerified, link.Name, link.UserName, link.Groups, link.GroupsIncomplete);
+        var identity = new ExternalIdentity(link.Provider, link.Issuer, link.Subject, link.Email, link.EmailVerified, link.Name, link.UserName, link.Groups, link.GroupsIncomplete, link.Role ?? "");
         await RecordExternalLoginAsync(store, user.Id, identity, context.RequestAborted);
     }
 

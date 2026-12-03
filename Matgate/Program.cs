@@ -1,5 +1,7 @@
+using Matgate.Platform;
 using Matgate.Services;
 using Matgate.Web;
+using MatPlatform;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -163,6 +165,17 @@ builder.Services.AddSingleton<WorkspaceService>();
 builder.Services.AddSingleton<WebsiteProxyService>();
 builder.Services.AddSingleton<AppDeviceStore>();
 
+// The platform contract of the Mat apps (MatDesign docs/PLATFORM.md): GET /api describes Matgate and what it adds to the home screen of
+// a shell such as MatOS (Matgate and its views Terminal, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the
+// headers of MAT_FRAME_ANCESTORS so MatOS may show Matgate in its window. Without any of the variables Matgate stays what it was.
+builder.AddMatPlatform<MatgatePlatform>(MatgatePlatform.Describe, options =>
+{
+    options.DataDirectory = dataDirectory;
+    // Matgate draws no Connections area of its own (its administration has the page of the sign-in services); the JSON of
+    // GET /api/connections is for a broker.
+    options.ConnectionsAccess = http => Task.FromResult(http.User.IsInRole("admin"));
+});
+
 var app = builder.Build();
 GuacamoleLauncher.Configure(app.Configuration);
 app.Logger.LogInformation("Remote sessions: Matgate's own engine (RDP, VNC) {Display}, Guacamole {Guacamole}.",
@@ -261,6 +274,10 @@ app.Use(async (context, next) =>
     var path = context.Request.Path.Value ?? "/";
     if (!path.StartsWith("/setup", StringComparison.OrdinalIgnoreCase)
         && !path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase)
+        // The platform contract (/api, /api/health, ...) answers before the first account exists: a shell installs Matgate and asks
+        // whether it is well long before anyone has signed in. Matgate's own /api/... need a sign-in anyway.
+        && !string.Equals(path, "/api", StringComparison.OrdinalIgnoreCase)
+        && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
         && !path.Contains('.'))
     {
         var dataStore = context.RequestServices.GetRequiredService<JsonDataStore>();
@@ -288,6 +305,7 @@ await store.MigrateAccessAsync(app.Lifetime.ApplicationStopping);
 await app.Services.GetRequiredService<GuacamoleConfigWriter>()
     .SynchronizeAsync(app.Lifetime.ApplicationStopping);
 
+app.MapMatPlatform();
 app.MapMatgateEndpoints();
 
 await app.RunAsync();

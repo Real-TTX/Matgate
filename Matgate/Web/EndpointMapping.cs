@@ -452,6 +452,7 @@ public static partial class EndpointMapping
         MapKeptSessionEndpoints(app);
         MapWebsiteSiteEndpoints(app);
         MapAppEndpoints(app);
+        MapViewEndpoints(app);
         // "app" and "version" let ThixGate recognise a Matgate when an account is added (docs/thixgate-plan.md).
         app.MapGet("/health", () => Results.Ok(new { status = "ok", app = "matgate", version = HtmlViews.ApplicationVersion() }));
         app.MapMethods("/favicon.svg", new[] { "GET", "HEAD" }, () => Results.Text(FaviconSvg, "image/svg+xml"));
@@ -484,12 +485,26 @@ public static partial class EndpointMapping
             .RequireAuthorization();
         app.MapGet("/language/{language}", SetLanguage);
 
-        app.MapGet("/login", (HttpContext context, HtmlViews views) =>
+        app.MapGet("/login", (HttpContext context, HtmlViews views, SsoSettingsService sso) =>
         {
             var returnUrl = NormalizeReturnUrl(context.Request.Query["returnUrl"].ToString());
-            return context.User.Identity?.IsAuthenticated == true
-                ? Results.Redirect(returnUrl)
-                : Results.Content(views.Login(context), "text/html");
+            if (context.User.Identity?.IsAuthenticated == true)
+            {
+                return Results.Redirect(returnUrl);
+            }
+
+            // MatIdentity set by a shell (MatOS): a person comes from its home screen already signed in there, so the sign-in page is
+            // not in the way - straight on to MatIdentity and back (MatDesign docs/PLATFORM.md "Sign-in with MatIdentity"). The page
+            // stays for the way in when it is down (?local=1), after signing out, after a failed sign-in and while an account waits to
+            // be linked.
+            var query = context.Request.Query;
+            if (sso.MatIdentityFixed && sso.Current.Find(SsoProvider.MatIdentity) is not null
+                && !query.ContainsKey("local") && !query.ContainsKey("link") && !query.ContainsKey("sso") && !query.ContainsKey("signedOut"))
+            {
+                return Results.Redirect("/login/sso/" + SsoProvider.MatIdentity + "?returnUrl=" + Uri.EscapeDataString(returnUrl));
+            }
+
+            return Results.Content(views.Login(context), "text/html");
         });
 
         app.MapPost("/login", SignInAsync).RequireRateLimiting("login");
@@ -1008,7 +1023,8 @@ public static partial class EndpointMapping
         }
 
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-        return Results.Redirect("/login");
+        // ?signedOut=1: the sign-in page does not send a person who just left straight back in through MatIdentity.
+        return Results.Redirect("/login?signedOut=1");
     }
 
     private static async Task<IResult> HomeAsync(
@@ -1130,6 +1146,14 @@ public static partial class EndpointMapping
         if (user is null)
         {
             return Results.Unauthorized();
+        }
+
+        // A focused view (?view=ssh) gets its list narrowed the same way as its page.
+        if (Matgate.Platform.Viewer.Find(context.Request.Query["view"]) is { } viewer)
+        {
+            return Results.Content(
+                views.ConnectionsPanelPayload(context, user, await ViewerServersAsync(viewer, user, context, store), [], viewer),
+                "application/json");
         }
 
         var allServers = await store.GetServersAsync(context.RequestAborted);
