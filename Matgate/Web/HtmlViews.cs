@@ -4936,7 +4936,7 @@ public sealed partial class HtmlViews
                 </div>
             </div>
             </div>
-            <script src="/guacamole/guacamole-common-js/all.min.js"></script>
+            {{(Matgate.Services.GuacamoleLauncher.Available ? "<script src=\"/guacamole/guacamole-common-js/all.min.js\"></script>" : "")}}
             <script>
             (() => {
                 const availableServers = {{availableServers}};
@@ -18669,7 +18669,7 @@ public sealed partial class HtmlViews
                     </form>
                 </div>
             </section>
-            <script src="/guacamole/guacamole-common-js/all.min.js"></script>
+            {{(Matgate.Services.GuacamoleLauncher.Available ? "<script src=\"/guacamole/guacamole-common-js/all.min.js\"></script>" : "")}}
             <script>
             (() => {
                 const encryptedData = {{encryptedData}};
