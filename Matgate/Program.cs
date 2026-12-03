@@ -112,8 +112,13 @@ builder.Services
         options.SlidingExpiration = true;
         options.LoginPath = "/login";
         options.AccessDeniedPath = "/forbidden";
+        // A session from a sign-in service ends when MatIdentity ends it and after SsoSessions.Lifetime (SsoSessions).
+        options.Events.OnValidatePrincipal = SsoSessions.ValidatePrincipalAsync;
     })
     .AddMatgateSso(requireHttps);
+builder.Services.AddSingleton<SsoSessions>();
+// The logout tokens MatIdentity sent already (POST /signout-backchannel): a token counts once.
+builder.Services.AddSingleton<MatIdentityLogoutReplayCache>();
 
 builder.Services.AddSingleton<Matgate.Services.SsoSettingsService>();
 // The sign-in services as they are now (set up in the administration): read anew wherever they are asked for.
@@ -168,13 +173,48 @@ builder.Services.AddSingleton<AppDeviceStore>();
 // The platform contract of the Mat apps (MatDesign docs/PLATFORM.md): GET /api describes Matgate and what it adds to the home screen of
 // a shell such as MatOS (Matgate and its views Terminal, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the
 // headers of MAT_FRAME_ANCESTORS so MatOS may show Matgate in its window. Without any of the variables Matgate stays what it was.
-builder.AddMatPlatform<MatgatePlatform>(MatgatePlatform.Describe, options =>
+var platform = builder.AddMatPlatform<MatgatePlatform>(MatgatePlatform.Describe, options =>
 {
     options.DataDirectory = dataDirectory;
     // Matgate draws no Connections area of its own (its administration has the page of the sign-in services); the JSON of
     // GET /api/connections is for a broker.
     options.ConnectionsAccess = http => Task.FromResult(http.User.IsInRole("admin"));
 });
+
+// The headers of MAT_FRAME_ANCESTORS, but not for a website under a host name of its own (MATGATE_WEBSITE_HOST): such a site is
+// shown in a frame of Matgate's own page and must not be told that only MatOS and the site itself may frame it. MatPlatform's
+// own filter (for every answer) gives way to Matgate's, which leaves those hosts alone (MatgateFrameAncestors).
+var platformFrameFilters = builder.Services.Where(descriptor => descriptor.ServiceType == typeof(IStartupFilter) && descriptor.ImplementationType?.Name == "MatFrameAncestorsStartupFilter").ToList();
+if (platformFrameFilters.Count == 0)
+{
+    // A newer copy of MatPlatform names it otherwise: then both would write the header, and the websites would break again.
+    throw new InvalidOperationException("MatPlatform's filter of MAT_FRAME_ANCESTORS was not found - see MatgateFrameAncestors.");
+}
+
+foreach (var descriptor in platformFrameFilters)
+{
+    builder.Services.Remove(descriptor);
+}
+
+builder.Services.AddSingleton<IStartupFilter, MatgateFrameAncestors>();
+
+// Tokens of MatIdentity on /api/* (GET /api names MatIdentity as a way in when MATIDENTITY_AUTHORITY is set): the bearer scheme
+// MatPlatform's MatApiAccess asks for, the audience being Matgate's client.
+if (platform.IdentityEnabled)
+{
+    builder.Services.AddAuthentication().AddJwtBearer(MatApiAccess.BearerScheme, options =>
+    {
+        options.Authority = platform.Authority;
+        options.Audience = platform.ClientId;
+        options.RequireHttpsMetadata = platform.Authority!.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters.NameClaimType = "name";
+        if (platform.InternalUrl is { } internalUrl)
+        {
+            options.BackchannelHttpHandler = new MatIdentityBackchannelHandler(new Uri(platform.Authority), new Uri(internalUrl));
+        }
+    });
+}
 
 var app = builder.Build();
 GuacamoleLauncher.Configure(app.Configuration);

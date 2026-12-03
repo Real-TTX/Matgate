@@ -99,15 +99,38 @@ app roles) are covered by the unit tests in `unit/Access.Tests`.
 
 ## Matgate on MatOS
 
-`matos-views.js` checks the platform contract and the three focused views a MatOS home screen opens as apps of their own:
-`GET /api` (the launchers Matgate, Terminal, Remote Desktop and VNC, their menus), `/api/health`, `/api/state` without and with
-the key (the stack sets `MAT_API_KEY: test-only-key`), the pictures of the launchers, and `/view/ssh`, `/view/rdp`, `/view/vnc`:
-only their kind, no header, a real SSH session in a tab that comes back after a reload and stays out of the start page's tabs,
-`?new=1`, the phone (the list first, a session under its tab row) and a frame of another origin on port 18096 (the stack's
-`MAT_FRAME_ANCESTORS`), in which the whole of Matgate keeps its header. Against another Matgate: `MATGATE_TEST_BASE`,
-`MATGATE_TEST_USER`, `MATGATE_TEST_PASSWORD`, `MATGATE_TEST_API_KEY`, `MATGATE_TEST_SSH` (the name of an SSH connection).
-The description itself (valid in German and English, only icons of MatUi) and MatIdentity set by MatOS winning over
-*Administration → Sign-in* are unit tests: `dotnet test unit/Platform.Tests`.
+`matos-views.js` checks the platform contract and the three focused views a MatOS home screen opens as apps of their own.
+- **The contract:** `GET /api` (the launchers Matgate, Terminal, Remote Desktop and VNC, and their menus, none leading to a page
+  only some may open), `/api/health`, `/api/state` without and with the key (the stack sets `MAT_API_KEY: test-only-key`), the
+  pictures of the launchers.
+- **The frame header:** `MAT_FRAME_ANCESTORS` names the stack's other origin, port 18098, but a website under a host name of its own
+  (`*.mg.localhost`) gets no frame-ancestors from it.
+- **The views,** on the pages themselves, with connections of its own (`Views-SSH`, `Views-RDP`, `Views-VNC` to the stack's `ssh` and
+  `desktop`, removed at the end):
+  - every row of a view is of its kind, and fewer than the start page has; no header, but the view's menu (theme, sign-out);
+  - real SSH, RDP and VNC sessions in its tabs, with the keys in the session, not in the list's search;
+  - the tab comes back after a reload and stays out of the start page's tabs;
+  - `?new=1`;
+  - the phone: the list first, the menu reachable, a session under a visible tab row;
+  - a frame of another origin, in which a session opens and the whole of Matgate keeps its header.
+
+  Against another Matgate: `MATGATE_TEST_BASE`, `MATGATE_TEST_USER`, `MATGATE_TEST_PASSWORD`, `MATGATE_TEST_API_KEY`,
+  `MATGATE_TEST_SSH` (an SSH connection to open instead of its own), `MATGATE_TEST_DESKTOP=""` (no RDP and VNC).
+
+`matos-identity.js` binds a Matgate to a real MatIdentity the way MatOS does: the `MATIDENTITY_*` variables, not *Administration →
+Sign-in*. Like `sso.js` it builds MatIdentity from its checkout (or `MATIDENTITY_SOURCE`). It starts its own containers on ports 18093
+and 18094 and its own network, and removes them again. The image under test is `matgate-tests-matgate` (or `MATGATE_TEST_IMAGE`).
+It checks:
+- a view without a session goes straight on to MatIdentity and back, and its role `admin` makes an administrator;
+- the Sign-in page shows MatIdentity as set from outside; `?local=1` still has the password form;
+- a MatIdentity token is taken on `/api/state` and a forged one isn't; a forged logout token is refused;
+- MatIdentity's *sign out everywhere* ends the Matgate session (back-channel logout);
+- signing out in Matgate ends the session at MatIdentity (end-session);
+- an unreachable MatIdentity gives the sign-in page with a word.
+
+The description itself (valid in German and English, only icons of MatUi), the values of the tiles, what a view lists, MatIdentity
+set by MatOS winning over *Administration → Sign-in*, MatIdentity's role, and the sessions from MatIdentity (twelve hours, ended by
+sid or by person, kept across a restart) are unit tests: `dotnet test unit/Platform.Tests`.
 
 ## What the output means
 

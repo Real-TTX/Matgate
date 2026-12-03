@@ -161,7 +161,9 @@ const idp = async (method, url, body) => {
         const text = await (await fetch("/", { credentials: "same-origin" })).text();
         const token = JSON.parse(text.match(/const csrfToken = ("[^"]*")/)[1]);
         const body = new FormData(); body.append("_csrf", token);
-        await fetch("/logout", { method: "POST", body, credentials: "same-origin" });
+        // Not followed: since 0.64.0 the sign-out goes on to MatIdentity's end-session, which this test leaves open (matos-identity.js
+        // checks that part); the next sign-in here goes straight through.
+        await fetch("/logout", { method: "POST", body, credentials: "same-origin", redirect: "manual" });
       });
       await page.context().clearCookies({ name: "Matgate.Auth" });
     };

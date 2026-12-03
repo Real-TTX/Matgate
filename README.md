@@ -399,6 +399,21 @@ connects it by itself. None of it is needed on its own: without the variables Ma
   MatIdentity whatever *Administration → Sign-in* saved (the card shows them, not to be changed), and the sign-in page goes
   straight on to MatIdentity - a person comes from MatOS signed in. `/login?local=1` is the way in with a password,
   as always; after signing out the page stays. What was saved for MatIdentity holds again once the variables are gone.
+- **MatIdentity decides, also later**: bound by MatOS (which registers Matgate there with the roles of its `/api`), MatIdentity's
+  role `admin` or `user` is followed at every sign-in (the last administrator stays one). MatIdentity set up by hand under
+  *Administration → Sign-in* leaves the rights to Matgate's groups, as before.
+  A session that came from MatIdentity:
+  - lasts at most twelve hours and does not slide; then it goes through MatIdentity again, unseen while MatIdentity's own
+    session holds, and access and role are read anew;
+  - ends at once when MatIdentity says so (back-channel logout, `POST /signout-backchannel`: *sign out everywhere*, a
+    disabled account, access taken away).
+
+  Signing out in Matgate ends the session at MatIdentity too (end-session, back through `/signout-callback-oidc`). `/api/*`
+  takes MatIdentity's tokens for Matgate's client as well as the key.
+- **A view's menu** (the dots at the end of its tab row) has the theme, the whole of Matgate and signing out.
+  - Shown in MatOS's window, Matgate takes the theme a shell named in `MAT_FRAME_ANCESTORS` sends with its `mat-shell-hello`
+    or a `mat-shell-theme` message (`theme`: `light`, `dark` or `system`).
+  - Websites under host names of their own get no frame headers of `MAT_FRAME_ANCESTORS`: they are framed by Matgate's page.
 - The catalog entry for MatOS is [`docs/matos/matgate.yml`](docs/matos/matgate.yml): Matgate alone, its own engine, no
   Guacamole.
 

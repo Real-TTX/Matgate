@@ -81,7 +81,7 @@ const GROUPS = [
   },
   {
     name: "Group 17 - Matgate on MatOS: the platform contract and the views Terminal, Remote Desktop and VNC",
-    scripts: ["matos-views.js"],
+    scripts: ["matos-views.js", "matos-identity.js"],
   },
 ];
 

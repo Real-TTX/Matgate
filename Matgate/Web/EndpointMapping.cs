@@ -748,14 +748,27 @@ public static partial class EndpointMapping
         HttpContext context,
         MatgateUser user,
         PasswordHasher hasher,
-        string returnUrl)
+        string returnUrl,
+        SsoSignIn? sso = null)
     {
         // An account of a sign-in service waiting for this user's password (EndpointMapping.Sso): linked now.
         await LinkPendingSsoAsync(context, user, context.RequestServices.GetRequiredService<JsonDataStore>());
-        await context.SignInAsync(
-            CookieAuthenticationDefaults.AuthenticationScheme,
-            BuildPrincipal(user, hasher.GenerateSecret(24), user.PreferredLanguage, user.PreferredTheme, true),
-            BuildAuthProperties(true));
+        var principal = BuildPrincipal(user, hasher.GenerateSecret(24), user.PreferredLanguage, user.PreferredTheme, true);
+        var properties = BuildAuthProperties(true);
+        if (sso is not null)
+        {
+            // A session from a sign-in service (SsoSessions): it says who it is there, lasts at most SsoSessions.Lifetime without
+            // sliding, and ends when MatIdentity ends it. Its ID token stays with it, for the sign-out at the service.
+            ((ClaimsIdentity)principal.Identity!).AddClaims(context.RequestServices.GetRequiredService<SsoSessions>().ClaimsFor(sso.Provider, sso.Subject, sso.SessionId));
+            properties.AllowRefresh = false;
+            properties.ExpiresUtc = DateTimeOffset.UtcNow.Add(SsoSessions.Lifetime);
+            if (!string.IsNullOrEmpty(sso.IdToken))
+            {
+                properties.StoreTokens([new AuthenticationToken { Name = SingleSignOn.IdTokenName, Value = sso.IdToken }]);
+            }
+        }
+
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
 
         AppendRememberLoginCookie(context, true);
         context.Response.Cookies.Append(
@@ -1022,9 +1035,12 @@ public static partial class EndpointMapping
             context.RequestServices.GetRequiredService<WebsiteSiteService>().ForgetUser(user.Id);
         }
 
+        // A session from MatIdentity ends there too (its ID token is in the cookie, read before the cookie goes).
+        var idToken = await context.GetTokenAsync(CookieAuthenticationDefaults.AuthenticationScheme, SingleSignOn.IdTokenName);
+        var provider = context.User.FindFirst(SsoSessions.ProviderClaim)?.Value;
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         // ?signedOut=1: the sign-in page does not send a person who just left straight back in through MatIdentity.
-        return Results.Redirect("/login?signedOut=1");
+        return await SignOutAtServiceAsync(context, idToken, provider) ?? Results.Redirect("/login?signedOut=1");
     }
 
     private static async Task<IResult> HomeAsync(

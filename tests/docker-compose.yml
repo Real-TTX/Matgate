@@ -54,7 +54,7 @@ services:
       # tests/matos-views.js: Matgate on the platform contract of the Mat apps - the key of /api/*, and the other
       # origin that shows it in a frame, the way MatOS does in its window.
       MAT_API_KEY: test-only-key
-      MAT_FRAME_ANCESTORS: http://127.0.0.1:18096
+      MAT_FRAME_ANCESTORS: http://127.0.0.1:18098
     volumes: [mgdata:/data, secrets:/run/matgate-secrets, files:/files]
     healthcheck:
       test: ["CMD-SHELL", "test -s /run/matgate-secrets/guac.key"]

@@ -22,7 +22,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // the thing it was meant to test. Removed before a run starts; nothing else is touched.
 const LEFTOVER_USERS = ["UmbauTester", "FreigabeTester", "VorgabeTester", "TestGrossKlein", "DialogTest", "GruppenTester", "RechteTester"];
 // The connection to the toy VNC server (toy-vnc.js) that the remote-desktop tests make for themselves.
-const LEFTOVER_CONNECTIONS = ["Toy-VNC", "Rechte-DB"];
+const LEFTOVER_CONNECTIONS = ["Toy-VNC", "Rechte-DB", "Views-SSH", "Views-RDP", "Views-VNC"];
 const LEFTOVER_SHARES = ["Dialogablage", "Dialogablage neu", "DissolvedShare", "Frisch angelegt",
   "Pruefablage", "Zeigerablage", "My place shared", "Shared place shared", "Testablage", "Ansichtssache"];
 

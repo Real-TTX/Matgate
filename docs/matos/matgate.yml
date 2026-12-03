@@ -25,11 +25,10 @@ x-matos:
   platform: true
   consumes:
     # The sign-in through MatIdentity (MATIDENTITY_*): with it the sign-in page goes straight on to MatIdentity, and MatIdentity's role
-    # (admin or user, Matgate's /api names them) decides who administers Matgate. No back-channel logout yet: a Matgate session ends
-    # with its own sign-out or its cookie.
+    # (admin or user, Matgate's /api names them) decides who administers Matgate. The default paths: /signin-oidc, /signout-callback-oidc
+    # (a sign-out in Matgate ends the session at MatIdentity too) and /signout-backchannel (MatIdentity ends Matgate's sessions; a
+    # session from MatIdentity also lasts twelve hours at most and then signs in again).
     - capability: identity.oidc
-      params:
-        backchannel: ""
   ui:
     service: matgate
     port: 8080

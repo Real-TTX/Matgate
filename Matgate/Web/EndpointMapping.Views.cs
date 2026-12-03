@@ -60,11 +60,6 @@ public static partial class EndpointMapping
     private static async Task<List<ServerEndpoint>> ViewerServersAsync(Viewer viewer, MatgateUser user, HttpContext context, JsonDataStore store)
     {
         context.Items[HtmlViews.FolderObjectsKey] = new List<string>();
-        return (await store.GetServersAsync(context.RequestAborted))
-            .Where(server => server.Protocol == viewer.Protocol && server.IsEnabled && CanAccessServer(user, server))
-            .OrderBy(server => server.OwnerUserId is null ? 0 : 1)
-            .ThenBy(server => server.FolderName)
-            .ThenBy(server => server.Name)
-            .ToList();
+        return viewer.Select(await store.GetServersAsync(context.RequestAborted), server => CanAccessServer(user, server));
     }
 }

@@ -59,4 +59,14 @@ public sealed record Viewer(string Key, ServerProtocol Protocol, string NameDe, 
     public static readonly IReadOnlyList<Viewer> All = [Terminal, RemoteDesktop, Vnc];
 
     public static Viewer? Find(string? key) => All.FirstOrDefault(viewer => string.Equals(viewer.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    // What the view lists: the enabled connections of its kind the user may open (canOpen: Matgate's access rule), shared ones first,
+    // then by folder and name - the order of the start page.
+    public List<ServerEndpoint> Select(IEnumerable<ServerEndpoint> servers, Func<ServerEndpoint, bool> canOpen) =>
+        servers
+            .Where(server => server.Protocol == Protocol && server.IsEnabled && canOpen(server))
+            .OrderBy(server => server.OwnerUserId is null ? 0 : 1)
+            .ThenBy(server => server.FolderName)
+            .ThenBy(server => server.Name)
+            .ToList();
 }

@@ -62,11 +62,12 @@ public sealed class MatgatePlatform(JsonDataStore store, DisplayBridge display) 
             o.Launcher(viewer.Key, viewer.Name(german), viewer.IconPath, viewer.Path, accent: viewer.Accent);
         }
 
-        // The menu of each icon. A shell cannot ask Matgate for one person's connections yet (docs/PLATFORM.md "Contributions": an entry is
-        // the same for everyone), so it offers what everyone can start from: a new connection of that kind, made right in the view.
-        o.QuickAction("matgate", T("Neue Verbindung", "New connection"), "plus", "/admin/servers/new");
+        // The menu of each icon. An entry is the same for everyone (docs/PLATFORM.md "Contributions": a quick action has no audience or
+        // roles), so nothing in it may lead to a page only some may open: a new connection is made in its view (?new=1), which says so
+        // to someone who may not add one, instead of the administration's form.
         o.QuickAction("matgate", Viewer.Terminal.Name(german), "terminal", Viewer.Terminal.Path);
         o.QuickAction("matgate", Viewer.RemoteDesktop.Name(german), "monitor", Viewer.RemoteDesktop.Path);
+        o.QuickAction("matgate", Viewer.Vnc.Name(german), "tv", Viewer.Vnc.Path);
         o.QuickAction("ssh", T("Neue SSH-Verbindung", "New SSH connection"), "plus", Viewer.Terminal.Path + "?new=1");
         o.QuickAction("rdp", T("Neue RDP-Verbindung", "New RDP connection"), "plus", Viewer.RemoteDesktop.Path + "?new=1");
         o.QuickAction("vnc", T("Neue VNC-Verbindung", "New VNC connection"), "plus", Viewer.Vnc.Path + "?new=1");
@@ -86,11 +87,15 @@ public sealed class MatgatePlatform(JsonDataStore store, DisplayBridge display) 
     }
 
     public async Task<IReadOnlyDictionary<string, MatStateValue>> GetStateAsync(MatPlatformCall call, CancellationToken ct)
+        => State(await store.GetServersAsync(ct), await store.GetUsersAsync(ct), display.Held.Values.Count(held => !held.Screen.Completion.IsCompleted));
+
+    // The values of the tiles: the enabled connections (a WireGuard tunnel is a way in, not a connection), by kind; the enabled users;
+    // the screens of Matgate's own engine that run now.
+    public static IReadOnlyDictionary<string, MatStateValue> State(IEnumerable<ServerEndpoint> allServers, IEnumerable<MatgateUser> allUsers, int screens)
     {
-        var servers = (await store.GetServersAsync(ct)).Where(server => server.IsEnabled).ToList();
+        var servers = allServers.Where(server => server.IsEnabled).ToList();
         int Count(ServerProtocol protocol) => servers.Count(server => server.Protocol == protocol);
-        var users = (await store.GetUsersAsync(ct)).Count(user => user.IsEnabled);
-        var screens = display.Held.Values.Count(held => !held.Screen.Completion.IsCompleted);
+        var users = allUsers.Count(user => user.IsEnabled);
         return new Dictionary<string, MatStateValue>
         {
             ["connections"] = new(servers.Count(server => server.Protocol != ServerProtocol.WireGuard)),

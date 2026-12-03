@@ -161,6 +161,25 @@ public sealed class RoleTests
     }
 
     [Fact]
+    public void A_role_counts_only_when_a_shell_bound_MatIdentity()
+    {
+        // MatIdentity set up by hand: whatever role it hands out by default, the rights come from Matgate's groups.
+        var user = User(admin: false);
+
+        Assert.False(SingleSignOn.AdminAfterSignIn(user, ExternalIdentity.AdminRole, [user], followRole: false));
+    }
+
+    [Fact]
+    public void A_role_Matgate_does_not_name_changes_nothing()
+    {
+        var admin = User(admin: true);
+        var other = User(admin: true);
+
+        Assert.True(SingleSignOn.AdminAfterSignIn(admin, "verwalter", [admin, other]));
+        Assert.False(SingleSignOn.AdminAfterSignIn(User(admin: false), "owner", [admin]));
+    }
+
+    [Fact]
     public void Only_MatIdentity_names_a_role()
     {
         var claims = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
@@ -272,6 +291,163 @@ public sealed class SsoBindingTests : IDisposable
     }
 
     private sealed class TestEnvironment(string root) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Test";
+
+        public string ApplicationName { get; set; } = "Matgate";
+
+        public string ContentRootPath { get; set; } = root;
+
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+}
+
+// The values of the tiles and what a view lists.
+public sealed class ValuesTests
+{
+    private static ServerEndpoint Server(ServerProtocol protocol, string name, bool enabled = true, string folder = "", Guid? owner = null) =>
+        new() { Protocol = protocol, Name = name, IsEnabled = enabled, FolderName = folder, OwnerUserId = owner };
+
+    [Fact]
+    public void The_tiles_count_enabled_connections_by_kind_without_tunnels()
+    {
+        var state = MatgatePlatform.State(
+            [
+                Server(ServerProtocol.Ssh, "a"), Server(ServerProtocol.Ssh, "b"), Server(ServerProtocol.Ssh, "off", enabled: false),
+                Server(ServerProtocol.Rdp, "c"), Server(ServerProtocol.Vnc, "d"), Server(ServerProtocol.Sftp, "e"), Server(ServerProtocol.WireGuard, "tunnel"),
+            ],
+            [new MatgateUser { IsEnabled = true }, new MatgateUser { IsEnabled = false }],
+            screens: 3);
+
+        Assert.Equal(5, state["connections"].Value);
+        Assert.Equal(2, state["sshConnections"].Value);
+        Assert.Equal(1, state["rdpConnections"].Value);
+        Assert.Equal(1, state["vncConnections"].Value);
+        Assert.Equal(1, state["users"].Value);
+        Assert.Equal(3, state["screens"].Value);
+    }
+
+    [Fact]
+    public void A_view_lists_only_its_kind_enabled_and_open_to_the_user_in_the_order_of_the_start_page()
+    {
+        var mine = Guid.NewGuid();
+        var servers = new[]
+        {
+            Server(ServerProtocol.Ssh, "zeta", folder: "Lab"),
+            Server(ServerProtocol.Ssh, "own", owner: mine),
+            Server(ServerProtocol.Ssh, "alpha", folder: "Lab"),
+            Server(ServerProtocol.Ssh, "hidden"),
+            Server(ServerProtocol.Ssh, "off", enabled: false),
+            Server(ServerProtocol.Rdp, "desktop"),
+            Server(ServerProtocol.Sftp, "files"),
+        };
+
+        var listed = Viewer.Terminal.Select(servers, server => server.Name != "hidden");
+
+        Assert.Equal(["alpha", "zeta", "own"], listed.Select(server => server.Name));
+        Assert.Equal(["desktop"], Viewer.RemoteDesktop.Select(servers, _ => true).Select(server => server.Name));
+        Assert.Empty(Viewer.Vnc.Select(servers, _ => true));
+    }
+}
+
+// Sessions that came from MatIdentity: twelve hours at most, ended by its back-channel logout, kept across a restart.
+public sealed class SsoSessionTests : IDisposable
+{
+    private readonly string _data = Path.Combine(Path.GetTempPath(), "matgate-sso-sessions-" + Guid.NewGuid().ToString("N"));
+    private readonly MovableTime _time = new(new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_data))
+        {
+            Directory.Delete(_data, recursive: true);
+        }
+    }
+
+    private SsoSessions Sessions()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Matgate:DataDirectory"] = _data }).Build();
+        var protector = new SecretProtector(configuration, NullLogger<SecretProtector>.Instance);
+        var store = new JsonDataStore(configuration, new FixedEnvironment(_data), NullLogger<JsonDataStore>.Instance, protector);
+        return new SsoSessions(store, NullLogger<SsoSessions>.Instance, _time);
+    }
+
+    private static System.Security.Claims.ClaimsPrincipal Cookie(IEnumerable<System.Security.Claims.Claim> claims) =>
+        new(new System.Security.Claims.ClaimsIdentity(claims, "test"));
+
+    [Fact]
+    public void A_password_session_is_none_of_its_business()
+    {
+        Assert.True(Sessions().Holds(Cookie([new System.Security.Claims.Claim("sub", "x")])));
+    }
+
+    [Fact]
+    public void A_session_from_MatIdentity_holds_for_twelve_hours_and_not_longer()
+    {
+        var sessions = Sessions();
+        var cookie = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+
+        _time.Advance(SsoSessions.Lifetime - TimeSpan.FromMinutes(1));
+        Assert.True(sessions.Holds(cookie));
+        _time.Advance(TimeSpan.FromMinutes(2));
+        Assert.False(sessions.Holds(cookie));
+    }
+
+    [Fact]
+    public void MatIdentity_ends_one_session_by_its_sid()
+    {
+        var sessions = Sessions();
+        var ended = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        var other = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-2"));
+
+        sessions.End(SsoProvider.MatIdentity, "person-1", "sid-1");
+
+        Assert.False(sessions.Holds(ended));
+        Assert.True(sessions.Holds(other));
+    }
+
+    [Fact]
+    public void MatIdentity_ends_every_session_of_a_person_by_the_subject_alone_but_not_a_later_one()
+    {
+        var sessions = Sessions();
+        var before = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        var someoneElse = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-2", "sid-9"));
+
+        _time.Advance(TimeSpan.FromSeconds(5));
+        sessions.End(SsoProvider.MatIdentity, "person-1", null);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        var after = Cookie(sessions.ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-3"));
+
+        Assert.False(sessions.Holds(before));
+        Assert.True(sessions.Holds(someoneElse));
+        Assert.True(sessions.Holds(after));
+    }
+
+    [Fact]
+    public void What_was_ended_stays_ended_after_a_restart()
+    {
+        var cookie = Cookie(Sessions().ClaimsFor(SsoProvider.MatIdentity, "person-1", "sid-1"));
+        Sessions().End(SsoProvider.MatIdentity, "person-1", "sid-1");
+
+        Assert.False(Sessions().Holds(cookie));
+    }
+
+    [Fact]
+    public void A_cookie_that_says_a_service_but_not_when_holds_nothing()
+    {
+        Assert.False(Sessions().Holds(Cookie([new System.Security.Claims.Claim(SsoSessions.ProviderClaim, SsoProvider.MatIdentity)])));
+    }
+
+    private sealed class MovableTime(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public void Advance(TimeSpan by) => _now += by;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+    }
+
+    private sealed class FixedEnvironment(string root) : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = "Test";
 

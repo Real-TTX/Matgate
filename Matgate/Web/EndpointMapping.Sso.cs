@@ -23,6 +23,76 @@ public static partial class EndpointMapping
         app.MapPost("/admin/sso", SsoSaveAsync).RequireAuthorization();
         app.MapPost("/admin/sso/test", SsoTestAsync).RequireAuthorization();
         app.MapPost("/admin/sso/group", SsoGroupAsync).RequireAuthorization();
+        // MatIdentity ends sessions here, server to server (OpenID Connect Back-Channel Logout 1.0): anonymous, its signed token
+        // is the proof. MatOS registers <Matgate's internal address>/signout-backchannel for it.
+        app.MapPost("/signout-backchannel", BackchannelLogoutAsync).AllowAnonymous();
+    }
+
+    // Who a sign-in through a service was, for the session it starts (SsoSessions).
+    private sealed record SsoSignIn(string Provider, string Subject, string? SessionId, string? IdToken);
+
+    // POST /signout-backchannel (form field logout_token), as MatDesign docs/PLATFORM.md "Sign-in with MatIdentity" asks: the token is
+    // checked by MatPlatform's MatIdentityLogoutToken (signature with MatIdentity's keys, issuer, audience = the client, age, events, no
+    // nonce, not seen before), then the session (sid) or every session of the person (sub) ends at its next request. 404 while
+    // MatIdentity is not set up; 400 for a token that is not valid.
+    private static async Task<IResult> BackchannelLogoutAsync(
+        HttpContext context,
+        SsoSettings settings,
+        SsoSessions sessions,
+        Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions> oidc,
+        MatPlatform.MatIdentityLogoutReplayCache replay,
+        ILogger<SsoSessions> logger)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.Pragma = "no-cache";
+        if (settings.Find(SsoProvider.MatIdentity) is not { } service)
+        {
+            return Results.NotFound();
+        }
+
+        string? token = null;
+        if (context.Request.HasFormContentType)
+        {
+            token = (await context.Request.ReadFormAsync(context.RequestAborted))["logout_token"].ToString();
+        }
+
+        var check = await MatPlatform.MatIdentityLogoutToken.ValidateAsync(
+            token, oidc.Get(SsoProvider.MatIdentity), service.ClientId, TimeSpan.FromMinutes(5), replay, DateTimeOffset.UtcNow, context.RequestAborted);
+        if (check.Token is not { } logout)
+        {
+            logger.LogWarning("Back-channel logout refused: {Reason}", check.Error);
+            return Results.Json(new Dictionary<string, string> { ["error"] = "invalid_request", ["error_description"] = check.Error ?? "invalid" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        sessions.End(SsoProvider.MatIdentity, logout.Subject, logout.SessionId);
+        logger.LogInformation("MatIdentity ended the sessions of {Subject} (sid {SessionId})", logout.Subject, logout.SessionId);
+        return Results.Ok();
+    }
+
+    // The sign-out of a session that came from MatIdentity: its session there ends too (the end-session endpoint, with the session's
+    // ID token), and MatIdentity sends the browser back to /signout-callback-oidc and from there to the sign-in page. Null when there
+    // is nothing to end there - a password session, MatIdentity no longer set up, or not reachable (then the local sign-out stands).
+    private static async Task<IResult?> SignOutAtServiceAsync(HttpContext context, string? idToken, string? provider)
+    {
+        if (string.IsNullOrEmpty(idToken) || provider != SsoProvider.MatIdentity
+            || context.RequestServices.GetRequiredService<SsoSettings>().Find(SsoProvider.MatIdentity) is null)
+        {
+            return null;
+        }
+
+        var properties = new AuthenticationProperties { RedirectUri = "/login?signedOut=1" };
+        properties.Items[SingleSignOn.IdTokenHintItem] = idToken;
+        try
+        {
+            await context.SignOutAsync(SsoProvider.MatIdentity, properties);
+            return Results.Empty;
+        }
+        catch (Exception exception) when (!context.Response.HasStarted && exception is InvalidOperationException or HttpRequestException or IOException or TaskCanceledException)
+        {
+            context.RequestServices.GetRequiredService<ILogger<SsoSessions>>()
+                .LogWarning(exception, "Sign-out at MatIdentity: the service cannot be reached; signed out in Matgate only");
+            return null;
+        }
     }
 
     // One group of a service (Administration -> Sign-in, "Groups of the services"): its name, and which group of
@@ -294,16 +364,22 @@ public static partial class EndpointMapping
             return Results.Redirect("/login?sso=disabled");
         }
 
-        await RecordExternalLoginAsync(store, user.Id, identity, context.RequestAborted);
+        await RecordExternalLoginAsync(store, user.Id, identity, FollowsRole(context, identity), context.RequestAborted);
         await configWriter.SynchronizeAsync(context.RequestAborted);
         var fresh = await store.FindUserByIdAsync(user.Id, context.RequestAborted) ?? user;
-        // The service vouches for the person; a second factor is the service's business.
-        return await CompleteSignInAsync(context, fresh, hasher, returnUrl);
+        // The service vouches for the person; a second factor is the service's business. The session remembers where it came from
+        // (SsoSessions): MatIdentity can end it, and its sign-out ends MatIdentity's too.
+        var sso = new SsoSignIn(identity.Provider, identity.Subject, result.Principal.FindFirst("sid")?.Value, result.Properties?.GetTokenValue(SingleSignOn.IdTokenName));
+        return await CompleteSignInAsync(context, fresh, hasher, returnUrl, sso);
     }
 
     // The account linked (or its last sign-in noted), and the user put into and out of the groups linked to what
     // the service named.
-    private static async Task RecordExternalLoginAsync(JsonDataStore store, Guid userId, ExternalIdentity identity, CancellationToken cancellationToken)
+    // Whether MatIdentity's role counts at this sign-in: only for MatIdentity bound by a shell (SingleSignOn.AdminAfterSignIn).
+    private static bool FollowsRole(HttpContext context, ExternalIdentity identity) =>
+        identity.Provider == SsoProvider.MatIdentity && context.RequestServices.GetRequiredService<SsoSettingsService>().MatIdentityFixed;
+
+    private static async Task RecordExternalLoginAsync(JsonDataStore store, Guid userId, ExternalIdentity identity, bool followRole, CancellationToken cancellationToken)
     {
         await store.UpdateUsersAsync(all =>
         {
@@ -322,8 +398,8 @@ public static partial class EndpointMapping
             login.Issuer = identity.Issuer;
             login.Email = identity.Email;
             login.LastSignInAt = DateTimeOffset.UtcNow;
-            // MatIdentity decides the role (MatOS: the person who installed Matgate is its administrator): followed at every sign-in.
-            user.IsAdmin = SingleSignOn.AdminAfterSignIn(user, identity.Role, all);
+            // MatIdentity decides the role when MatOS bound it (the person who installed Matgate is its administrator): followed at every sign-in.
+            user.IsAdmin = SingleSignOn.AdminAfterSignIn(user, identity.Role, all, followRole);
             // More groups than the service sent: the list from before stays, and so do the memberships.
             login.LastGroupsIncomplete = identity.GroupsIncomplete;
             if (!identity.GroupsIncomplete)
@@ -382,7 +458,7 @@ public static partial class EndpointMapping
         }
 
         var identity = new ExternalIdentity(link.Provider, link.Issuer, link.Subject, link.Email, link.EmailVerified, link.Name, link.UserName, link.Groups, link.GroupsIncomplete, link.Role ?? "");
-        await RecordExternalLoginAsync(store, user.Id, identity, context.RequestAborted);
+        await RecordExternalLoginAsync(store, user.Id, identity, FollowsRole(context, identity), context.RequestAborted);
     }
 
     // The account of a service taken off a user (the user page): from then on that account no longer signs in as

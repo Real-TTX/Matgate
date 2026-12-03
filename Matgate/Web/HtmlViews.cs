@@ -4383,6 +4383,8 @@ public sealed partial class HtmlViews
         {
             about = T(context, "About"),
             dashboard = viewer is null ? T(context, "Home") : viewer.Name(Language(context) == "de"),
+            viewerEmpty = Language(context) == "de" ? "Noch keine Verbindungen dieser Art." : "No connections of this kind yet.",
+            viewerNoCreate = Language(context) == "de" ? "Du darfst keine Verbindungen anlegen. Das kann ein Administrator für dich tun." : "You may not add connections. An administrator can do it for you.",
             connections = T(context, "Connections"),
             workspace = T(context, "Workspace"),
             page = T(context, "Page"),
@@ -4708,8 +4710,22 @@ public sealed partial class HtmlViews
                     {{(user.IsAdmin || user.CanManageServers || user.CanCreateServers
                         ? $"""<a class="tab-action-button icon-only viewer-head-button" href="{A("/admin/servers/new?return=home&protocol=" + viewer.Protocol)}" data-shell-open-tab="1" data-shell-title="{A(viewerDe ? "Neue Verbindung" : "New connection")}" data-viewer-new title="{A(viewerDe ? "Neue Verbindung" : "New connection")}" aria-label="{A(viewerDe ? "Neue Verbindung" : "New connection")}">{Icon("plus")}</a>"""
                         : "")}}
-                    <a class="tab-action-button icon-only viewer-head-button" href="/" target="_blank" rel="noopener" data-viewer-full title="{{A(viewerDe ? "Ganzes Matgate" : "All of Matgate")}}" aria-label="{{A(viewerDe ? "Ganzes Matgate" : "All of Matgate")}}">{{Icon("external-link")}}</a>
                 </div>
+                """;
+        // The menu of a focused view, at the end of its tab row (there on a phone too): the theme, the whole of Matgate, signing out -
+        // what the header gives the start page, which a view has not.
+        var viewerMenu = viewer is null
+            ? ""
+            : $$"""
+                <details class="viewer-menu" data-viewer-menu>
+                    <summary class="tab-action-button icon-only viewer-menu-trigger" title="{{A(viewerDe ? "Menü" : "Menu")}}" aria-label="{{A(viewerDe ? "Menü" : "Menu")}}">{{Icon("more")}}</summary>
+                    <div class="viewer-menu-panel">
+                        <div class="viewer-menu-who"><strong>{{E(user.DisplayName.Length > 0 ? user.DisplayName : user.UserName)}}</strong><small>{{E(user.UserName)}}</small></div>
+                        {{ThemeSwitch(context, user, withText: true)}}
+                        <a class="viewer-menu-item" href="/" target="_blank" rel="noopener" data-viewer-full>{{Icon("external-link")}}<span>{{E(viewerDe ? "Ganzes Matgate" : "All of Matgate")}}</span></a>
+                        {{HeaderLogout(context, inMenu: false)}}
+                    </div>
+                </details>
                 """;
         var body = $$"""
             <div id="matgate-shell" class="matgate-shell">
@@ -4727,6 +4743,7 @@ public sealed partial class HtmlViews
             <!-- The sessions that are out in windows of their own: a click brings one to the front, its arrow fetches it back. -->
             <div id="popped-windows" class="popped-windows" hidden aria-label="{{A(Language(context) == "de" ? "Sitzungen in eigenen Fenstern" : "Sessions in windows of their own")}}"></div>
             <div id="connection-tab-actions" class="tab-actions" aria-label="{{A(T(context, "Actions for the active tab"))}}"></div>
+            {{viewerMenu}}
             </div>
             <button id="immersive-handle" type="button" class="immersive-handle" data-hint="{{A(Language(context) == "de" ? "Leiste zurückholen: oben antippen - oder mit drei Fingern ins Bild tippen" : "Bring the bar back: tap the top edge - or tap the picture with three fingers")}}" aria-label="{{A(Language(context) == "de" ? "Steuerung ein-/ausblenden" : "Show/hide controls")}}" title="{{A(Language(context) == "de" ? "Steuerung ein-/ausblenden" : "Show/hide controls")}}">{{Icon("chevron-down")}}</button>
             <div class="shell-body">
@@ -4939,6 +4956,20 @@ public sealed partial class HtmlViews
                 const homePath = viewer ? viewer.path : '/';
                 const viewerSuffix = viewer ? '.' + viewer.key : '';
                 document.documentElement.toggleAttribute('data-viewer', !!viewer);
+                // The view's menu (a <details>): it goes with a press beside it and with Escape, like the other menus.
+                const viewerMenu = document.querySelector('[data-viewer-menu]');
+                if (viewerMenu) {
+                    document.addEventListener('pointerdown', event => {
+                        if (viewerMenu.open && !(event.target instanceof Node && viewerMenu.contains(event.target))) {
+                            viewerMenu.open = false;
+                        }
+                    }, true);
+                    document.addEventListener('keydown', event => {
+                        if (event.key === 'Escape' && viewerMenu.open) {
+                            viewerMenu.open = false;
+                        }
+                    });
+                }
                 // This window was popped out of another (a tab opened in its own window). It shows a
                 // "re-attach" control instead of "pop out", and re-attach hands the session back.
                 const isPoppedWindow = (() => { try { return new URL(location.href).searchParams.get('popped') === '1'; } catch (e) { return false; } })();
@@ -8941,6 +8972,10 @@ public sealed partial class HtmlViews
                         const none = document.createElement('p');
                         none.className = 'muted server-manager-empty';
                         none.textContent = uiText.managerEmpty || 'No matches.';
+                        if (viewer && !wanted) {
+                            // A view with nothing of its kind yet: not "no matches", there was no search.
+                            none.textContent = uiText.viewerEmpty || 'No connections of this kind yet.';
+                        }
                         nodes.push(none);
                     }
 
@@ -9063,6 +9098,19 @@ public sealed partial class HtmlViews
                                 history.replaceState(history.state, '', asked.pathname + asked.search + asked.hash);
                                 if (serverManager.querySelector('[data-viewer-new]')) {
                                     window.setTimeout(() => newConnectionIn(''), 0);
+                                }
+                                else {
+                                    // This user may not add connections: said on the page rather than nothing happening.
+                                    const notice = document.createElement('p');
+                                    notice.className = 'notice viewer-notice';
+                                    notice.setAttribute('role', 'status');
+                                    notice.dataset.viewerNotice = 'no-create';
+                                    notice.textContent = uiText.viewerNoCreate || 'You may not add connections. An administrator can do it for you.';
+                                    const inner = document.querySelector('#new-connection-panel .connection-picker-inner');
+                                    if (inner) {
+                                        inner.prepend(notice);
+                                        window.setTimeout(() => notice.remove(), 12000);
+                                    }
                                 }
                             }
                         }
@@ -11434,7 +11482,7 @@ public sealed partial class HtmlViews
                     };
                     if (windowChannel) {
                         windowChannel.addEventListener('message', onOffer);
-                        windowChannel.postMessage({ type: 'reattach-ask', ask });
+                        windowChannel.postMessage({ type: 'reattach-ask', ask, serverId });
                     }
 
                     window.setTimeout(() => {
@@ -11538,14 +11586,17 @@ public sealed partial class HtmlViews
                 if (windowChannel) {
                     windowChannel.addEventListener('message', event => {
                         const data = event.data || {};
+                        // A window answers only for a connection it knows: a focused view (/view/ssh) knows its kind alone, and a session
+                        // handed to a window that cannot open it would be gone.
+                        const knows = serverId => !!serverId && !!findServer(serverId);
                         if (!isPoppedWindow) {
-                            if (data.type === 'reattach-ask') {
+                            if (data.type === 'reattach-ask' && knows(data.serverId)) {
                                 windowChannel.postMessage({ type: 'reattach-offer', ask: data.ask, window: thisWindowKey });
                             }
                             else if (data.type === 'reattach-to' && data.target === thisWindowKey) {
                                 window.MatgateTakeBack(data.serverId);
                             }
-                            else if (data.type === 'popped-alive') {
+                            else if (data.type === 'popped-alive' && knows(data.serverId)) {
                                 poppedWindows.set(data.key, { key: data.key, serverId: data.serverId, name: data.name || '', seen: Date.now() });
                                 renderPoppedWindows();
                             }
@@ -19015,6 +19066,9 @@ public sealed partial class HtmlViews
         var navigation = user is null ? "" : shellTabs;
         // A focused view (/view/ssh ...): the stylesheet leaves out the gateway around it (no header, no menus).
         var viewerAttribute = context.Items[ViewerKey] is Platform.Viewer layoutViewer ? " data-viewer=\"" + layoutViewer.Key + "\"" : "";
+        // The shells that may frame Matgate (MAT_FRAME_ANCESTORS): the only ones whose theme it follows.
+        var frameShells = context.RequestServices.GetService<IConfiguration>() is { } frameConfiguration ? MatPlatform.MatFrameAncestors.From(frameConfiguration) : [];
+        var frameShellsAttribute = frameShells.Count == 0 ? "" : " data-frame-shells=\"" + A(string.Join(' ', frameShells)) + "\"";
         var pwaEnabled = !string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase);
         var cacheControlMarkup = """<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">""";
         var pwaHeadMarkup = pwaEnabled
@@ -19031,7 +19085,7 @@ public sealed partial class HtmlViews
             : "";
         return $$"""
             <!doctype html>
-            <html lang="{{language}}" data-theme="{{theme}}"{{viewerAttribute}} data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
+            <html lang="{{language}}" data-theme="{{theme}}"{{viewerAttribute}}{{frameShellsAttribute}} data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -19203,6 +19257,28 @@ public sealed partial class HtmlViews
                             }
                         }
                         window.MatgateApplyTheme = apply;
+                    })();
+                </script>
+                <script>
+                    // Shown in the window of a shell (MatOS, an origin of MAT_FRAME_ANCESTORS): the shell may say its light, dark or system
+                    // with its hello (mat-shell-hello) or when it changes (mat-shell-theme), and Matgate looks the same - for this page and its
+                    // tabs, without saving it. Only from the shells named there, only from the window around this page.
+                    (function () {
+                        var shells = (document.documentElement.getAttribute('data-frame-shells') || '').split(' ').filter(Boolean);
+                        if (!shells.length || window.parent === window) {
+                            return;
+                        }
+                        window.addEventListener('message', function (event) {
+                            var data = event.data;
+                            if (!data || typeof data !== 'object' || event.source !== window.parent || shells.indexOf(event.origin) < 0) {
+                                return;
+                            }
+                            if ((data.type === 'mat-shell-hello' || data.type === 'mat-shell-theme')
+                                && (data.theme === 'light' || data.theme === 'dark' || data.theme === 'system')
+                                && typeof window.MatgateApplyTheme === 'function') {
+                                window.MatgateApplyTheme({ mode: data.theme });
+                            }
+                        });
                     })();
                 </script>
                 {{pwaHeadMarkup}}
@@ -19847,6 +19923,35 @@ public sealed partial class HtmlViews
                     .viewer-head-button .icon { height: 18px; width: 18px; }
                     html[data-viewer] .home2-proto-more,
                     html[data-viewer] .home2-quick-section .home2-section-link { display: none !important; }
+                    /* The menu of a view (the theme, the whole of Matgate, signing out), at the end of its tab row. */
+                    .viewer-menu { flex: 0 0 auto; margin-left: auto; position: relative; }
+                    .viewer-menu > summary { cursor: pointer; list-style: none; }
+                    .viewer-menu > summary::-webkit-details-marker { display: none; }
+                    .viewer-menu-panel {
+                        background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-strong);
+                        display: grid; gap: 4px; min-width: 250px; padding: 10px; position: absolute; right: 0; top: calc(100% + 6px); z-index: 90;
+                    }
+                    .viewer-menu-who { display: grid; line-height: 1.2; padding: 4px 6px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+                    .viewer-menu-who small { color: var(--muted); font-size: 12px; }
+                    .viewer-menu .hm-theme { display: grid; gap: 6px; padding: 4px 6px 8px; }
+                    .viewer-menu .hm-theme-label { color: var(--muted); font-size: 12px; }
+                    .viewer-menu-item, .viewer-menu .account-menu-logout button {
+                        align-items: center; background: none; border: 0; border-radius: 10px; color: var(--text); cursor: pointer; display: flex;
+                        font: inherit; gap: 10px; min-height: 40px; padding: 6px 8px; text-align: left; text-decoration: none; width: 100%;
+                    }
+                    .viewer-menu-item:hover, .viewer-menu .account-menu-logout button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+                    .viewer-menu .account-menu-logout { margin: 0; }
+                    .viewer-menu .account-menu-logout button { color: var(--danger); }
+                    .viewer-menu .icon { height: 18px; width: 18px; }
+                    .viewer-notice { margin: 0 0 14px; }
+                    /* On a phone the tab row is a column (tabs, then the actions): the menu stands at the right of the tabs, a thumb wide. */
+                    @media (max-width: 720px) {
+                        html[data-viewer] .shell-page-row { position: relative; }
+                        html[data-viewer] #session-tabs { max-width: calc(100% - 46px); }
+                        html[data-viewer] .viewer-menu { position: absolute; right: calc(4px + env(safe-area-inset-right)); top: calc(2px + env(safe-area-inset-top)); }
+                        html[data-viewer] .viewer-menu > summary { align-items: center; display: inline-flex; height: 40px; justify-content: center; width: 40px; }
+                        html[data-viewer] .viewer-menu-panel { max-width: calc(100vw - 16px); }
+                    }
                     @media (min-width: 901px) {
                         html[data-viewer] .matgate-shell {
                             display: grid;
@@ -19861,9 +19966,8 @@ public sealed partial class HtmlViews
                         html[data-viewer] .session-statusbar { grid-column: 2; grid-row: 3; }
                     }
                     @media (max-width: 900px) {
-                        /* The sheet of the list has the view's head too, beside its way back. */
-                        html[data-viewer] .server-manager-head { display: none; }
-                        html[data-viewer] .viewer-head { padding: calc(10px + env(safe-area-inset-top)) 12px 10px 16px; }
+                        /* Should the list ever be a sheet in a view, its head keeps its way back (the close button); the view's head follows. */
+                        html[data-viewer] .viewer-head { padding: 4px 12px 10px 16px; }
                         html[data-viewer] .shell-page-row { padding-top: calc(2px + env(safe-area-inset-top)); }
                     }
                     .shell-page-panel {
