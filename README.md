@@ -374,6 +374,53 @@ the old RDP encryption or the CredSSP scheme from before 2018.
 | `MATGATE_WEBSITE_HOST` | – | Host names for websites, like `*.web.example.com` |
 | `MATGATE_DNS_SERVER` / `MATGATE_DNS_SEARCH` | – | Your home DNS, so names like `nas` or `pc-terminal` resolve |
 | `BrowserFarm__BaseUrl` | – | Where the optional browser farm lives, until it is set under Administration → Browser farm |
+| `MAT_API_KEY` | – | The key of the platform API `/api/*` (MatOS sets it), see [On MatOS](#-on-matos) |
+| `MAT_FRAME_ANCESTORS` | – | The origins that may show Matgate in a frame (MatOS's window), separated by spaces |
+
+### 🧩 On MatOS
+
+Matgate speaks the platform contract of the Mat apps (contract 2, [MatDesign](https://github.com/Real-TTX/MatDesign)
+`docs/PLATFORM.md`, through a copy of its package in `Matgate/MatPlatform/`), so MatOS installs it from its store and
+connects it by itself. None of it is needed on its own: without the variables Matgate is what it always was.
+
+- **`GET /api`** describes Matgate (its tiles, links and what it adds to a home screen), **`GET /api/health`** says whether it
+  is well (`ok`, or `degraded` without an engine for remote sessions), both without a sign-in; **`GET /api/state`** answers the
+  numbers (connections by kind, open screens, users) with the key `MAT_API_KEY` in `X-Api-Key`.
+- **Four apps on the home screen**: Matgate itself and three **focused views** of it - **Terminal** (`/view/ssh`),
+  **Remote Desktop** (`/view/rdp`) and **VNC** (`/view/vnc`), each with a picture of its own (`/launcher/<kind>.svg`). A
+  view is Matgate for one kind of connection, not a copy: the same connections, engine, stored credentials and rights.
+  On the left the connections of that kind (search, favourites, recently used, folders), on the right the sessions as
+  tabs, no menus of the gateway around it; on a phone the list first and then the session over the whole screen. Its tabs
+  are its own, kept apart from the start page's. The menu of each icon starts a new connection of its kind
+  (`/view/ssh?new=1`); administrators get a tile with the open screens and the connections by kind.
+- **The window of MatOS**: with `MAT_FRAME_ANCESTORS` Matgate may be shown in it. In a frame of another app Matgate stays a
+  whole page with its own header; only its own tabs hide theirs.
+- **The one sign-in**: MatOS binds MatIdentity and hands Matgate the `MATIDENTITY_*` variables below. Then those hold for
+  MatIdentity whatever *Administration → Sign-in* saved (the card shows them, not to be changed), and the sign-in page goes
+  straight on to MatIdentity - a person comes from MatOS signed in. `/login?local=1` is the way in with a password,
+  as always; after signing out the page stays. What was saved for MatIdentity holds again once the variables are gone.
+- **MatIdentity decides, also later**: bound by MatOS (which registers Matgate there with the roles of its `/api`), MatIdentity's
+  role `admin` or `user` is followed at every sign-in (the last administrator stays one). MatIdentity set up by hand under
+  *Administration → Sign-in* leaves the rights to Matgate's groups, as before.
+  A session that came from MatIdentity:
+  - ends at once when MatIdentity says so (back-channel logout, `POST /signout-backchannel`: *sign out everywhere*, a
+    disabled account, access taken away). At that moment:
+    - its open terminals and remote screens close;
+    - the sessions it left running for the browser to come back to end, those of that session (sid) or person (sub) only;
+    - the person's websites under host names of their own close. They are shared by all of the person's sessions; another
+      session opens them anew with its next tab.
+  - bound by MatOS, it also lasts at most twelve hours and does not slide; then it goes through MatIdentity again, unseen
+    while MatIdentity's own session holds, and access and role are read anew. At that moment its open connections close and
+    the websites it opened end with it. What it left running for the browser can be taken back only after that new sign-in.
+    Set up by hand, a session keeps the usual 30 days (sliding), as before;
+  - stays all of this when its cookie is issued anew (another language, theme or name).
+
+  Signing out in Matgate ends the session at MatIdentity too (end-session, back through `/signout-callback-oidc`). `/api/*`
+  takes MatIdentity's tokens for Matgate's client as well as the key.
+- **A view's menu** (the dots at the end of its tab row) has the theme, the whole of Matgate and signing out.
+- Websites under host names of their own get no frame headers of `MAT_FRAME_ANCESTORS`: they are framed by Matgate's page.
+- The catalog entry for MatOS is [`docs/matos/matgate.yml`](docs/matos/matgate.yml): Matgate alone, its own engine, no
+  Guacamole.
 
 ### 🪪 Single sign-on
 

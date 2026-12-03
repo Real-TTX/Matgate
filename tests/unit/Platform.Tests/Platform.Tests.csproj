@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for Matgate on the platform contract of the Mat apps (MatDesign docs/PLATFORM.md): the description at GET /api is valid in
+       German and English, every icon is one of MatUi's (TestData/matui-icons.svg, a copy of MatDesign's src/MatUi/wwwroot/img), the
+       launchers of the three focused views and their menus, the views themselves, and MatIdentity set by a shell winning over
+       what the administration saved - and coming back when it is gone. tests/matos-views.js checks the same in a browser.
+
+         dotnet test tests/unit/Platform.Tests -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Matgate.Platform.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Matgate\Matgate.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="TestData\matui-icons.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

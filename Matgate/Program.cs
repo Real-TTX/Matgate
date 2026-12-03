@@ -1,5 +1,7 @@
+using Matgate.Platform;
 using Matgate.Services;
 using Matgate.Web;
+using MatPlatform;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -110,8 +112,13 @@ builder.Services
         options.SlidingExpiration = true;
         options.LoginPath = "/login";
         options.AccessDeniedPath = "/forbidden";
+        // A session from a sign-in service ends when MatIdentity ends it and after SsoSessions.Lifetime (SsoSessions).
+        options.Events.OnValidatePrincipal = SsoSessions.ValidatePrincipalAsync;
     })
     .AddMatgateSso(requireHttps);
+builder.Services.AddSingleton<SsoSessions>();
+// The logout tokens MatIdentity sent already (POST /signout-backchannel): a token counts once.
+builder.Services.AddSingleton<MatIdentityLogoutReplayCache>();
 
 builder.Services.AddSingleton<Matgate.Services.SsoSettingsService>();
 // The sign-in services as they are now (set up in the administration): read anew wherever they are asked for.
@@ -162,6 +169,52 @@ builder.Services.AddSingleton<IFileGatewayService, FileGatewayService>();
 builder.Services.AddSingleton<WorkspaceService>();
 builder.Services.AddSingleton<WebsiteProxyService>();
 builder.Services.AddSingleton<AppDeviceStore>();
+
+// The platform contract of the Mat apps (MatDesign docs/PLATFORM.md): GET /api describes Matgate and what it adds to the home screen of
+// a shell such as MatOS (Matgate and its views Terminal, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the
+// headers of MAT_FRAME_ANCESTORS so MatOS may show Matgate in its window. Without any of the variables Matgate stays what it was.
+var platform = builder.AddMatPlatform<MatgatePlatform>(MatgatePlatform.Describe, options =>
+{
+    options.DataDirectory = dataDirectory;
+    // Matgate draws no Connections area of its own (its administration has the page of the sign-in services); the JSON of
+    // GET /api/connections is for a broker.
+    options.ConnectionsAccess = http => Task.FromResult(http.User.IsInRole("admin"));
+});
+
+// The headers of MAT_FRAME_ANCESTORS, but not for a website under a host name of its own (MATGATE_WEBSITE_HOST): such a site is
+// shown in a frame of Matgate's own page and must not be told that only MatOS and the site itself may frame it. MatPlatform's
+// own filter (for every answer) gives way to Matgate's, which leaves those hosts alone (MatgateFrameAncestors).
+var platformFrameFilters = builder.Services.Where(descriptor => descriptor.ServiceType == typeof(IStartupFilter) && descriptor.ImplementationType?.Name == "MatFrameAncestorsStartupFilter").ToList();
+if (platformFrameFilters.Count == 0)
+{
+    // A newer copy of MatPlatform names it otherwise: then both would write the header, and the websites would break again.
+    throw new InvalidOperationException("MatPlatform's filter of MAT_FRAME_ANCESTORS was not found - see MatgateFrameAncestors.");
+}
+
+foreach (var descriptor in platformFrameFilters)
+{
+    builder.Services.Remove(descriptor);
+}
+
+builder.Services.AddSingleton<IStartupFilter, MatgateFrameAncestors>();
+
+// Tokens of MatIdentity on /api/* (GET /api names MatIdentity as a way in when MATIDENTITY_AUTHORITY is set): the bearer scheme
+// MatPlatform's MatApiAccess asks for, the audience being Matgate's client.
+if (platform.IdentityEnabled)
+{
+    builder.Services.AddAuthentication().AddJwtBearer(MatApiAccess.BearerScheme, options =>
+    {
+        options.Authority = platform.Authority;
+        options.Audience = platform.ClientId;
+        options.RequireHttpsMetadata = platform.Authority!.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters.NameClaimType = "name";
+        if (platform.InternalUrl is { } internalUrl)
+        {
+            options.BackchannelHttpHandler = new MatIdentityBackchannelHandler(new Uri(platform.Authority), new Uri(internalUrl));
+        }
+    });
+}
 
 var app = builder.Build();
 GuacamoleLauncher.Configure(app.Configuration);
@@ -261,6 +314,10 @@ app.Use(async (context, next) =>
     var path = context.Request.Path.Value ?? "/";
     if (!path.StartsWith("/setup", StringComparison.OrdinalIgnoreCase)
         && !path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase)
+        // The platform contract (/api, /api/health, ...) answers before the first account exists: a shell installs Matgate and asks
+        // whether it is well long before anyone has signed in. Matgate's own /api/... need a sign-in anyway.
+        && !string.Equals(path, "/api", StringComparison.OrdinalIgnoreCase)
+        && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
         && !path.Contains('.'))
     {
         var dataStore = context.RequestServices.GetRequiredService<JsonDataStore>();
@@ -277,6 +334,22 @@ app.Use(async (context, next) =>
 app.UseAuthentication();
 app.UseAuthorization();
 
+// A live connection (a WebSocket: a terminal, a remote screen, an agent) of a session from a sign-in service closes when that session
+// ends - MatIdentity's back-channel logout, or the end of a capped session - not only at the session's next request (SsoSessions.Track).
+app.Use(async (context, next) =>
+{
+    if (context.WebSockets.IsWebSocketRequest
+        && context.User.FindFirst(SsoSessions.ProviderClaim) is not null
+        && Guid.TryParse(context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId))
+    {
+        using var tracked = context.RequestServices.GetRequiredService<SsoSessions>().Track(context.User, userId, context.Abort);
+        await next();
+        return;
+    }
+
+    await next();
+});
+
 var hasher = app.Services.GetRequiredService<PasswordHasher>();
 var store = app.Services.GetRequiredService<JsonDataStore>();
 await store.EnsureSeedAdminAsync(hasher, app.Logger, app.Lifetime.ApplicationStopping);
@@ -288,6 +361,7 @@ await store.MigrateAccessAsync(app.Lifetime.ApplicationStopping);
 await app.Services.GetRequiredService<GuacamoleConfigWriter>()
     .SynchronizeAsync(app.Lifetime.ApplicationStopping);
 
+app.MapMatPlatform();
 app.MapMatgateEndpoints();
 
 await app.RunAsync();

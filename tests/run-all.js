@@ -79,6 +79,10 @@ const GROUPS = [
     name: "Group 16 - the status bar, cards of one size, the right-click ring, the phone's tab cards, files from the phone into an RDP session",
     scripts: ["status-bar.js", "equal-cards.js", "hold-ring-setting.js", "tab-previews.js", "screen-upload.js"],
   },
+  {
+    name: "Group 17 - Matgate on MatOS: the platform contract and the views Terminal, Remote Desktop and VNC",
+    scripts: ["matos-views.js", "matos-identity.js"],
+  },
 ];
 
 const PAUSE = 310000;

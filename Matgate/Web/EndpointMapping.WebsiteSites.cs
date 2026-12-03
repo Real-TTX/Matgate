@@ -132,6 +132,8 @@ public static partial class EndpointMapping
 
         var site = sites.Open(userId, server, address);
         site.ShellOrigin = context.Request.Scheme + "://" + context.Request.Host;
+        // A capped sign-in session (MatIdentity bound by MatOS) takes its websites with it when it ends.
+        site.LimitTo(SsoSessions.CapEnd(context.User));
         var path = address.PathAndQuery + address.Fragment;
         return Results.Ok(new
         {

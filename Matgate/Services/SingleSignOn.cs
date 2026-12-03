@@ -62,7 +62,13 @@ public sealed class SsoSettings
 
 // Who the service says signed in - the same shape for every service.
 // GroupsIncomplete: the service has more groups for the person than it sent (Entra "group overage").
-public sealed record ExternalIdentity(string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, IReadOnlyList<string> Groups, bool GroupsIncomplete = false);
+// Role: MatIdentity's claim "role" - the person's role in Matgate when MatIdentity decides the roles of the app ("admin" or "user", the
+// roles Matgate names at GET /api); empty when Matgate gives the rights itself (MatDesign docs/PLATFORM.md "Sign-in with MatIdentity").
+public sealed record ExternalIdentity(string Provider, string Issuer, string Subject, string Email, bool EmailVerified, string Name, string UserName, IReadOnlyList<string> Groups, bool GroupsIncomplete = false, string Role = "")
+{
+    public const string AdminRole = "admin";
+    public const string UserRole = "user";
+}
 
 public static class SingleSignOn
 {
@@ -104,6 +110,8 @@ public static class SingleSignOn
             var provider = sso.Current.Find(name);
             options.SignInScheme = ExternalScheme;
             options.CallbackPath = name == SsoProvider.MatIdentity ? "/signin-oidc" : "/signin-entra";
+            // Where a sign-out at the service comes back to (MatIdentity: the address every Mat app has, MatOS registers it).
+            options.SignedOutCallbackPath = name == SsoProvider.MatIdentity ? "/signout-callback-oidc" : "/signout-callback-entra";
             if (provider is null)
             {
                 options.Authority = "https://sso-off.invalid/";
@@ -116,7 +124,8 @@ public static class SingleSignOn
             options.ClientSecret = provider.ClientSecret.Length > 0 ? provider.ClientSecret : null;
             options.ResponseType = OpenIdConnectResponseType.Code;
             options.UsePkce = true;
-            options.SaveTokens = false;
+            // MatIdentity: the ID token goes with the session, for the sign-out at MatIdentity (id_token_hint).
+            options.SaveTokens = name == SsoProvider.MatIdentity;
             options.MapInboundClaims = false;
             options.GetClaimsFromUserInfoEndpoint = false;
             options.RequireHttpsMetadata = provider.Authority.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
@@ -153,8 +162,24 @@ public static class SingleSignOn
                 context.Response.Redirect("/login?sso=failed");
                 return Task.CompletedTask;
             };
+            options.Events.OnRedirectToIdentityProviderForSignOut = context =>
+            {
+                // Matgate's own cookie is gone by now: the sign-out hands the ID token over (SignOutAtServiceAsync).
+                if (context.Properties.Items.TryGetValue(IdTokenHintItem, out var hint) && !string.IsNullOrEmpty(hint))
+                {
+                    context.ProtocolMessage.IdTokenHint = hint;
+                }
+
+                return Task.CompletedTask;
+            };
         }
     }
+
+    // Where the sign-out keeps the ID token for the service's end-session request.
+    public const string IdTokenHintItem = "matgate:id_token_hint";
+
+    // The name of the ID token in the session's cookie.
+    public const string IdTokenName = "id_token";
 
     // What a service said about the person, in one shape. Null when it did not say who (no subject).
     public static ExternalIdentity? Read(string provider, ClaimsPrincipal principal)
@@ -194,7 +219,29 @@ public static class SingleSignOn
             Claim("name"),
             preferred.Length > 0 ? preferred : email,
             groups,
-            GroupsIncomplete(principal));
+            GroupsIncomplete(principal),
+            // Only MatIdentity decides a role in Matgate; Entra's roles are app roles, linked to groups like groups.
+            provider == SsoProvider.MatIdentity ? Claim("role").ToLowerInvariant() : "");
+    }
+
+    // The administrator flag a sign-in leaves a user with: MatIdentity's role when it decides the role - "admin" makes an administrator,
+    // "user" a user - else what the user had. Only when a shell bound MatIdentity (followRole: SsoSettingsService.MatIdentityFixed, MatOS
+    // registers Matgate there with the roles of its /api): an app set up by hand in MatIdentity gets whatever role MatIdentity hands out
+    // by default, and Matgate's rights there come from its groups, as always. A role Matgate does not name changes nothing. The last
+    // enabled administrator stays one - a role given away in MatIdentity must not lock everybody out of Matgate's administration.
+    public static bool AdminAfterSignIn(MatgateUser user, string role, IEnumerable<MatgateUser> all, bool followRole = true)
+    {
+        if (!followRole || role is not (ExternalIdentity.AdminRole or ExternalIdentity.UserRole))
+        {
+            return user.IsAdmin;
+        }
+
+        if (role == ExternalIdentity.AdminRole)
+        {
+            return true;
+        }
+
+        return user.IsAdmin && !all.Any(other => other.Id != user.Id && other.IsAdmin && other.IsEnabled);
     }
 
     // Entra puts at most ~200 groups into a token. Beyond that it sends none, but says so: "hasgroups" (implicit

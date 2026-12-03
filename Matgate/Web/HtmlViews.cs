@@ -332,6 +332,7 @@ public sealed partial class HtmlViews
         {
             "failed" => de ? "Die Anmeldung über den Dienst hat nicht geklappt. Versuch es noch einmal." : "Signing in through the service did not work. Please try again.",
             "disabled" => de ? "Dieses Konto ist in Matgate gesperrt." : "This account is disabled in Matgate.",
+            "unreachable" => de ? "Der Anmeldedienst ist gerade nicht erreichbar. Melde dich mit dem Passwort von Matgate an oder versuch es später." : "The sign-in service cannot be reached right now. Sign in with Matgate's password or try again later.",
             _ => null,
         };
         var errorHtml = string.IsNullOrWhiteSpace(error)
@@ -1154,7 +1155,7 @@ public sealed partial class HtmlViews
                     catch {
                         // Not inside the shell: the link above is the way on.
                     }
-                    if (window.parent === window) {
+                    if ((window.MatgateTop || window) === window) {
                         window.location.replace('/');
                     }
                 })();
@@ -2908,11 +2909,12 @@ public sealed partial class HtmlViews
         HttpContext context,
         MatgateUser user,
         IReadOnlyList<ServerEndpoint> servers,
-        IReadOnlyList<WorkspaceDefinition> workspaces)
+        IReadOnlyList<WorkspaceDefinition> workspaces,
+        Platform.Viewer? viewer = null)
     {
         return JsonSerializer.Serialize(new
         {
-            html = ConnectionChoiceSections(context, user, servers, workspaces, true),
+            html = ConnectionChoiceSections(context, user, servers, workspaces, true, viewer),
             servers = servers.Select(ServerChoicePayload),
             side = SidebarPayload(user, servers, workspaces, context)
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
@@ -2922,6 +2924,9 @@ public sealed partial class HtmlViews
     // used last (the newest first), and the shares - each with the place its "Open" leads to, as on the
     // start page.
     public const string FolderObjectsKey = "matgate.folders";
+
+    // The focused view a page is drawn for (Platform/Viewers.cs), for the layout: null on every other page.
+    public const string ViewerKey = "matgate.viewer";
 
     private static object SidebarPayload(
         MatgateUser user,
@@ -2969,21 +2974,33 @@ public sealed partial class HtmlViews
         MatgateUser user,
         IReadOnlyList<ServerEndpoint> servers,
         IReadOnlyList<WorkspaceDefinition> workspaces,
-        bool includeEditButtons)
+        bool includeEditButtons,
+        Platform.Viewer? viewer = null)
     {
         var de = Language(context) == "de";
         var canCreate = user.IsAdmin || user.CanManageServers || user.CanCreateServers;
         var canQuick = user.IsAdmin || user.CanQuickConnect;
         var returnUrl = $"{context.Request.Path}{context.Request.QueryString}";
+        // A new connection made in a focused view (/view/ssh) is of its kind from the start.
+        var newConnectionHref = "/admin/servers/new?return=home" + (viewer is null ? "" : "&protocol=" + viewer.Protocol);
 
         // No question mark after user: at this point it exists. The earlier "user?." was a leftover
         // that told the compiler it could be missing - whereupon it flagged every hand-off to the
         // sections below as a possible null. Two lines further down it is used without one anyway;
         // one of the two readings had to go.
         var hiddenQuick = (user.Session?.HiddenQuickProtocols ?? []).ToHashSet(StringComparer.Ordinal);
+        if (viewer is not null)
+        {
+            // A focused view connects quickly to its own kind only, whatever the start page offers.
+            hiddenQuick = QuickProtocols(de).Select(entry => entry.Protocol).Where(protocol => protocol != viewer.Key).ToHashSet(StringComparer.Ordinal);
+        }
+
         var quickOrder = user.Session?.QuickProtocolOrder ?? [];
         var protocolDialog = canQuick ? ProtocolDialog(de, hiddenQuick, quickOrder) : "";
-        var hidden = (user.HiddenHomeSections ?? []).ToHashSet(StringComparer.Ordinal);
+        // A focused view is about its connections: no places, shares or browser farm.
+        var hidden = viewer is null
+            ? (user.HiddenHomeSections ?? []).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(["places", "workspaces", "farm"], StringComparer.Ordinal);
         var quickConnect = canQuick && !hidden.Contains("quick") ? QuickConnectSection(de, hiddenQuick, quickOrder) : "";
 
         // "Add connection" = create a SAVED connection (needs create rights); the ad-hoc quick connect lives
@@ -2997,7 +3014,7 @@ public sealed partial class HtmlViews
         var createLabel = de ? "Verbindung anlegen" : "Add connection";
         // A phone has room for "New" beside the title, not for the whole sentence.
         var createButton = canCreate
-            ? $$"""<a class="button{{(canQuick ? "" : " primary")}} home2-new-folder" href="/admin/servers/new?return=home" data-shell-open-tab="1" data-shell-title="{{A(de ? "Neue Verbindung" : "New connection")}}" aria-label="{{A(createLabel)}}" title="{{A(createLabel)}}">{{Icon("plus")}}<span class="home2-label-long">{{createLabel}}</span><span class="home2-label-short">{{(de ? "Neu" : "New")}}</span></a>"""
+            ? $$"""<a class="button{{(canQuick ? "" : " primary")}} home2-new-folder" href="{{A(newConnectionHref)}}" data-shell-open-tab="1" data-shell-title="{{A(de ? "Neue Verbindung" : "New connection")}}" aria-label="{{A(createLabel)}}" title="{{A(createLabel)}}">{{Icon("plus")}}<span class="home2-label-long">{{createLabel}}</span><span class="home2-label-short">{{(de ? "Neu" : "New")}}</span></a>"""
             : "";
         var actionCount = (quickButton.Length > 0 ? 1 : 0) + (createButton.Length > 0 ? 1 : 0);
         var headerActions = actionCount > 0
@@ -3011,10 +3028,18 @@ public sealed partial class HtmlViews
             : canQuick
                 ? (de ? "Schnell verbinden, ohne etwas zu speichern." : "Connect quickly, without saving anything.")
                 : (de ? "Deine gespeicherten Verbindungen stehen links in der Seitenleiste." : "Your saved connections are in the side panel on the left.");
+        if (viewer is not null)
+        {
+            // A focused view: its list is on the left, and this page is where a session of its kind starts.
+            lead = canQuick
+                ? (de ? "Eine Verbindung links öffnen – oder schnell verbinden, ohne zu speichern." : "Open a connection on the left – or connect quickly without saving.")
+                : (de ? "Öffne links eine deiner Verbindungen." : "Open one of your connections on the left.");
+        }
+
         var head = $$"""
             <section class="home2-head{{(actionCount > 1 ? " home2-head--two" : "")}}">
                 <div class="home2-head-copy">
-                    <h1><span class="home2-title-list">{{(de ? "Verbindungen" : "Connections")}}</span><span class="home2-title-side">{{(de ? "Neue Verbindung" : "New connection")}}</span></h1>
+                    <h1><span class="home2-title-list">{{(viewer is null ? (de ? "Verbindungen" : "Connections") : E(viewer.Name(de)))}}</span><span class="home2-title-side">{{(de ? "Neue Verbindung" : "New connection")}}</span></h1>
                     <p class="muted home2-side-hint">{{lead}}</p>
                 </div>
                 {{headerActions}}
@@ -3031,7 +3056,7 @@ public sealed partial class HtmlViews
                     ? (de ? "Verbinde dich schnell, ohne etwas zu speichern." : "Connect quickly, without saving anything.")
                     : (de ? "Sobald eine Verbindung für dich eingerichtet ist, steht sie hier." : "Once a connection is set up for you, it shows up here.");
         var emptyCreate = canCreate
-            ? $$"""<a class="button primary" href="/admin/servers/new?return=home" data-shell-open-tab="1" data-shell-title="{{A(de ? "Neue Verbindung" : "New connection")}}">{{Icon("plus")}}<span>{{createLabel}}</span></a>"""
+            ? $$"""<a class="button primary" href="{{A(newConnectionHref)}}" data-shell-open-tab="1" data-shell-title="{{A(de ? "Neue Verbindung" : "New connection")}}">{{Icon("plus")}}<span>{{createLabel}}</span></a>"""
             : "";
         string NothingSavedYet(string headingTag) => $$"""
             <div>
@@ -4251,10 +4276,18 @@ public sealed partial class HtmlViews
         IReadOnlyList<ServerEndpoint> servers,
         IReadOnlyList<WorkspaceDefinition> workspaces,
         Guid? openServerId,
-        Matgate.Services.ShellStateStore.ShellState? storedTabs = null)
+        Matgate.Services.ShellStateStore.ShellState? storedTabs = null,
+        Platform.Viewer? viewer = null)
     {
-        // For a user whose sessions outlive the browser: the tabs as the server has them (null: none yet).
-        var keepSessions = SessionPreferences.KeptMinutes(user.Session) > 0;
+        // A focused view (/view/ssh, /view/rdp, /view/vnc - Platform/Viewers.cs): this same shell, told to show one kind of
+        // connection and none of the gateway around it. The layout reads it for its head; its tabs are its own.
+        context.Items[ViewerKey] = viewer;
+        var viewerJson = viewer is null
+            ? "null"
+            : JsonSerializer.Serialize(new { key = viewer.Key, path = viewer.Path, protocol = viewer.Protocol.ToString(), name = viewer.Name(Language(context) == "de") });
+        // For a user whose sessions outlive the browser: the tabs as the server has them (null: none yet). A focused view keeps the
+        // tabs of its own kind in this browser only - the server's list is the start page's.
+        var keepSessions = viewer is null && SessionPreferences.KeptMinutes(user.Session) > 0;
         var serverTabs = keepSessions && storedTabs is not null
             ? JsonSerializer.Serialize(storedTabs, new JsonSerializerOptions(JsonSerializerDefaults.Web))
             : "null";
@@ -4349,7 +4382,9 @@ public sealed partial class HtmlViews
         var uiText = JsonSerializer.Serialize(new
         {
             about = T(context, "About"),
-            dashboard = T(context, "Home"),
+            dashboard = viewer is null ? T(context, "Home") : viewer.Name(Language(context) == "de"),
+            viewerEmpty = Language(context) == "de" ? "Noch keine Verbindungen dieser Art." : "No connections of this kind yet.",
+            viewerNoCreate = Language(context) == "de" ? "Du darfst keine Verbindungen anlegen. Das kann ein Administrator für dich tun." : "You may not add connections. An administrator can do it for you.",
             connections = T(context, "Connections"),
             workspace = T(context, "Workspace"),
             page = T(context, "Page"),
@@ -4663,7 +4698,35 @@ public sealed partial class HtmlViews
             filesPasted = Language(context) == "de" ? "eingefügt" : "pasted",
             credentialsSubmitted = Language(context) == "de" ? "Die Zugangsdaten wurden übergeben." : "Credentials were submitted."
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var connectionChoices = ConnectionChoiceSections(context, user, servers, workspaces, true);
+        var connectionChoices = ConnectionChoiceSections(context, user, servers, workspaces, true, viewer);
+        // A focused view names itself at the top of its list, with a new connection of its kind and the way to the whole of Matgate.
+        var viewerDe = Language(context) == "de";
+        var viewerHead = viewer is null
+            ? ""
+            : $$"""
+                <div class="viewer-head" data-viewer-head>
+                    <img class="viewer-head-icon" src="{{A(viewer.IconPath)}}" alt="" width="34" height="34">
+                    <span class="viewer-head-name"><strong>{{E(viewer.Name(viewerDe))}}</strong><small>Matgate</small></span>
+                    {{(user.IsAdmin || user.CanManageServers || user.CanCreateServers
+                        ? $"""<a class="tab-action-button icon-only viewer-head-button" href="{A("/admin/servers/new?return=home&protocol=" + viewer.Protocol)}" data-shell-open-tab="1" data-shell-title="{A(viewerDe ? "Neue Verbindung" : "New connection")}" data-viewer-new title="{A(viewerDe ? "Neue Verbindung" : "New connection")}" aria-label="{A(viewerDe ? "Neue Verbindung" : "New connection")}">{Icon("plus")}</a>"""
+                        : "")}}
+                </div>
+                """;
+        // The menu of a focused view, at the end of its tab row (there on a phone too): the theme, the whole of Matgate, signing out -
+        // what the header gives the start page, which a view has not.
+        var viewerMenu = viewer is null
+            ? ""
+            : $$"""
+                <details class="viewer-menu" data-viewer-menu>
+                    <summary class="tab-action-button icon-only viewer-menu-trigger" title="{{A(viewerDe ? "Menü" : "Menu")}}" aria-label="{{A(viewerDe ? "Menü" : "Menu")}}">{{Icon("more")}}</summary>
+                    <div class="viewer-menu-panel">
+                        <div class="viewer-menu-who"><strong>{{E(user.DisplayName.Length > 0 ? user.DisplayName : user.UserName)}}</strong><small>{{E(user.UserName)}}</small></div>
+                        {{ThemeSwitch(context, user, withText: true)}}
+                        <a class="viewer-menu-item" href="/" target="_blank" rel="noopener" data-viewer-full>{{Icon("external-link")}}<span>{{E(viewerDe ? "Ganzes Matgate" : "All of Matgate")}}</span></a>
+                        {{HeaderLogout(context, inMenu: false)}}
+                    </div>
+                </details>
+                """;
         var body = $$"""
             <div id="matgate-shell" class="matgate-shell">
             <div class="shell-page-row">
@@ -4680,6 +4743,7 @@ public sealed partial class HtmlViews
             <!-- The sessions that are out in windows of their own: a click brings one to the front, its arrow fetches it back. -->
             <div id="popped-windows" class="popped-windows" hidden aria-label="{{A(Language(context) == "de" ? "Sitzungen in eigenen Fenstern" : "Sessions in windows of their own")}}"></div>
             <div id="connection-tab-actions" class="tab-actions" aria-label="{{A(T(context, "Actions for the active tab"))}}"></div>
+            {{viewerMenu}}
             </div>
             <button id="immersive-handle" type="button" class="immersive-handle" data-hint="{{A(Language(context) == "de" ? "Leiste zurückholen: oben antippen - oder mit drei Fingern ins Bild tippen" : "Bring the bar back: tap the top edge - or tap the picture with three fingers")}}" aria-label="{{A(Language(context) == "de" ? "Steuerung ein-/ausblenden" : "Show/hide controls")}}" title="{{A(Language(context) == "de" ? "Steuerung ein-/ausblenden" : "Show/hide controls")}}">{{Icon("chevron-down")}}</button>
             <div class="shell-body">
@@ -4688,6 +4752,7 @@ public sealed partial class HtmlViews
                  the start page's place as the list of connections; on a narrow one it is a sheet over the
                  page, brought by the menu. -->
             <aside id="server-manager" class="server-manager" hidden data-can-edit="{{(user.IsAdmin || user.CanManageServers || user.CanCreateServers ? "1" : "0")}}" aria-label="{{A(Language(context) == "de" ? "Seitenleiste" : "Side panel")}}">
+                {{viewerHead}}
                 <!-- No head beside the page: the panel is switched in the view menu, and a new connection or folder
                      is made with a right click (or a finger held) on the panel. Only the sheet on a narrow
                      screen has one - its way back. -->
@@ -4886,6 +4951,25 @@ public sealed partial class HtmlViews
                 // The user's key bar (Account -> Key bar), as Guacamole sessions take it: keysyms.
                 const keyBarButtons = {{keyBar}};
                 const initialOpenServerId = {{initialOpenServerId}};
+                // A focused view of one kind (/view/ssh ...): null on the start page. Its address stays its own, and so do its tabs.
+                const viewer = {{viewerJson}};
+                const homePath = viewer ? viewer.path : '/';
+                const viewerSuffix = viewer ? '.' + viewer.key : '';
+                document.documentElement.toggleAttribute('data-viewer', !!viewer);
+                // The view's menu (a <details>): it goes with a press beside it and with Escape, like the other menus.
+                const viewerMenu = document.querySelector('[data-viewer-menu]');
+                if (viewerMenu) {
+                    document.addEventListener('pointerdown', event => {
+                        if (viewerMenu.open && !(event.target instanceof Node && viewerMenu.contains(event.target))) {
+                            viewerMenu.open = false;
+                        }
+                    }, true);
+                    document.addEventListener('keydown', event => {
+                        if (event.key === 'Escape' && viewerMenu.open) {
+                            viewerMenu.open = false;
+                        }
+                    });
+                }
                 // This window was popped out of another (a tab opened in its own window). It shows a
                 // "re-attach" control instead of "pop out", and re-attach hands the session back.
                 const isPoppedWindow = (() => { try { return new URL(location.href).searchParams.get('popped') === '1'; } catch (e) { return false; } })();
@@ -4945,9 +5029,9 @@ public sealed partial class HtmlViews
                 const resolutionClose = document.getElementById('resolution-close');
                 const shellPagePanels = document.getElementById('shell-page-panels');
                 const tabs = new Map();
-                const workspaceStorageKey = 'matgate.workspace.tabs.v2';
-                const shellTabStorageKey = 'matgate.shell.tabs.v1';
-                const tabOrderStorageKey = 'matgate.tab.order.v1';
+                const workspaceStorageKey = 'matgate.workspace.tabs.v2' + viewerSuffix;
+                const shellTabStorageKey = 'matgate.shell.tabs.v1' + viewerSuffix;
+                const tabOrderStorageKey = 'matgate.tab.order.v1' + viewerSuffix;
                 const shellTabs = new Map();
                 const homeBrowser = document.querySelector('[data-home-browser]');
                 const homeBrowserStateKey = 'matgate.home.browser.v1';
@@ -4993,7 +5077,9 @@ public sealed partial class HtmlViews
                                 continue;
                             }
 
-                            if (keysToClear.has(key) || key.startsWith('matgate.workspace.panel.')) {
+                            if (keysToClear.has(key) || key.startsWith('matgate.workspace.panel.')
+                                // The tabs of the focused views as well (.ssh, .rdp, .vnc), whichever page meets the new version first.
+                                || key.startsWith('matgate.workspace.tabs.v2.') || key.startsWith('matgate.shell.tabs.v1.') || key.startsWith('matgate.tab.order.v1.')) {
                                 localStorage.removeItem(key);
                             }
                         }
@@ -5487,8 +5573,8 @@ public sealed partial class HtmlViews
                     document.body.dataset.view = 'home';
                     document.title = `${ui('dashboard')} - Matgate`;
 
-                    if (updateHistory && location.pathname !== '/') {
-                        history.pushState({ view: 'home' }, '', '/');
+                    if (updateHistory && location.pathname !== homePath) {
+                        history.pushState({ view: 'home' }, '', homePath);
                     }
                 }
 
@@ -5732,7 +5818,7 @@ public sealed partial class HtmlViews
                 // server created/edited/deleted in an embedded admin tab shows up without a full reload.
                 async function refreshConnectionsPanel() {
                     try {
-                        const res = await fetch('/api/connections/panel', { headers: { 'X-Matgate-Csrf': csrfToken }, cache: 'no-store' });
+                        const res = await fetch('/api/connections/panel' + (viewer ? '?view=' + encodeURIComponent(viewer.key) : ''), { headers: { 'X-Matgate-Csrf': csrfToken }, cache: 'no-store' });
                         if (!res.ok) { return; }
                         const data = await res.json();
                         const inner = document.querySelector('#new-connection-panel .connection-picker-inner');
@@ -6586,8 +6672,8 @@ public sealed partial class HtmlViews
                         return;
                     }
 
-                    if ((!tabsRoot || !shellPagePanels) && window.top && window.top !== window && typeof window.top.MatgateOpenShellTab === 'function') {
-                        window.top.MatgateOpenShellTab(url, title, iconHtml, description);
+                    if ((!tabsRoot || !shellPagePanels) && window.MatgateTop && window.MatgateTop !== window && typeof window.MatgateTop.MatgateOpenShellTab === 'function') {
+                        window.MatgateTop.MatgateOpenShellTab(url, title, iconHtml, description);
                         return;
                     }
 
@@ -8886,6 +8972,10 @@ public sealed partial class HtmlViews
                         const none = document.createElement('p');
                         none.className = 'muted server-manager-empty';
                         none.textContent = uiText.managerEmpty || 'No matches.';
+                        if (viewer && !wanted) {
+                            // A view with nothing of its kind yet: not "no matches", there was no search.
+                            none.textContent = uiText.viewerEmpty || 'No connections of this kind yet.';
+                        }
                         nodes.push(none);
                     }
 
@@ -8961,7 +9051,8 @@ public sealed partial class HtmlViews
                         }
                     });
                     // In the compact view as well: the panel is switched on its own, apart from the view.
-                    const wantedOpen = () => !isPoppedWindow && !serverManagerNarrow.matches && serverManagerStore.read('open', true) === true;
+                    // A focused view always has its list beside the sessions: it is what the view is.
+                    const wantedOpen = () => !isPoppedWindow && !serverManagerNarrow.matches && (!!viewer || serverManagerStore.read('open', true) === true);
                     // Into a folder ("" = none; "Lab/Linux" = a subfolder). The list is read anew either way: a
                     // refusal leaves the connection where it was.
                     const moveToFolder = async (serverId, folder) => {
@@ -8987,8 +9078,45 @@ public sealed partial class HtmlViews
                     };
                     // A new connection, with its folder already chosen: a folder exists while a connection lies in it.
                     const newConnectionIn = folder => openShellTab(
-                        '/admin/servers/new?return=home' + (folder ? '&folder=' + encodeURIComponent(folder) : ''),
+                        '/admin/servers/new?return=home' + (folder ? '&folder=' + encodeURIComponent(folder) : '') + (viewer ? '&protocol=' + encodeURIComponent(viewer.protocol) : ''),
                         uiText.managerNew || 'New connection', fileIcon('plus'), folder || '');
+                    if (viewer) {
+                        // The head of a focused view: a new connection of its kind opens as a tab here.
+                        serverManager.querySelectorAll('[data-viewer-new]').forEach(button => button.addEventListener('click', event => {
+                            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) {
+                                return;
+                            }
+
+                            event.preventDefault();
+                            newConnectionIn('');
+                        }));
+                        // ?new=1 (the menu of its icon on a home screen): the form at once, after the tabs have come back.
+                        try {
+                            const asked = new URL(location.href);
+                            if (asked.searchParams.get('new') === '1') {
+                                asked.searchParams.delete('new');
+                                history.replaceState(history.state, '', asked.pathname + asked.search + asked.hash);
+                                if (serverManager.querySelector('[data-viewer-new]')) {
+                                    window.setTimeout(() => newConnectionIn(''), 0);
+                                }
+                                else {
+                                    // This user may not add connections: said rather than nothing happening - as a note over whatever is in front
+                                    // (a session tab that came back may be), not on the start page behind it. A press or eight seconds take it away.
+                                    const notice = document.createElement('div');
+                                    notice.className = 'viewer-toast';
+                                    notice.setAttribute('role', 'status');
+                                    notice.dataset.viewerNotice = 'no-create';
+                                    notice.textContent = uiText.viewerNoCreate || 'You may not add connections. An administrator can do it for you.';
+                                    document.body.append(notice);
+                                    notice.addEventListener('click', () => notice.remove());
+                                    window.setTimeout(() => notice.remove(), 8000);
+                                }
+                            }
+                        }
+                        catch (e) {
+                            // No address to read: nothing asked for.
+                        }
+                    }
                     const askFolderName = async (title, value, confirm, hint) => {
                         const name = await askForName({ title, label: uiText.managerFolder || 'Folder', value: value || '', confirm, hint, selectAll: true, work: entered => entered });
                         return name === null || name === undefined ? null : String(name).split('/').map(part => part.trim()).filter(Boolean).join('/');
@@ -11353,13 +11481,13 @@ public sealed partial class HtmlViews
                     };
                     if (windowChannel) {
                         windowChannel.addEventListener('message', onOffer);
-                        windowChannel.postMessage({ type: 'reattach-ask', ask });
+                        windowChannel.postMessage({ type: 'reattach-ask', ask, serverId });
                     }
 
                     window.setTimeout(() => {
                         if (!answered) {
                             // No main window anywhere: this one becomes it, with the session in it.
-                            location.href = '/?open=' + encodeURIComponent(serverId);
+                            location.href = homePath + '?open=' + encodeURIComponent(serverId);
                         }
                     }, windowChannel ? 700 : 0);
                 }
@@ -11457,14 +11585,17 @@ public sealed partial class HtmlViews
                 if (windowChannel) {
                     windowChannel.addEventListener('message', event => {
                         const data = event.data || {};
+                        // A window answers only for a connection it knows: a focused view (/view/ssh) knows its kind alone, and a session
+                        // handed to a window that cannot open it would be gone.
+                        const knows = serverId => !!serverId && !!findServer(serverId);
                         if (!isPoppedWindow) {
-                            if (data.type === 'reattach-ask') {
+                            if (data.type === 'reattach-ask' && knows(data.serverId)) {
                                 windowChannel.postMessage({ type: 'reattach-offer', ask: data.ask, window: thisWindowKey });
                             }
                             else if (data.type === 'reattach-to' && data.target === thisWindowKey) {
                                 window.MatgateTakeBack(data.serverId);
                             }
-                            else if (data.type === 'popped-alive') {
+                            else if (data.type === 'popped-alive' && knows(data.serverId)) {
                                 poppedWindows.set(data.key, { key: data.key, serverId: data.serverId, name: data.name || '', seen: Date.now() });
                                 renderPoppedWindows();
                             }
@@ -18480,13 +18611,13 @@ public sealed partial class HtmlViews
                 saveTabOrder();
 
                 if (initialOpenServerId && !isPoppedWindow) {
-                    history.replaceState({ view: 'home' }, '', '/');
+                    history.replaceState({ view: 'home' }, '', homePath);
                 }
             })();
             </script>
             """;
 
-        return Layout(context, user, T(context, "Connections"), body, "session-main");
+        return Layout(context, user, viewer is null ? T(context, "Connections") : viewer.Name(Language(context) == "de"), body, "session-main");
     }
 
     public string ConnectionSession(
@@ -18932,6 +19063,8 @@ public sealed partial class HtmlViews
         // shell) it would dangle at the end of the bar.
         var headerSeparator = mobileTabMenu.Length == 0 ? "" : """<span class="shell-header-sep" aria-hidden="true"></span>""";
         var navigation = user is null ? "" : shellTabs;
+        // A focused view (/view/ssh ...): the stylesheet leaves out the gateway around it (no header, no menus).
+        var viewerAttribute = context.Items[ViewerKey] is Platform.Viewer layoutViewer ? " data-viewer=\"" + layoutViewer.Key + "\"" : "";
         var pwaEnabled = !string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase);
         var cacheControlMarkup = """<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">""";
         var pwaHeadMarkup = pwaEnabled
@@ -18948,7 +19081,7 @@ public sealed partial class HtmlViews
             : "";
         return $$"""
             <!doctype html>
-            <html lang="{{language}}" data-theme="{{theme}}" data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
+            <html lang="{{language}}" data-theme="{{theme}}"{{viewerAttribute}} data-embedded="{{(string.Equals(context.Request.Query["embed"].ToString(), "1", StringComparison.OrdinalIgnoreCase) ? "1" : "0")}}" data-shell-layout="{{(shellLayout ? "1" : "0")}}">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -18969,12 +19102,28 @@ public sealed partial class HtmlViews
                 <meta name="theme-color" content="{{A(ThemeBarColour(themes, palette, dark: false))}}" media="(prefers-color-scheme: light)">
                 <meta name="theme-color" content="{{A(ThemeBarColour(themes, palette, dark: true))}}" media="(prefers-color-scheme: dark)">
                 <script>
+                    // The topmost window of Matgate's own: the shell a page sits in as a tab, or the page itself. Not
+                    // window.top: Matgate may itself be shown in a frame of another app (the window of MatOS), whose
+                    // window is not Matgate's shell and cannot even be asked (another origin).
+                    window.MatgateTop = (function () {
+                        var found = window;
+                        try {
+                            while (found.parent && found.parent !== found && found.parent.location.origin === window.location.origin) {
+                                found = found.parent;
+                            }
+                        }
+                        catch (e) {
+                            // A frame of another origin above: Matgate's own stop here.
+                        }
+                        return found;
+                    })();
                     try {
                         // Any page rendered inside the shell's tab iframe must hide its own header.
                         // Relying only on ?embed=1 breaks when an embedded page navigates internally or
                         // is restored via back/bfcache and loses the query - then a second header shows.
-                        // Detecting the frame directly (same-origin) is robust in all those cases.
-                        if (window.self !== window.top) {
+                        // Detecting the frame directly (same-origin) is robust in all those cases. Only a
+                        // frame of Matgate's own counts: in the window of another app Matgate is a whole page.
+                        if (window.MatgateTop !== window) {
                             document.documentElement.setAttribute('data-embedded', '1');
                         }
                     }
@@ -18983,6 +19132,7 @@ public sealed partial class HtmlViews
                     }
                     try {
                         if (document.documentElement.dataset.shellLayout === '1'
+                            && !document.documentElement.hasAttribute('data-viewer')
                             && localStorage.getItem('matgate.view.mode.v1') === 'minimal') {
                             document.documentElement.dataset.viewMode = 'minimal';
                         }
@@ -19730,6 +19880,72 @@ public sealed partial class HtmlViews
                     }
                     @media (max-width: 720px) {
                         .server-manager { border-right: 0; width: 100vw; }
+                    }
+                    /* A focused view (/view/ssh, /view/rdp, /view/vnc): one kind of connection and nothing of the gateway
+                       around it - no header, no menus. On a wide screen its list is a column of the whole height on the
+                       left, headed by the view's name, and the tabs stand above the sessions only; on a narrow one the
+                       start page is the list, and a session fills the screen. */
+                    .viewer-head { display: none; }
+                    html[data-viewer] body > header { display: none !important; }
+                    html[data-viewer] .viewer-head { align-items: center; display: flex; flex: 0 0 auto; gap: 10px; padding: 14px 10px 10px 14px; }
+                    .viewer-head-icon { border-radius: 9px; box-shadow: 0 1px 2px rgb(0 0 0 / .18); flex: 0 0 auto; height: 34px; width: 34px; }
+                    .viewer-head-name { display: grid; flex: 1 1 auto; line-height: 1.15; min-width: 0; }
+                    .viewer-head-name strong { font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                    .viewer-head-name small { color: var(--muted); font-size: 12px; }
+                    .viewer-head-button { align-items: center; border-radius: 10px; color: var(--muted); display: inline-flex; flex: 0 0 auto; height: 32px; justify-content: center; text-decoration: none; width: 32px; }
+                    .viewer-head-button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+                    .viewer-head-button .icon { height: 18px; width: 18px; }
+                    html[data-viewer] .home2-proto-more,
+                    html[data-viewer] .home2-quick-section .home2-section-link { display: none !important; }
+                    /* The menu of a view (the theme, the whole of Matgate, signing out), at the end of its tab row. */
+                    .viewer-menu { flex: 0 0 auto; margin-left: auto; position: relative; }
+                    .viewer-menu > summary { cursor: pointer; list-style: none; }
+                    .viewer-menu > summary::-webkit-details-marker { display: none; }
+                    .viewer-menu-panel {
+                        background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-strong);
+                        display: grid; gap: 4px; min-width: 250px; padding: 10px; position: absolute; right: 0; top: calc(100% + 6px); z-index: 90;
+                    }
+                    .viewer-menu-who { display: grid; line-height: 1.2; padding: 4px 6px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+                    .viewer-menu-who small { color: var(--muted); font-size: 12px; }
+                    .viewer-menu .hm-theme { display: grid; gap: 6px; padding: 4px 6px 8px; }
+                    .viewer-menu .hm-theme-label { color: var(--muted); font-size: 12px; }
+                    .viewer-menu-item, .viewer-menu .account-menu-logout button {
+                        align-items: center; background: none; border: 0; border-radius: 10px; color: var(--text); cursor: pointer; display: flex;
+                        font: inherit; gap: 10px; min-height: 40px; padding: 6px 8px; text-align: left; text-decoration: none; width: 100%;
+                    }
+                    .viewer-menu-item:hover, .viewer-menu .account-menu-logout button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+                    .viewer-menu .account-menu-logout { margin: 0; }
+                    .viewer-menu .account-menu-logout button { color: var(--danger); }
+                    .viewer-menu .icon { height: 18px; width: 18px; }
+                    .viewer-toast {
+                        background: var(--text); border-radius: 12px; bottom: calc(52px + env(safe-area-inset-bottom)); box-shadow: var(--shadow-strong); color: var(--bg);
+                        cursor: pointer; left: 50%; max-width: min(520px, calc(100vw - 32px)); padding: 12px 16px; position: fixed; transform: translateX(-50%); z-index: 200;
+                    }
+                    /* On a phone the tab row is a column (tabs, then the actions): the menu stands at the right of the tabs, a thumb wide. */
+                    @media (max-width: 720px) {
+                        html[data-viewer] .shell-page-row { position: relative; }
+                        html[data-viewer] #session-tabs { max-width: calc(100% - 46px); }
+                        html[data-viewer] .viewer-menu { position: absolute; right: calc(4px + env(safe-area-inset-right)); top: calc(2px + env(safe-area-inset-top)); }
+                        html[data-viewer] .viewer-menu > summary { align-items: center; display: inline-flex; height: 40px; justify-content: center; width: 40px; }
+                        html[data-viewer] .viewer-menu-panel { max-width: calc(100vw - 16px); }
+                    }
+                    @media (min-width: 901px) {
+                        html[data-viewer] .matgate-shell {
+                            display: grid;
+                            grid-template-columns: auto minmax(0, 1fr);
+                            grid-template-rows: auto minmax(0, 1fr) auto;
+                        }
+                        html[data-viewer] .shell-body { display: contents; }
+                        html[data-viewer] .server-manager { flex: none; grid-column: 1; grid-row: 1 / -1; min-height: 0; }
+                        html[data-viewer] .shell-page-row,
+                        html[data-viewer] .immersive-handle { grid-column: 2; grid-row: 1; }
+                        html[data-viewer] .shell-page-panels { grid-column: 2; grid-row: 2; }
+                        html[data-viewer] .session-statusbar { grid-column: 2; grid-row: 3; }
+                    }
+                    @media (max-width: 900px) {
+                        /* Should the list ever be a sheet in a view, its head keeps its way back (the close button); the view's head follows. */
+                        html[data-viewer] .viewer-head { padding: 4px 12px 10px 16px; }
+                        html[data-viewer] .shell-page-row { padding-top: calc(2px + env(safe-area-inset-top)); }
                     }
                     .shell-page-panel {
                         inset: 0;
@@ -28167,7 +28383,8 @@ public sealed partial class HtmlViews
                         const viewTabActions = document.getElementById('connection-tab-actions');
                         const readStoredViewMode = () => {
                             try {
-                                if (new URL(location.href).searchParams.get('popped') === '1') {
+                                // A focused view has no header to merge into: its tabs keep their own row, on a phone too.
+                                if (new URL(location.href).searchParams.get('popped') === '1' || document.documentElement.hasAttribute('data-viewer')) {
                                     return 'normal';
                                 }
 
@@ -28409,8 +28626,8 @@ public sealed partial class HtmlViews
                                     return;
                                 }
 
-                                const opener = window.top && window.top !== window && typeof window.top.MatgateOpenServerTab === 'function'
-                                    ? window.top.MatgateOpenServerTab
+                                const opener = window.MatgateTop && window.MatgateTop !== window && typeof window.MatgateTop.MatgateOpenServerTab === 'function'
+                                    ? window.MatgateTop.MatgateOpenServerTab
                                     : null;
                                 if (!opener) {
                                     return;
@@ -28432,8 +28649,8 @@ public sealed partial class HtmlViews
                                     return;
                                 }
 
-                                const opener = window.top && window.top !== window && typeof window.top.MatgateOpenShellTab === 'function'
-                                    ? window.top.MatgateOpenShellTab
+                                const opener = window.MatgateTop && window.MatgateTop !== window && typeof window.MatgateTop.MatgateOpenShellTab === 'function'
+                                    ? window.MatgateTop.MatgateOpenShellTab
                                     : null;
                                 if (!opener) {
                                     return;

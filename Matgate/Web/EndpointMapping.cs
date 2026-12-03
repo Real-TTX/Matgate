@@ -452,6 +452,7 @@ public static partial class EndpointMapping
         MapKeptSessionEndpoints(app);
         MapWebsiteSiteEndpoints(app);
         MapAppEndpoints(app);
+        MapViewEndpoints(app);
         // "app" and "version" let ThixGate recognise a Matgate when an account is added (docs/thixgate-plan.md).
         app.MapGet("/health", () => Results.Ok(new { status = "ok", app = "matgate", version = HtmlViews.ApplicationVersion() }));
         app.MapMethods("/favicon.svg", new[] { "GET", "HEAD" }, () => Results.Text(FaviconSvg, "image/svg+xml"));
@@ -484,12 +485,26 @@ public static partial class EndpointMapping
             .RequireAuthorization();
         app.MapGet("/language/{language}", SetLanguage);
 
-        app.MapGet("/login", (HttpContext context, HtmlViews views) =>
+        app.MapGet("/login", (HttpContext context, HtmlViews views, SsoSettingsService sso) =>
         {
             var returnUrl = NormalizeReturnUrl(context.Request.Query["returnUrl"].ToString());
-            return context.User.Identity?.IsAuthenticated == true
-                ? Results.Redirect(returnUrl)
-                : Results.Content(views.Login(context), "text/html");
+            if (context.User.Identity?.IsAuthenticated == true)
+            {
+                return Results.Redirect(returnUrl);
+            }
+
+            // MatIdentity set by a shell (MatOS): a person comes from its home screen already signed in there, so the sign-in page is
+            // not in the way - straight on to MatIdentity and back (MatDesign docs/PLATFORM.md "Sign-in with MatIdentity"). The page
+            // stays for the way in when it is down (?local=1), after signing out, after a failed sign-in and while an account waits to
+            // be linked.
+            var query = context.Request.Query;
+            if (sso.MatIdentityFixed && sso.Current.Find(SsoProvider.MatIdentity) is not null
+                && !query.ContainsKey("local") && !query.ContainsKey("link") && !query.ContainsKey("sso") && !query.ContainsKey("signedOut"))
+            {
+                return Results.Redirect("/login/sso/" + SsoProvider.MatIdentity + "?returnUrl=" + Uri.EscapeDataString(returnUrl));
+            }
+
+            return Results.Content(views.Login(context), "text/html");
         });
 
         app.MapPost("/login", SignInAsync).RequireRateLimiting("login");
@@ -674,10 +689,7 @@ public static partial class EndpointMapping
                 if (!string.IsNullOrWhiteSpace(csrf))
                 {
                     var persistent = ShouldPersistAuthentication(context);
-                    await context.SignInAsync(
-                        CookieAuthenticationDefaults.AuthenticationScheme,
-                        BuildPrincipal(updatedUser, csrf, selectedLanguage, updatedUser.PreferredTheme, persistent),
-                        BuildAuthProperties(persistent));
+                    await ReissueCookieAsync(context, updatedUser, csrf, selectedLanguage, updatedUser.PreferredTheme, persistent);
                 }
             }
         }
@@ -733,14 +745,30 @@ public static partial class EndpointMapping
         HttpContext context,
         MatgateUser user,
         PasswordHasher hasher,
-        string returnUrl)
+        string returnUrl,
+        SsoSignIn? sso = null)
     {
         // An account of a sign-in service waiting for this user's password (EndpointMapping.Sso): linked now.
         await LinkPendingSsoAsync(context, user, context.RequestServices.GetRequiredService<JsonDataStore>());
-        await context.SignInAsync(
-            CookieAuthenticationDefaults.AuthenticationScheme,
-            BuildPrincipal(user, hasher.GenerateSecret(24), user.PreferredLanguage, user.PreferredTheme, true),
-            BuildAuthProperties(true));
+        var principal = BuildPrincipal(user, hasher.GenerateSecret(24), user.PreferredLanguage, user.PreferredTheme, true);
+        var properties = BuildAuthProperties(true);
+        if (sso is not null)
+        {
+            // A session from a sign-in service (SsoSessions): it says who it is there and ends when MatIdentity ends it; bound by a shell
+            // (capped) it also lasts at most SsoSessions.Lifetime without sliding. Its ID token stays with it, for the sign-out at the service.
+            ((ClaimsIdentity)principal.Identity!).AddClaims(context.RequestServices.GetRequiredService<SsoSessions>().ClaimsFor(sso.Provider, sso.Subject, sso.SessionId, user.Id, sso.Capped));
+            if (sso.Capped)
+            {
+                properties.AllowRefresh = false;
+                properties.ExpiresUtc = DateTimeOffset.UtcNow.Add(SsoSessions.Lifetime);
+            }
+            if (!string.IsNullOrEmpty(sso.IdToken))
+            {
+                properties.StoreTokens([new AuthenticationToken { Name = SingleSignOn.IdTokenName, Value = sso.IdToken }]);
+            }
+        }
+
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
 
         AppendRememberLoginCookie(context, true);
         context.Response.Cookies.Append(
@@ -1007,8 +1035,12 @@ public static partial class EndpointMapping
             context.RequestServices.GetRequiredService<WebsiteSiteService>().ForgetUser(user.Id);
         }
 
+        // A session from MatIdentity ends there too (its ID token is in the cookie, read before the cookie goes).
+        var idToken = await context.GetTokenAsync(CookieAuthenticationDefaults.AuthenticationScheme, SingleSignOn.IdTokenName);
+        var provider = context.User.FindFirst(SsoSessions.ProviderClaim)?.Value;
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-        return Results.Redirect("/login");
+        // ?signedOut=1: the sign-in page does not send a person who just left straight back in through MatIdentity.
+        return await SignOutAtServiceAsync(context, idToken, provider) ?? Results.Redirect("/login?signedOut=1");
     }
 
     private static async Task<IResult> HomeAsync(
@@ -1130,6 +1162,14 @@ public static partial class EndpointMapping
         if (user is null)
         {
             return Results.Unauthorized();
+        }
+
+        // A focused view (?view=ssh) gets its list narrowed the same way as its page.
+        if (Matgate.Platform.Viewer.Find(context.Request.Query["view"]) is { } viewer)
+        {
+            return Results.Content(
+                views.ConnectionsPanelPayload(context, user, await ViewerServersAsync(viewer, user, context, store), [], viewer),
+                "application/json");
         }
 
         var allServers = await store.GetServersAsync(context.RequestAborted);
@@ -4150,10 +4190,7 @@ public static partial class EndpointMapping
             var csrf = context.User.FindFirstValue("csrf") ?? "";
             if (!string.IsNullOrWhiteSpace(csrf))
             {
-                await context.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    BuildPrincipal(updatedSelfUser, csrf, updatedSelfUser.PreferredLanguage, updatedSelfUser.PreferredTheme, updatedSelfUser.RememberLoginByDefault),
-                    BuildAuthProperties(updatedSelfUser.RememberLoginByDefault));
+                await ReissueCookieAsync(context, updatedSelfUser, csrf, updatedSelfUser.PreferredLanguage, updatedSelfUser.PreferredTheme, updatedSelfUser.RememberLoginByDefault);
             }
 
             AppendRememberLoginCookie(context, true);
@@ -4432,10 +4469,7 @@ public static partial class EndpointMapping
             var csrf = context.User.FindFirstValue("csrf") ?? "";
             if (!string.IsNullOrWhiteSpace(csrf))
             {
-                await context.SignInAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme,
-                    BuildPrincipal(updatedUser, csrf, updatedUser.PreferredLanguage, updatedUser.PreferredTheme, updatedUser.RememberLoginByDefault),
-                    BuildAuthProperties(updatedUser.RememberLoginByDefault));
+                await ReissueCookieAsync(context, updatedUser, csrf, updatedUser.PreferredLanguage, updatedUser.PreferredTheme, updatedUser.RememberLoginByDefault);
             }
 
             AppendRememberLoginCookie(context, true);
@@ -5837,6 +5871,39 @@ public static partial class EndpointMapping
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+    }
+
+    // The cookie of the signed-in user issued anew (another language, theme, name ...): one way for every place that does it. What the
+    // session is beside the user stays as it was - a session from a sign-in service keeps its claims (SsoSessions: who it is there, when
+    // it began, whether it is capped), its end and its not sliding, and its ID token (the sign-out at MatIdentity). Without that, a
+    // changed language would turn it into a password session that lives thirty days and that MatIdentity can no longer end.
+    private static async Task ReissueCookieAsync(HttpContext context, MatgateUser user, string csrf, string language, string theme, bool persistent)
+    {
+        var principal = BuildPrincipal(user, csrf, language, theme, persistent);
+        var properties = BuildAuthProperties(persistent);
+        var carried = context.User.Claims.Where(claim => SsoSessions.Claims.Contains(claim.Type)).Select(claim => new Claim(claim.Type, claim.Value)).ToList();
+        if (carried.Count > 0)
+        {
+            ((ClaimsIdentity)principal.Identity!).AddClaims(carried);
+            var current = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            if (current.Properties is { } before)
+            {
+                if (before.AllowRefresh == false)
+                {
+                    properties.AllowRefresh = false;
+                    properties.ExpiresUtc = before.ExpiresUtc;
+                    properties.IsPersistent = before.IsPersistent;
+                }
+
+                var tokens = before.GetTokens().ToList();
+                if (tokens.Count > 0)
+                {
+                    properties.StoreTokens(tokens);
+                }
+            }
+        }
+
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);
     }
 
     private static AuthenticationProperties BuildAuthProperties(bool persistent)

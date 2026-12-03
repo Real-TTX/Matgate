@@ -46,6 +46,9 @@ public sealed class DisplayBridge
 
         public Guid ServerId => serverId;
 
+        // The sign-in from a service this screen belongs to (SsoSessions.Origin): it ends when that session ends; null for a password session.
+        public SsoSessions.Origin? SignIn { get; set; }
+
         // Since when it runs, and whether a viewer has it right now - for the question "already open" when the
         // same connection is opened again (here, on another device, or after the app was started anew).
         public DateTimeOffset Since { get; } = DateTimeOffset.UtcNow;

@@ -51,7 +51,43 @@ public sealed class SsoSettingsService
         _configuration = configuration;
         _protector = protector;
         _services = services;
-        _current = Build(Load());
+        _current = Build(WithBinding(Load()));
+    }
+
+    // MatIdentity set by a shell (MatOS binds identity.oidc and hands Matgate MATIDENTITY_AUTHORITY, _CLIENT_ID, _CLIENT_SECRET,
+    // _INTERNAL_URL - MatDesign docs/PLATFORM.md "Bindings"): then those variables hold for MatIdentity whatever sso.json says, the
+    // administration shows them without letting them be changed, and what was saved there comes back once the variables are gone.
+    public bool MatIdentityFixed =>
+        Value("MATIDENTITY_AUTHORITY").Length > 0 && Value("MATIDENTITY_CLIENT_ID").Length > 0;
+
+    private string Value(string name) => (_configuration[name] ?? "").Trim();
+
+    // The configuration in force: the administration's, with MatIdentity from the variables while a shell sets them.
+    public SsoConfig WithBinding(SsoConfig config)
+    {
+        if (!MatIdentityFixed)
+        {
+            return config;
+        }
+
+        config.MatIdentityEnabled = true;
+        config.MatIdentityAuthority = Value("MATIDENTITY_AUTHORITY");
+        config.MatIdentityClientId = Value("MATIDENTITY_CLIENT_ID");
+        config.MatIdentityClientSecret = Value("MATIDENTITY_CLIENT_SECRET");
+        config.MatIdentityInternalUrl = Value("MATIDENTITY_INTERNAL_URL");
+        return config;
+    }
+
+    // What the administration saved for MatIdentity itself, apart from the variables (none before anything was saved): it is kept
+    // when the page is saved while the variables hold.
+    public SsoConfig Stored()
+    {
+        if (!File.Exists(_path))
+        {
+            return new SsoConfig();
+        }
+
+        return Load();
     }
 
     public SsoSettings Current
@@ -124,7 +160,7 @@ public sealed class SsoSettingsService
         File.Move(temp, _path, overwrite: true);
         lock (_gate)
         {
-            _current = Build(config);
+            _current = Build(WithBinding(config));
         }
 
         // The services read their options anew at the next sign-in.

@@ -65,6 +65,13 @@ services:
       # Host names for websites, like *.web.example.com (see "Websites under an address of their own" in
       # the README). Empty: websites open under a path of Matgate's own address.
       MATGATE_WEBSITE_HOST: ${MATGATE_WEBSITE_HOST:-}
+      # The platform contract of the Mat apps (README "On MatOS"), none of it required - MatOS sets them:
+      # MAT_API_KEY: ""                    # the key of /api/*
+      # MAT_FRAME_ANCESTORS: ""            # who may show Matgate in a frame: http://localhost:8030 https://matos.example.com
+      # MATIDENTITY_AUTHORITY: ""          # https://id.example.com: sign-in through MatIdentity (also under Administration → Sign-in)
+      # MATIDENTITY_CLIENT_ID: "matgate"
+      # MATIDENTITY_CLIENT_SECRET: ""
+      # MATIDENTITY_INTERNAL_URL: ""       # http://matidentity:2300 inside Docker
       # Keys: set them to pin your own, otherwise Matgate generates them on first start and keeps
       # them in the matgate-secrets volume. The at-rest key lives there rather than in ./data, so a
       # stolen data backup alone cannot decrypt stored device passwords.

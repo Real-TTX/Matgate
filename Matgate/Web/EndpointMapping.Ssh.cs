@@ -194,6 +194,8 @@ public static partial class EndpointMapping
 
             if (!running.Ended.IsCompleted)
             {
+                // Now it belongs to the session viewing it (SsoSessions.Origin).
+                running.SignIn = SsoSessions.OriginOf(context.User);
                 await terminal.ServeAsync(running, attached: true, keep, () => EndSshShell(session, running));
                 return;
             }
@@ -209,6 +211,7 @@ public static partial class EndpointMapping
 
         SshSessions[session] = shell.Login;
         SshShells[session] = shell;
+        shell.SignIn = SsoSessions.OriginOf(context.User);
         await RecordRecentConnectionAsync(store, user.Id, id, CancellationToken.None);
         if (SshShells.Values.Count(other => other.UserId == user.Id) > Matgate.Services.DisplayBridge.MaxHeldPerUser)
         {
@@ -263,6 +266,9 @@ public static partial class EndpointMapping
         public Guid ServerId { get; }
 
         public SshLive Login { get; }
+
+        // The sign-in from a service this shell belongs to (SsoSessions.Origin): it ends when that session ends; null for a password session.
+        public SsoSessions.Origin? SignIn { get; set; }
 
         // Completes when the shell is over: "exit" on the server, a lost connection, or End().
         public Task Ended => _ended.Task;
