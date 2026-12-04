@@ -2992,7 +2992,8 @@ public sealed partial class HtmlViews
         if (viewer is not null)
         {
             // A focused view connects quickly to its own kind only, whatever the start page offers.
-            hiddenQuick = QuickProtocols(de).Select(entry => entry.Protocol).Where(protocol => protocol != viewer.Key).ToHashSet(StringComparer.Ordinal);
+            // (The Terminal is an SSH view: its quick connect is SSH.)
+            hiddenQuick = QuickProtocols(de).Select(entry => entry.Protocol).Where(protocol => protocol != viewer.QuickProtocol).ToHashSet(StringComparer.Ordinal);
         }
 
         var quickOrder = user.Session?.QuickProtocolOrder ?? [];
@@ -3016,9 +3017,14 @@ public sealed partial class HtmlViews
         var createButton = canCreate
             ? $$"""<a class="button{{(canQuick ? "" : " primary")}} home2-new-folder" href="{{A(newConnectionHref)}}" data-shell-open-tab="1" data-shell-title="{{A(de ? "Neue Verbindung" : "New connection")}}" aria-label="{{A(createLabel)}}" title="{{A(createLabel)}}">{{Icon("plus")}}<span class="home2-label-long">{{createLabel}}</span><span class="home2-label-short">{{(de ? "Neu" : "New")}}</span></a>"""
             : "";
-        var actionCount = (quickButton.Length > 0 ? 1 : 0) + (createButton.Length > 0 ? 1 : 0);
+        // The Terminal (a shell on this machine): it opens by itself, and again with this button once its tab is closed. (Whoever
+        // may open it may connect quickly: the button beside it is not primary then.)
+        var terminalButton = viewer is { IsTerminal: true } && Platform.TerminalHost.MayOpen(user)
+            ? $$"""<button type="button" class="button primary" data-viewer-terminal>{{Icon("terminal")}}<span>{{(de ? "Terminal öffnen" : "Open terminal")}}</span></button>"""
+            : "";
+        var actionCount = (quickButton.Length > 0 ? 1 : 0) + (createButton.Length > 0 ? 1 : 0) + (terminalButton.Length > 0 ? 1 : 0);
         var headerActions = actionCount > 0
-            ? $$"""<div class="home2-head-actions">{{quickButton}}{{createButton}}</div>"""
+            ? $$"""<div class="home2-head-actions">{{terminalButton}}{{quickButton}}{{createButton}}</div>"""
             : "";
 
         // Beside the side panel the page is not the list of connections any more - the panel is. What is
@@ -3034,6 +3040,13 @@ public sealed partial class HtmlViews
             lead = canQuick
                 ? (de ? "Eine Verbindung links öffnen – oder schnell verbinden, ohne zu speichern." : "Open a connection on the left – or connect quickly without saving.")
                 : (de ? "Öffne links eine deiner Verbindungen." : "Open one of your connections on the left.");
+            if (viewer.IsTerminal)
+            {
+                // The Terminal: the shell of this machine first, the SSH connections beside it.
+                lead = canQuick
+                    ? (de ? "Eine Shell auf diesem Rechner – oder links eine SSH-Verbindung öffnen." : "A shell on this machine – or open an SSH connection on the left.")
+                    : (de ? "Für das Terminal braucht es das Recht, schnell zu verbinden. Links stehen deine SSH-Verbindungen." : "The terminal needs the right to connect quickly. Your SSH connections are on the left.");
+            }
         }
 
         var head = $$"""
@@ -4282,9 +4295,23 @@ public sealed partial class HtmlViews
         // A focused view (/view/ssh, /view/rdp, /view/vnc - Platform/Viewers.cs): this same shell, told to show one kind of
         // connection and none of the gateway around it. The layout reads it for its head; its tabs are its own.
         context.Items[ViewerKey] = viewer;
+        // The Terminal's view carries this user's connection to the machine (Platform/TerminalHost.cs) - when the user may open it.
+        var terminalServer = viewer is { IsTerminal: true } && Platform.TerminalHost.MayOpen(user) && Platform.TerminalHost.Current is { } terminalHost
+            ? ServerChoicePayload(terminalHost.ServerFor(user, Language(context) == "de"))
+            : null;
         var viewerJson = viewer is null
             ? "null"
-            : JsonSerializer.Serialize(new { key = viewer.Key, path = viewer.Path, protocol = viewer.Protocol.ToString(), name = viewer.Name(Language(context) == "de") });
+            : JsonSerializer.Serialize(new
+            {
+                key = viewer.Key,
+                path = viewer.Path,
+                protocol = viewer.Protocol.ToString(),
+                // The chip of its quick connect (?quick=1 opens it).
+                quick = viewer.QuickProtocol,
+                name = viewer.Name(Language(context) == "de"),
+                terminal = viewer.IsTerminal,
+                terminalServer,
+            });
         // For a user whose sessions outlive the browser: the tabs as the server has them (null: none yet). A focused view keeps the
         // tabs of its own kind in this browser only - the server's list is the start page's.
         var keepSessions = viewer is null && SessionPreferences.KeptMinutes(user.Session) > 0;
@@ -4385,6 +4412,7 @@ public sealed partial class HtmlViews
             dashboard = viewer is null ? T(context, "Home") : viewer.Name(Language(context) == "de"),
             viewerEmpty = Language(context) == "de" ? "Noch keine Verbindungen dieser Art." : "No connections of this kind yet.",
             viewerNoCreate = Language(context) == "de" ? "Du darfst keine Verbindungen anlegen. Das kann ein Administrator für dich tun." : "You may not add connections. An administrator can do it for you.",
+            viewerNoTerminal = Language(context) == "de" ? "Das Terminal braucht das Recht, schnell zu verbinden. Das kann ein Administrator dir geben." : "The terminal needs the right to connect quickly. An administrator can give it to you.",
             connections = T(context, "Connections"),
             workspace = T(context, "Workspace"),
             page = T(context, "Page"),
@@ -4956,6 +4984,23 @@ public sealed partial class HtmlViews
                 const homePath = viewer ? viewer.path : '/';
                 const viewerSuffix = viewer ? '.' + viewer.key : '';
                 document.documentElement.toggleAttribute('data-viewer', !!viewer);
+                // The Terminal's connection (a shell on this machine, null without the right): one the page knows, not one it lists.
+                const viewerTerminal = viewer && viewer.terminalServer ? Object.assign({}, viewer.terminalServer, { ephemeral: true }) : null;
+                if (viewerTerminal) {
+                    availableServers.push(viewerTerminal);
+                }
+                // A note of a view over whatever is in front (a session tab that came back may be), not on the start page behind it.
+                // A press or eight seconds take it away.
+                const showViewerNotice = (text, key) => {
+                    const notice = document.createElement('div');
+                    notice.className = 'viewer-toast';
+                    notice.setAttribute('role', 'status');
+                    notice.dataset.viewerNotice = key;
+                    notice.textContent = text;
+                    document.body.append(notice);
+                    notice.addEventListener('click', () => notice.remove());
+                    window.setTimeout(() => notice.remove(), 8000);
+                };
                 // The view's menu (a <details>): it goes with a press beside it and with Escape, like the other menus.
                 const viewerMenu = document.querySelector('[data-viewer-menu]');
                 if (viewerMenu) {
@@ -5831,6 +5876,10 @@ public sealed partial class HtmlViews
                         if (Array.isArray(data.servers)) {
                             availableServers.length = 0;
                             availableServers.push(...data.servers);
+                            // The Terminal's connection is not in the list: it stays known.
+                            if (viewerTerminal) {
+                                availableServers.push(viewerTerminal);
+                            }
                         }
                         renderServerManager();
                         wireHome2();
@@ -5840,6 +5889,22 @@ public sealed partial class HtmlViews
                 }
 
                 let home2KeydownWired = false;
+                // The quick connect of the start page (its dialog, for a protocol), while the page has one: ?quick=1 of a view opens it.
+                let home2QuickConnect = null;
+                // The Terminal of a view (/view/terminal): a shell on this machine, in a tab like any SSH session. Without the right to
+                // connect quickly it says so instead of nothing happening.
+                function openViewerTerminal() {
+                    if (!viewerTerminal) {
+                        showViewerNotice(uiText.viewerNoTerminal || 'The terminal needs the right to connect quickly.', 'no-terminal');
+                        return;
+                    }
+
+                    openServer(viewerTerminal.id);
+                }
+                // Whether a tab of the Terminal is open (one that came back with the tabs after a reload counts).
+                function viewerTerminalOpen() {
+                    return !!viewerTerminal && Array.from(shellTabs.values()).some(tab => String(tab.url || '').indexOf('/ssh/' + viewerTerminal.id + '/') === 0);
+                }
                 // Where the sideways rows of the start page were left. The page is built anew after every
                 // favourite, edit or change of the settings - a row that jumped back to its start each time
                 // would be a row nobody scrolls twice.
@@ -5876,11 +5941,16 @@ public sealed partial class HtmlViews
                 }
 
                 function wireHome2() {
+                    home2QuickConnect = null;
                     const root = document.querySelector('[data-home2]');
                     if (!root) {
                         return;
                     }
 
+                    root.querySelectorAll('[data-viewer-terminal]:not([data-wired])').forEach(button => {
+                        button.dataset.wired = '1';
+                        button.addEventListener('click', () => openViewerTerminal());
+                    });
                     wireHome2Row(root.querySelector('.home2-quick-row'), 'quick');
                     wireHome2Row(root.querySelector('.home2-folder-grid'), 'folders');
 
@@ -6119,6 +6189,7 @@ public sealed partial class HtmlViews
                                 qcHostInput.focus();
                             }
                         };
+                        home2QuickConnect = openDialog;
 
                         const showQcError = error => {
                             if (qcError) {
@@ -9100,16 +9171,8 @@ public sealed partial class HtmlViews
                                     window.setTimeout(() => newConnectionIn(''), 0);
                                 }
                                 else {
-                                    // This user may not add connections: said rather than nothing happening - as a note over whatever is in front
-                                    // (a session tab that came back may be), not on the start page behind it. A press or eight seconds take it away.
-                                    const notice = document.createElement('div');
-                                    notice.className = 'viewer-toast';
-                                    notice.setAttribute('role', 'status');
-                                    notice.dataset.viewerNotice = 'no-create';
-                                    notice.textContent = uiText.viewerNoCreate || 'You may not add connections. An administrator can do it for you.';
-                                    document.body.append(notice);
-                                    notice.addEventListener('click', () => notice.remove());
-                                    window.setTimeout(() => notice.remove(), 8000);
+                                    // This user may not add connections: said rather than nothing happening.
+                                    showViewerNotice(uiText.viewerNoCreate || 'You may not add connections. An administrator can do it for you.', 'no-create');
                                 }
                             }
                         }
@@ -18609,6 +18672,32 @@ public sealed partial class HtmlViews
 
                 restoreTabOrder();
                 saveTabOrder();
+
+                // What the icon of a view on a home screen asked for, once the tabs are back: ?quick=1 the quick connect of its kind with
+                // the cursor in the host (closing it leaves the view), and the Terminal its shell - unless one came back with the tabs.
+                // Whoever may not connect quickly sees the view as it is (the Terminal says why it does not open).
+                if (viewer && !isPoppedWindow) {
+                    let quickAsked = false;
+                    try {
+                        const asked = new URL(location.href);
+                        if (asked.searchParams.get('quick') === '1') {
+                            quickAsked = true;
+                            asked.searchParams.delete('quick');
+                            history.replaceState(history.state, '', asked.pathname + asked.search + asked.hash);
+                        }
+                    }
+                    catch (e) {
+                        // No address to read: nothing asked for.
+                    }
+
+                    if (quickAsked && home2QuickConnect) {
+                        activateNewConnectionTab();
+                        home2QuickConnect(viewer.quick);
+                    }
+                    else if (viewer.terminal && !viewerTerminalOpen()) {
+                        openViewerTerminal();
+                    }
+                }
 
                 if (initialOpenServerId && !isPoppedWindow) {
                     history.replaceState({ view: 'home' }, '', homePath);

@@ -13,15 +13,24 @@ namespace Matgate.Platform.Tests;
 
 public sealed class DefinitionTests
 {
+    private static readonly TerminalHost Machine = new("host.docker.internal", 22);
+
     private static IReadOnlySet<string> Sprite() =>
         MatPlatformValidator.ReadSprite(Path.Combine(AppContext.BaseDirectory, "TestData", "matui-icons.svg")).ToHashSet();
 
+    // The description without a Terminal (no MATGATE_TERMINAL_HOST) and with one.
+    private static MatApiDefinition Without(string language = "en") => MatPlatformBuilder.Build(o => MatgatePlatform.Describe(o, null), language);
+
+    private static MatApiDefinition With(string language = "en") => MatPlatformBuilder.Build(o => MatgatePlatform.Describe(o, Machine), language);
+
     [Theory]
-    [InlineData("de")]
-    [InlineData("en")]
-    public void The_description_is_valid_and_names_only_icons_of_MatUi(string language)
+    [InlineData("de", false)]
+    [InlineData("en", false)]
+    [InlineData("de", true)]
+    [InlineData("en", true)]
+    public void The_description_is_valid_and_names_only_icons_of_MatUi(string language, bool terminal)
     {
-        var definition = MatPlatformBuilder.Build(MatgatePlatform.Describe, language);
+        var definition = terminal ? With(language) : Without(language);
 
         Assert.Empty(MatPlatformValidator.Validate(definition, Sprite()));
         Assert.Equal("matgate", definition.App.Id);
@@ -29,33 +38,77 @@ public sealed class DefinitionTests
     }
 
     [Fact]
-    public void Matgate_and_its_three_views_are_launchers_of_their_own()
+    public void Without_a_terminal_host_Matgate_and_its_three_views_are_launchers_that_connect_quickly()
     {
-        var contributes = MatPlatformBuilder.Build(MatgatePlatform.Describe, "en").Contributes!;
+        var contributes = Without().Contributes!;
 
         Assert.Equal(["matgate", "ssh", "rdp", "vnc"], contributes.Launchers.Select(launcher => launcher.Id));
-        Assert.Equal(["/", "/view/ssh", "/view/rdp", "/view/vnc"], contributes.Launchers.Select(launcher => launcher.Url));
-        Assert.Equal(["Matgate", "Terminal", "Remote Desktop", "VNC"], contributes.Launchers.Select(launcher => launcher.Label));
+        Assert.Equal(["/", "/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1"], contributes.Launchers.Select(launcher => launcher.Url));
+        Assert.Equal(["Matgate", "SSH", "Remote Desktop", "VNC"], contributes.Launchers.Select(launcher => launcher.Label));
         // Each its own picture and colour.
         Assert.Equal(4, contributes.Launchers.Select(launcher => launcher.Icon).Distinct().Count());
         Assert.Equal(4, contributes.Launchers.Select(launcher => launcher.Accent).Distinct().Count());
+        Assert.DoesNotContain(contributes.QuickActions, action => action.Launcher == Viewer.TerminalKey || action.Url == Viewer.Terminal.Path);
     }
 
     [Fact]
-    public void The_menu_of_each_view_starts_a_new_connection_of_its_kind_in_the_view()
+    public void With_a_terminal_host_the_Terminal_comes_first_and_opens_the_shell_at_once()
     {
-        var quick = MatPlatformBuilder.Build(MatgatePlatform.Describe, "en").Contributes!.QuickActions;
+        var contributes = With().Contributes!;
+
+        Assert.Equal(["matgate", "terminal", "ssh", "rdp", "vnc"], contributes.Launchers.Select(launcher => launcher.Id));
+        Assert.Equal(["/", "/view/terminal", "/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1"], contributes.Launchers.Select(launcher => launcher.Url));
+        Assert.Equal(["Matgate", "Terminal", "SSH", "Remote Desktop", "VNC"], contributes.Launchers.Select(launcher => launcher.Label));
+        Assert.Equal("/launcher/terminal.svg", contributes.Launchers[1].Icon);
+        Assert.Equal(5, contributes.Launchers.Select(launcher => launcher.Icon).Distinct().Count());
+        Assert.Equal(5, contributes.Launchers.Select(launcher => launcher.Accent).Distinct().Count());
+    }
+
+    [Fact]
+    public void The_address_of_the_terminal_is_nowhere_in_the_description()
+    {
+        var definition = System.Text.Json.JsonSerializer.Serialize(With());
+
+        Assert.DoesNotContain(Machine.Host, definition);
+    }
+
+    [Fact]
+    public void The_menu_of_Matgate_connects_quickly_with_each_kind()
+    {
+        Assert.Equal(["/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1"],
+            Without().Contributes!.QuickActions.Where(action => action.Launcher == "matgate").Select(action => action.Url));
+        Assert.Equal(["/view/terminal", "/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1"],
+            With().Contributes!.QuickActions.Where(action => action.Launcher == "matgate").Select(action => action.Url));
+        Assert.Equal(["Terminal", "SSH", "Remote Desktop", "VNC"],
+            With().Contributes!.QuickActions.Where(action => action.Launcher == "matgate").Select(action => action.Label));
+    }
+
+    [Fact]
+    public void The_menu_of_each_view_has_its_saved_connections_a_new_one_and_all_of_Matgate()
+    {
+        var quick = With().Contributes!.QuickActions;
 
         foreach (var viewer in Viewer.All)
         {
-            Assert.Contains(quick, action => action.Launcher == viewer.Key && action.Url == viewer.Path + "?new=1");
+            Assert.Equal([viewer.Path, viewer.Path + "?new=1", "/"], quick.Where(action => action.Launcher == viewer.Key).Select(action => action.Url));
+            Assert.Equal(["Saved connections", "New saved connection", "All of Matgate"], quick.Where(action => action.Launcher == viewer.Key).Select(action => action.Label));
         }
+
+        Assert.Equal(["/view/ssh?quick=1", "/"], quick.Where(action => action.Launcher == Viewer.TerminalKey).Select(action => action.Url));
+    }
+
+    [Fact]
+    public void The_page_of_the_app_opens_what_the_icons_open()
+    {
+        var urls = With().Actions?.Select(action => action.Url).ToList() ?? [];
+
+        Assert.Equal(["/", "/view/terminal", "/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1", "/admin"], urls);
     }
 
     [Fact]
     public void The_tile_of_the_home_screen_is_for_administrators_and_reads_values_that_exist()
     {
-        var definition = MatPlatformBuilder.Build(MatgatePlatform.Describe, "en");
+        var definition = Without();
         var widget = Assert.Single(definition.Contributes!.Widgets);
 
         Assert.Equal(MatAudience.Admin, widget.Audience);
@@ -65,7 +118,7 @@ public sealed class DefinitionTests
     [Fact]
     public void Its_roles_are_the_administrator_first_and_the_user()
     {
-        var roles = MatPlatformBuilder.Build(MatgatePlatform.Describe, "en").Roles ?? [];
+        var roles = Without().Roles ?? [];
 
         Assert.Equal([ExternalIdentity.AdminRole, ExternalIdentity.UserRole], roles.Select(role => role.Key));
     }
@@ -73,7 +126,7 @@ public sealed class DefinitionTests
     [Fact]
     public void It_consumes_the_sign_in_of_MatIdentity_without_needing_it()
     {
-        var consumes = Assert.Single(MatPlatformBuilder.Build(MatgatePlatform.Describe, "en").Consumes);
+        var consumes = Assert.Single(Without().Consumes);
 
         Assert.Equal(MatCapabilities.IdentityOidc, consumes.Capability);
         Assert.True(consumes.Optional);
@@ -88,11 +141,13 @@ public sealed class ViewerTests
     [InlineData("vnc", ServerProtocol.Vnc, "/view/vnc")]
     public void A_view_is_found_by_its_key_in_any_case(string key, ServerProtocol protocol, string path)
     {
-        var viewer = Viewer.Find(key);
+        var viewer = Viewer.Find(key, withTerminal: false);
 
         Assert.NotNull(viewer);
         Assert.Equal(protocol, viewer.Protocol);
         Assert.Equal(path, viewer.Path);
+        Assert.Equal(path + "?quick=1", viewer.LaunchPath);
+        Assert.Equal(key.ToLowerInvariant(), viewer.QuickProtocol);
     }
 
     [Theory]
@@ -100,12 +155,26 @@ public sealed class ViewerTests
     [InlineData("")]
     [InlineData("sftp")]
     [InlineData("../ssh")]
-    public void Anything_else_is_no_view(string? key) => Assert.Null(Viewer.Find(key));
+    [InlineData("terminal")]
+    public void Anything_else_is_no_view(string? key) => Assert.Null(Viewer.Find(key, withTerminal: false));
+
+    [Fact]
+    public void The_Terminal_is_a_view_only_where_there_is_one_and_an_SSH_view_that_connects_by_itself()
+    {
+        var terminal = Viewer.Find("Terminal", withTerminal: true);
+
+        Assert.Same(Viewer.Terminal, terminal);
+        Assert.True(terminal!.IsTerminal);
+        Assert.Equal(ServerProtocol.Ssh, terminal.Protocol);
+        Assert.Equal("ssh", terminal.QuickProtocol);
+        Assert.Equal("/view/terminal", terminal.LaunchPath);
+        Assert.DoesNotContain(Viewer.Terminal, Viewer.All);
+    }
 
     [Fact]
     public void Each_picture_is_an_svg_of_its_own()
     {
-        var pictures = Viewer.All.Select(viewer => viewer.Icon()).ToList();
+        var pictures = Viewer.All.Append(Viewer.Terminal).Select(viewer => viewer.Icon()).ToList();
 
         Assert.All(pictures, picture => Assert.Equal("svg", XDocument.Parse(picture).Root!.Name.LocalName));
         Assert.Equal(pictures.Count, pictures.Distinct().Count());
@@ -116,8 +185,78 @@ public sealed class ViewerTests
     {
         Assert.Equal("Remotedesktop", Viewer.RemoteDesktop.Name(german: true));
         Assert.Equal("Remote Desktop", Viewer.RemoteDesktop.Name(german: false));
+        Assert.Equal("SSH", Viewer.Ssh.Name(german: true));
+        Assert.Equal("Terminal", Viewer.Terminal.Name(german: true));
     }
 }
+
+// The machine of the Terminal (MATGATE_TERMINAL_HOST, MATGATE_TERMINAL_PORT): only from the configuration, one connection per user.
+public sealed class TerminalHostTests
+{
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("host; rm -rf /")]
+    [InlineData("ssh://host")]
+    [InlineData("host name")]
+    public void Without_an_address_there_is_no_terminal(string? host) => Assert.Null(TerminalHost.From(host, null));
+
+    [Theory]
+    [InlineData("host.docker.internal", null, 22)]
+    [InlineData(" 192.168.1.10 ", "", 22)]
+    [InlineData("nas", "2222", 2222)]
+    [InlineData("fd00::1", "0", 22)]
+    [InlineData("nas", "70000", 22)]
+    [InlineData("nas", "abc", 22)]
+    public void The_port_is_22_unless_one_is_given(string host, string? port, int expected)
+    {
+        var terminal = TerminalHost.From(host, port);
+
+        Assert.NotNull(terminal);
+        Assert.Equal(host.Trim(), terminal.Host);
+        Assert.Equal(expected, terminal.Port);
+    }
+
+    [Fact]
+    public void Each_user_has_one_connection_that_keeps_its_id()
+    {
+        var first = new MatgateUser { UserName = "one" };
+        var second = new MatgateUser { UserName = "two" };
+
+        Assert.Equal(TerminalHost.IdFor(first.Id), TerminalHost.IdFor(first.Id));
+        Assert.NotEqual(TerminalHost.IdFor(first.Id), TerminalHost.IdFor(second.Id));
+        Assert.NotEqual(first.Id, TerminalHost.IdFor(first.Id));
+    }
+
+    [Fact]
+    public void The_connection_is_the_users_own_SSH_to_the_machine_with_no_login_stored()
+    {
+        var user = new MatgateUser { UserName = "one" };
+        var server = new TerminalHost("host.docker.internal", 2200).ServerFor(user, german: false);
+
+        Assert.Equal(TerminalHost.IdFor(user.Id), server.Id);
+        Assert.Equal("Terminal", server.Name);
+        Assert.Equal(ServerProtocol.Ssh, server.Protocol);
+        Assert.Equal(("host.docker.internal", 2200), (server.Host, server.Port));
+        Assert.Equal(user.Id, server.OwnerUserId);
+        Assert.True(server.IsEnabled);
+        Assert.Equal("", server.UserName);
+        Assert.Equal("", server.Password);
+        // Matgate's own SSH, which asks "login as:" and the password in the terminal.
+        Assert.Equal("matgate", server.EffectiveEngine(displayEngineAvailable: false, guacamoleAvailable: true));
+        Assert.True(AccessResolver.Level(user, server) >= AccessLevel.ReadOnly);
+    }
+
+    [Fact]
+    public void It_needs_the_right_to_connect_quickly()
+    {
+        Assert.True(TerminalHost.MayOpen(new MatgateUser { IsAdmin = true }));
+        Assert.True(TerminalHost.MayOpen(new MatgateUser { CanQuickConnect = true }));
+        Assert.False(TerminalHost.MayOpen(new MatgateUser()));
+    }
+}
+
 
 // MatIdentity's role in Matgate, followed at every sign-in when it sends one.
 public sealed class RoleTests
@@ -342,7 +481,7 @@ public sealed class ValuesTests
             Server(ServerProtocol.Sftp, "files"),
         };
 
-        var listed = Viewer.Terminal.Select(servers, server => server.Name != "hidden");
+        var listed = Viewer.Ssh.Select(servers, server => server.Name != "hidden");
 
         Assert.Equal(["alpha", "zeta", "own"], listed.Select(server => server.Name));
         Assert.Equal(["desktop"], Viewer.RemoteDesktop.Select(servers, _ => true).Select(server => server.Name));

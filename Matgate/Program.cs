@@ -171,7 +171,7 @@ builder.Services.AddSingleton<WebsiteProxyService>();
 builder.Services.AddSingleton<AppDeviceStore>();
 
 // The platform contract of the Mat apps (MatDesign docs/PLATFORM.md): GET /api describes Matgate and what it adds to the home screen of
-// a shell such as MatOS (Matgate and its views Terminal, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the
+// a shell such as MatOS (Matgate, its Terminal and its views SSH, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the
 // headers of MAT_FRAME_ANCESTORS so MatOS may show Matgate in its window. Without any of the variables Matgate stays what it was.
 var platform = builder.AddMatPlatform<MatgatePlatform>(MatgatePlatform.Describe, options =>
 {

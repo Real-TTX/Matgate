@@ -80,7 +80,7 @@ const GROUPS = [
     scripts: ["status-bar.js", "equal-cards.js", "hold-ring-setting.js", "tab-previews.js", "screen-upload.js"],
   },
   {
-    name: "Group 17 - Matgate on MatOS: the platform contract and the views Terminal, Remote Desktop and VNC",
+    name: "Group 17 - Matgate on MatOS: the platform contract, the Terminal and the views SSH, Remote Desktop and VNC",
     scripts: ["matos-views.js", "matos-identity.js"],
   },
 ];

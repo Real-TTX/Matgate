@@ -99,10 +99,10 @@ app roles) are covered by the unit tests in `unit/Access.Tests`.
 
 ## Matgate on MatOS
 
-`matos-views.js` checks the platform contract and the three focused views a MatOS home screen opens as apps of their own.
-- **The contract:** `GET /api` (the launchers Matgate, Terminal, Remote Desktop and VNC, and their menus, none leading to a page
-  only some may open), `/api/health`, `/api/state` without and with the key (the stack sets `MAT_API_KEY: test-only-key`), the
-  pictures of the launchers.
+`matos-views.js` checks the platform contract, the Terminal and the three focused views a MatOS home screen opens as apps of their own.
+- **The contract:** `GET /api` (the launchers Matgate, Terminal, SSH, Remote Desktop and VNC with their one-click addresses, and their
+  menus, none leading to a page only some may open; without `MATGATE_TERMINAL_HOST`, on the stack's `matgate-plain`, no Terminal),
+  `/api/health`, `/api/state` without and with the key (the stack sets `MAT_API_KEY: test-only-key`), the pictures of the launchers.
 - **The frame header:** `MAT_FRAME_ANCESTORS` names the stack's other origin, port 18098, but a website under a host name of its own
   (`*.mg.localhost`) gets no frame-ancestors from it.
 - **The views,** on the pages themselves, with connections of its own (`Views-SSH`, `Views-RDP`, `Views-VNC` to the stack's `ssh` and
@@ -111,11 +111,18 @@ app roles) are covered by the unit tests in `unit/Access.Tests`.
   - real SSH, RDP and VNC sessions in its tabs, with the keys in the session, not in the list's search;
   - the tab comes back after a reload and stays out of the start page's tabs;
   - `?new=1`, and for someone who may not add connections (the script's user `ViewsPlain`, removed again) a note in sight instead;
+  - `?quick=1`: the quick connect of the view's kind, open, the cursor in the host; closed, the view's list; SSH with a host only
+    and Enter opens a session whose terminal asks `login as:`; without the right to connect quickly, the view as it is;
+  - the Terminal (`/view/terminal`; the stack sets `MATGATE_TERMINAL_HOST: ssh`, port 2222): a tab *Terminal* at once, signed in
+    in the terminal, a shell that answers, the tab back after a reload and no second one, not in the SSH view's tabs, *Open terminal*
+    once it is closed; without the right a note, no session, and no connection on the page;
   - the phone: the list first, the menu reachable, a session under a visible tab row;
   - a frame of another origin, in which a session opens and the whole of Matgate keeps its header.
 
   Against another Matgate: `MATGATE_TEST_BASE`, `MATGATE_TEST_USER`, `MATGATE_TEST_PASSWORD`, `MATGATE_TEST_API_KEY`,
-  `MATGATE_TEST_SSH` (an SSH connection to open instead of its own), `MATGATE_TEST_DESKTOP=""` (no RDP and VNC).
+  `MATGATE_TEST_SSH` (an SSH connection to open instead of its own), `MATGATE_TEST_DESKTOP=""` (no RDP and VNC),
+  `MATGATE_TEST_TERMINAL=""` (no Terminal; else the user of its machine, with `MATGATE_TEST_TERMINAL_PASSWORD`),
+  `MATGATE_TEST_PLAIN_BASE=""` (no Matgate without the Terminal to compare).
 
 `matos-identity.js` binds a Matgate to a real MatIdentity the way MatOS does: the `MATIDENTITY_*` variables, not *Administration →
 Sign-in*. Like `sso.js` it builds MatIdentity from its checkout (or `MATIDENTITY_SOURCE`). It starts its own containers on ports 18093
