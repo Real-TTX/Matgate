@@ -8,15 +8,18 @@ namespace Matgate.Web;
 // those connections on the left (search, favourites, recently used, folders), the sessions as tabs on the right, on a phone the list
 // first and then the session over the whole screen. It is the session shell of the start page, with the same connections, engine,
 // credentials and rights; only what is shown is narrowed. A shell such as MatOS puts each on its home screen as an app of its own.
+// ?quick=1 opens the quick connect of the view's kind (the page's script), and /view/terminal (only with MATGATE_TERMINAL_HOST) is the
+// SSH view that opens a shell on this machine at once (Platform/TerminalHost.cs).
 public static partial class EndpointMapping
 {
     private static void MapViewEndpoints(WebApplication app)
     {
         app.MapGet("/view/{kind}", ViewAsync).RequireAuthorization();
-        // The picture of each view on a home screen: no sign-in, a home screen draws it before anyone opens the view.
+        // The picture of each view on a home screen: no sign-in, a home screen draws it before anyone opens the view. The Terminal's
+        // too, also where there is none: a picture says nothing about the machine.
         app.MapMethods("/launcher/{kind}.svg", ["GET", "HEAD"], (string kind, HttpContext context) =>
         {
-            if (Viewer.Find(kind) is not { } viewer)
+            if (Viewer.Find(kind, withTerminal: true) is not { } viewer)
             {
                 return Results.NotFound();
             }

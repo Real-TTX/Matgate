@@ -5591,6 +5591,15 @@ public static partial class EndpointMapping
             }
         }
 
+        // The Terminal of this user (a shell on this machine, Platform/TerminalHost.cs): its id stays the same, its address is the
+        // installation's, and it needs the right to connect quickly.
+        if (Matgate.Platform.TerminalHost.Current is { } terminal
+            && id == Matgate.Platform.TerminalHost.IdFor(user.Id)
+            && Matgate.Platform.TerminalHost.MayOpen(user))
+        {
+            return terminal.ServerFor(user, HtmlViews.Language(context) == "de");
+        }
+
         return context.RequestServices.GetService<EphemeralServerStore>()?.TryResolve(id, user.Id);
     }
 

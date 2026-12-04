@@ -1,8 +1,10 @@
 # Matgate – remote desktops, terminals, files, databases and websites behind one login (https://github.com/Real-TTX/Matgate). The catalog entry
 # for MatOS (its docs/CATALOG.md; it belongs in src/MatOS.Core/Catalog/apps/matgate.yml there - kept here until MatOS takes it).
 # Matgate alone, with its own engine for RDP, VNC and SSH (no Guacamole, as docker-compose.simple.yml): one service, three volumes.
-# Its /api (platform contract 2) puts four apps on the home screen: Matgate, and its focused views Terminal (/view/ssh),
-# Remote Desktop (/view/rdp) and VNC (/view/vnc) - the same connections, engine, credentials and rights, one kind each.
+# Its /api (platform contract 2) puts five apps on the home screen, each one click from a connection: Matgate, the Terminal
+# (/view/terminal: a shell on this machine over SSH to MATGATE_TERMINAL_HOST, the login asked in the terminal), and its focused views
+# SSH (/view/ssh), Remote Desktop (/view/rdp) and VNC (/view/vnc), which open with the quick connect of their kind (?quick=1) - the
+# same connections, engine, credentials and rights, one kind each.
 x-matos:
   id: matgate
   name: Matgate
@@ -10,7 +12,8 @@ x-matos:
   description: >-
     One login for your whole network. Remote desktops (RDP, VNC) and terminals (SSH) through Matgate's own engine, files over SFTP,
     SMB, FTP and WebDAV, databases and the web pages of your devices - every machine a tile, every session a tab, every credential
-    stored encrypted in one place. On the home screen it brings three apps of its own: Terminal, Remote Desktop and VNC.
+    stored encrypted in one place. On the home screen it brings four apps of its own that connect with one click: Terminal (a shell
+    on this machine), SSH, Remote Desktop and VNC.
   category: Tools
   role: app
   state: beta
@@ -50,6 +53,7 @@ x-matos:
   notes:
     - Matgate reaches the machines of your network from its container. A name like nas or pc-terminal needs your home DNS (MATGATE_DNS_SERVER, see Matgate's README).
     - The volume matgate-secrets holds the key that encrypts the stored passwords; back it up with matgate-data, or the passwords cannot be read again.
+    - The app Terminal signs in to this machine over SSH (port 22) with a user and password of the machine; it needs an SSH server on the host and the right to connect quickly in Matgate.
   credentials:
     - label: Username (without MatIdentity)
       value: admin
@@ -68,8 +72,10 @@ services:
       MATGATE_ADMIN_PASSWORD: ${MATGATE_ADMIN_PASSWORD}
       TZ: ${TZ:-Europe/Berlin}
       MAT_API_KEY: ${MAT_API_KEY}
-      # The addresses of MatOS, which shows Matgate and its three views in the window of its home screen.
+      # The addresses of MatOS, which shows Matgate, its Terminal and its three views in the window of its home screen.
       MAT_FRAME_ANCESTORS: ${MAT_FRAME_ANCESTORS:-}
+      # The app Terminal: a shell on this machine, over SSH to the host (extra_hosts below); the login is asked in the terminal.
+      MATGATE_TERMINAL_HOST: host.docker.internal
       MATIDENTITY_AUTHORITY: ${MATIDENTITY_AUTHORITY:-}
       MATIDENTITY_INTERNAL_URL: ${MATIDENTITY_INTERNAL_URL:-}
       MATIDENTITY_CLIENT_ID: ${MATIDENTITY_CLIENT_ID:-}

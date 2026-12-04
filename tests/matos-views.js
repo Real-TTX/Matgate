@@ -1,5 +1,7 @@
 // Matgate on MatOS: the platform contract (GET /api, /api/health, /api/state, the pictures of the launchers) and the three focused
-// views a home screen opens as apps of their own - /view/ssh (Terminal), /view/rdp (Remote Desktop), /view/vnc (VNC). Checked on the
+// views a home screen opens as apps of their own - /view/ssh (SSH), /view/rdp (Remote Desktop), /view/vnc (VNC) - and the Terminal
+// (/view/terminal, the stack's MATGATE_TERMINAL_HOST). One click connects: ?quick=1 opens the quick connect of the view's kind with the
+// cursor in the host (SSH without a user: the terminal asks), and the Terminal opens its shell by itself, once. Checked on the
 // pages themselves: each lists only its kind (its own rows, not the API) and nothing is lost on the start page; it has no header of the
 // gateway but a menu of its own (the theme, the whole of Matgate, signing out); it keeps its tabs apart from the start page's; it opens
 // real sessions - SSH, RDP and VNC (connections of this script to the stack's ssh and desktop containers, removed at the end) - with the keys going to the session, not to the list; ?new=1 offers a new connection of its kind; a phone shows the list first
@@ -11,7 +13,9 @@
 //
 // Against another Matgate: MATGATE_TEST_BASE, MATGATE_TEST_USER, MATGATE_TEST_PASSWORD, MATGATE_TEST_API_KEY (the stack's
 // MAT_API_KEY), MATGATE_TEST_SSH (the name of an SSH connection to open instead of the script's own), MATGATE_TEST_DESKTOP
-// ("" leaves out the RDP and VNC sessions, for a Matgate without the stack's desktop).
+// ("" leaves out the RDP and VNC sessions, for a Matgate without the stack's desktop), MATGATE_TEST_TERMINAL ("" for a Matgate
+// without MATGATE_TERMINAL_HOST; else the user of its machine, with MATGATE_TEST_TERMINAL_PASSWORD), MATGATE_TEST_PLAIN_BASE (a
+// Matgate without MATGATE_TERMINAL_HOST: the stack's matgate-plain, "" leaves it out).
 const { chromium } = require("playwright-core");
 const http = require("http");
 
@@ -22,6 +26,11 @@ const API_KEY = process.env.MATGATE_TEST_API_KEY || "test-only-key";
 // The SSH connection to open: this script's own (to the stack's ssh container), or one named here.
 const SSH = process.env.MATGATE_TEST_SSH || "Views-SSH";
 const DESKTOP = process.env.MATGATE_TEST_DESKTOP ?? "desktop";
+// The Terminal: the stack's MATGATE_TERMINAL_HOST is its ssh container, with this login.
+const TERMINAL_USER = process.env.MATGATE_TEST_TERMINAL ?? "demo";
+const TERMINAL_PASSWORD = process.env.MATGATE_TEST_TERMINAL_PASSWORD || "demo-only-pw";
+// The same Matgate without MATGATE_TERMINAL_HOST (the stack's matgate-plain).
+const PLAIN_BASE = process.env.MATGATE_TEST_PLAIN_BASE ?? "http://127.0.0.1:18092";
 // The other origin that frames Matgate here, like MatOS's window (the stack names it in MAT_FRAME_ANCESTORS). Not 18096: sso.js has it.
 const SHELL_PORT = 18098;
 // A host name of the stack's websites (MATGATE_WEBSITE_HOST *.mg.localhost): twenty letters of a-z and 2-7.
@@ -72,17 +81,30 @@ const headersFor = (host, path) => new Promise((resolve, reject) => {
   const api = await (await fetch(BASE + "/api", { headers: { "Accept-Language": "en" } })).json();
   check("GET /api names Matgate on contract 2", [api.contract, api.app && api.app.id], [2, "matgate"]);
   const launchers = (api.contributes && api.contributes.launchers) || [];
-  check("its launchers: Matgate and the three views", launchers.map(l => [l.id, l.url]),
-    [["matgate", "/"], ["ssh", "/view/ssh"], ["rdp", "/view/rdp"], ["vnc", "/view/vnc"]]);
+  check("its launchers: Matgate, the Terminal and the three views, each one click from a connection", launchers.map(l => [l.id, l.url, l.label]),
+    [["matgate", "/", "Matgate"], ...(TERMINAL_USER ? [["terminal", "/view/terminal", "Terminal"]] : []),
+      ["ssh", "/view/ssh?quick=1", "SSH"], ["rdp", "/view/rdp?quick=1", "Remote Desktop"], ["vnc", "/view/vnc?quick=1", "VNC"]]);
   const quick = (api.contributes && api.contributes.quickActions) || [];
   check("every quick action belongs to a launcher and opens a page anyone may open", quick.every(q => launchers.some(l => l.id === q.launcher) && !/^\/admin/.test(q.url || "")), true);
-  check("a new connection from the menu of each view", ["ssh", "rdp", "vnc"].map(kind => quick.some(q => q.launcher === kind && q.url === "/view/" + kind + "?new=1")), [true, true, true]);
+  check("the menu of each view: its saved connections, a new one, all of Matgate", ["ssh", "rdp", "vnc"].map(kind => quick.filter(q => q.launcher === kind).map(q => q.url)),
+    ["ssh", "rdp", "vnc"].map(kind => ["/view/" + kind, "/view/" + kind + "?new=1", "/"]));
+  check("the menu of Matgate connects quickly", quick.filter(q => q.launcher === "matgate").map(q => q.url),
+    [...(TERMINAL_USER ? ["/view/terminal"] : []), "/view/ssh?quick=1", "/view/rdp?quick=1", "/view/vnc?quick=1"]);
+  check("the address of the Terminal's machine is not in the description", JSON.stringify(api).includes("2222"), false);
+  if (PLAIN_BASE) {
+    // A Matgate without MATGATE_TERMINAL_HOST: no Terminal anywhere, and no view of it - but its picture, which says nothing.
+    const plainApi = await (await fetch(PLAIN_BASE + "/api", { headers: { "Accept-Language": "en" } })).json();
+    check("without MATGATE_TERMINAL_HOST: no Terminal among the launchers and the menus",
+      [plainApi.contributes.launchers.map(l => l.id), plainApi.contributes.quickActions.some(q => q.launcher === "terminal" || /terminal/.test(q.url || ""))],
+      [["matgate", "ssh", "rdp", "vnc"], false]);
+    check("and its picture is there all the same", (await fetch(PLAIN_BASE + "/launcher/terminal.svg")).status, 200);
+  }
   const health = await fetch(BASE + "/api/health");
   check("GET /api/health answers without a sign-in", [health.status === 200 || health.status === 503, (await health.json()).app], [true, "matgate"]);
   check("GET /api/state needs the key", (await fetch(BASE + "/api/state")).status, 401);
   const state = await fetch(BASE + "/api/state", { headers: { "X-Api-Key": API_KEY } });
   check("and answers the numbers with it", state.status === 200 && typeof (await state.json()).values.sshConnections.value, "number");
-  for (const kind of ["ssh", "rdp", "vnc"]) {
+  for (const kind of ["terminal", "ssh", "rdp", "vnc"]) {
     const picture = await fetch(BASE + "/launcher/" + kind + ".svg");
     check("the picture of " + kind + " without a sign-in", [picture.status, (picture.headers.get("content-type") || "").split(";")[0]], [200, "image/svg+xml"]);
   }
@@ -205,6 +227,85 @@ const headersFor = (host, path) => new Promise((resolve, reject) => {
   check("?new=1 opens the form of an RDP connection as a tab, and the address forgets the question", [/protocol=Rdp/.test(form.frame), form.address], [true, "/view/rdp"]);
   await closeTabs(page);
 
+  // ---- ?quick=1, what the icons open: the quick connect of the view's kind, open, with the cursor in the host.
+  const quickDialog = () => page.evaluate(() => {
+    const dialog = document.querySelector("[data-home2-proto-dialog]");
+    const active = document.activeElement;
+    return {
+      open: !!dialog && dialog.open,
+      protocol: (document.querySelector("[data-home2-qc-proto-input]") || {}).value || "",
+      focused: !!active && active.matches("[data-home2-qc-host]"),
+      address: location.pathname + location.search,
+    };
+  });
+  for (const kind of ["ssh", "rdp", "vnc"]) {
+    await page.goto(BASE + "/view/" + kind + "?quick=1", { waitUntil: "domcontentloaded" });
+    await sleep(1500);
+    check(kind + ": ?quick=1 opens the quick connect of its kind, the cursor in the host, and the address forgets the question", await quickDialog(),
+      { open: true, protocol: kind, focused: true, address: "/view/" + kind });
+    if (kind === "ssh") { await page.screenshot({ path: "matos-views-quick-ssh.png" }); }
+  }
+  // Closing it leaves the view with its saved connections.
+  await page.click("[data-home2-proto-close]");
+  await sleep(400);
+  check("closing the quick connect leaves the view with its list", await page.evaluate(() => [
+    document.querySelector("[data-home2-proto-dialog]").open,
+    [...document.querySelectorAll("#server-manager [data-manager-server]")].some(row => row.offsetParent),
+  ]), [false, true]);
+  // SSH without a user and a password: a host and Enter, and the terminal asks.
+  await page.goto(BASE + "/view/ssh?quick=1", { waitUntil: "domcontentloaded" });
+  await sleep(1500);
+  await page.keyboard.type("ssh", { delay: 20 });
+  await page.fill("[data-home2-qc-port]", "2222");
+  await page.focus("[data-home2-qc-host]");
+  await page.keyboard.press("Enter");
+  const terminalText = async () => {
+    const frame = page.frames().find(f => /\/ssh\/.+\/terminal/.test(f.url()));
+    return frame ? frame.evaluate(() => document.querySelector(".xterm-rows") ? document.querySelector(".xterm-rows").textContent : "").catch(() => "") : "";
+  };
+  for (let i = 0; i < 40 && !/login as:/.test(await terminalText()); i++) { await sleep(300); }
+  check("ssh: a host and Enter open a session, and its terminal asks \"login as:\"", [/login as:/.test(await terminalText()), (await visibleTabs(page)).some(title => title.includes("ssh"))], [true, true]);
+  await closeTabs(page);
+
+  // ---- The Terminal: a shell on "this machine" (the stack's ssh container), opened by itself, once.
+  if (TERMINAL_USER) {
+    await page.goto(BASE + "/view/terminal", { waitUntil: "domcontentloaded" });
+    for (let i = 0; i < 40 && !/login as:/.test(await terminalText()); i++) { await sleep(300); }
+    const opened = await page.evaluate(() => ({
+      viewer: document.documentElement.dataset.viewer || "",
+      name: (document.querySelector("[data-viewer-head] strong") || {}).textContent || "",
+      frames: [...document.querySelectorAll("#shell-page-panels iframe")].map(frame => frame.getAttribute("src") || "").filter(src => /^\/ssh\//.test(src)).length,
+    }));
+    check("terminal: the view opens a session of its own at once, named Terminal",
+      [opened.viewer, opened.name, opened.frames, await visibleTabs(page)], ["terminal", "Terminal", 1, ["Terminal"]]);
+    check("terminal: its terminal asks \"login as:\"", /login as:/.test(await terminalText()), true);
+    await page.keyboard.type(TERMINAL_USER, { delay: 20 });
+    await page.keyboard.press("Enter");
+    for (let i = 0; i < 20 && !/password:/.test(await terminalText()); i++) { await sleep(300); }
+    await page.keyboard.type(TERMINAL_PASSWORD, { delay: 20 });
+    await page.keyboard.press("Enter");
+    for (let i = 0; i < 40 && !/\$/.test(await terminalText()); i++) { await sleep(300); }
+    await page.keyboard.type("echo terminal-$((40+2))", { delay: 20 });
+    await page.keyboard.press("Enter");
+    for (let i = 0; i < 20 && !/terminal-42/.test(await terminalText()); i++) { await sleep(300); }
+    check("terminal: signed in, a shell answers", /terminal-42/.test(await terminalText()), true);
+    await page.screenshot({ path: "matos-views-terminal.png" });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await sleep(3000);
+    check("terminal: after a reload its tab is back, and no second one", await visibleTabs(page), ["Terminal"]);
+    // The SSH view keeps its own tabs: the Terminal is not among them.
+    await page.goto(BASE + "/view/ssh", { waitUntil: "domcontentloaded" });
+    await sleep(1500);
+    check("the SSH view does not take the Terminal's tab", (await visibleTabs(page)).includes("Terminal"), false);
+    await page.goto(BASE + "/view/terminal", { waitUntil: "domcontentloaded" });
+    await sleep(1500);
+    await closeTabs(page);
+    await page.click("[data-viewer-terminal]");
+    await sleep(2000);
+    check("terminal: closed, Open terminal opens it again", await visibleTabs(page), ["Terminal"]);
+    await closeTabs(page);
+  }
+
   // ---- ?new=1 for someone who may not add connections: a note over whatever is in front, and no form.
   const removeUser = async name => {
     await page.goto(BASE + "/admin/users", { waitUntil: "networkidle" });
@@ -239,6 +340,31 @@ const headersFor = (host, path) => new Promise((resolve, reject) => {
   });
   check("?new=1 without the right: a note in sight, and no form", [told.shown, told.form], [true, false]);
   await plain.screenshot({ path: "matos-views-no-create.png" });
+  // ?quick=1 without the right to connect quickly: the view as it is. The Terminal says why it does not open.
+  await plain.goto(BASE + "/view/ssh?quick=1", { waitUntil: "domcontentloaded" });
+  await sleep(1500);
+  check("?quick=1 without the right: the view, no dialog", await plain.evaluate(() => [
+    !!document.querySelector("[data-home2-proto-dialog]") && document.querySelector("[data-home2-proto-dialog]").open,
+    document.documentElement.dataset.viewer,
+  ]), [false, "ssh"]);
+  if (TERMINAL_USER) {
+    await plain.goto(BASE + "/view/terminal", { waitUntil: "domcontentloaded" });
+    await sleep(2000);
+    const refused = await plain.evaluate(() => {
+      const toast = document.querySelector("[data-viewer-notice='no-terminal']");
+      const box = toast ? toast.getBoundingClientRect() : null;
+      return {
+        shown: !!box && box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight,
+        sessions: [...document.querySelectorAll("#shell-page-panels iframe")].some(frame => /^\/ssh\//.test(frame.getAttribute("src") || "")),
+        button: !!document.querySelector("[data-viewer-terminal]"),
+      };
+    });
+    check("the Terminal without the right: a note in sight, no session, no button", [refused.shown, refused.sessions, refused.button], [true, false, false]);
+    await plain.screenshot({ path: "matos-views-no-terminal.png" });
+    // The page does not even carry the connection to the machine.
+    check("the Terminal without the right: no connection to the machine on the page",
+      await plain.evaluate(async () => /"terminalServer":null/.test(await (await fetch("/view/terminal", { credentials: "same-origin" })).text())), true);
+  }
   await plainContext.close();
   await removeUser(PLAIN_USER);
 

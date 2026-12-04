@@ -376,6 +376,8 @@ the old RDP encryption or the CredSSP scheme from before 2018.
 | `BrowserFarm__BaseUrl` | – | Where the optional browser farm lives, until it is set under Administration → Browser farm |
 | `MAT_API_KEY` | – | The key of the platform API `/api/*` (MatOS sets it), see [On MatOS](#-on-matos) |
 | `MAT_FRAME_ANCESTORS` | – | The origins that may show Matgate in a frame (MatOS's window), separated by spaces |
+| `MATGATE_TERMINAL_HOST` | – | The machine of the **Terminal** app, reached over SSH (MatOS sets `host.docker.internal`); without it there is no Terminal |
+| `MATGATE_TERMINAL_PORT` | `22` | Its SSH port |
 
 ### 🧩 On MatOS
 
@@ -386,13 +388,24 @@ connects it by itself. None of it is needed on its own: without the variables Ma
 - **`GET /api`** describes Matgate (its tiles, links and what it adds to a home screen), **`GET /api/health`** says whether it
   is well (`ok`, or `degraded` without an engine for remote sessions), both without a sign-in; **`GET /api/state`** answers the
   numbers (connections by kind, open screens, users) with the key `MAT_API_KEY` in `X-Api-Key`.
-- **Four apps on the home screen**: Matgate itself and three **focused views** of it - **Terminal** (`/view/ssh`),
-  **Remote Desktop** (`/view/rdp`) and **VNC** (`/view/vnc`), each with a picture of its own (`/launcher/<kind>.svg`). A
-  view is Matgate for one kind of connection, not a copy: the same connections, engine, stored credentials and rights.
-  On the left the connections of that kind (search, favourites, recently used, folders), on the right the sessions as
-  tabs, no menus of the gateway around it; on a phone the list first and then the session over the whole screen. Its tabs
-  are its own, kept apart from the start page's. The menu of each icon starts a new connection of its kind
-  (`/view/ssh?new=1`); administrators get a tile with the open screens and the connections by kind.
+- **Apps on the home screen that connect with one click**: Matgate itself, the **Terminal** (with `MATGATE_TERMINAL_HOST`) and
+  three **focused views** of it - **SSH** (`/view/ssh`), **Remote Desktop** (`/view/rdp`) and **VNC** (`/view/vnc`) - each
+  with a picture of its own (`/launcher/<kind>.svg`). A view is Matgate for one kind of connection, not a copy: the same
+  connections, engine, stored credentials and rights. On the left the connections of that kind (search, favourites, recently
+  used, folders), on the right the sessions as tabs, no menus of the gateway around it; on a phone the list first and then the
+  session over the whole screen. Its tabs are its own, kept apart from the start page's.
+  - **SSH, Remote Desktop and VNC** open their view with the quick connect of their kind already open and the cursor in the
+    host (`/view/ssh?quick=1`): click the icon, type the host, Enter. SSH needs no user name or password there - the terminal
+    asks `login as:` and the password. Closing the dialog leaves the view with the saved connections. Without the right to
+    connect quickly the view opens as it is.
+  - **Terminal** (`/view/terminal`) opens a shell on the machine Matgate runs on at once: SSH to `MATGATE_TERMINAL_HOST`
+    (`MATGATE_TERMINAL_PORT`, 22), named *Terminal*, the login asked in the terminal. The address comes only from the variable;
+    each user has one such connection, stored nowhere, that comes back with the tabs. It needs the right to connect quickly
+    (else the view says so); *Open terminal* starts another once the tab is closed. Without the variable there is no Terminal
+    app and no `/view/terminal`.
+  - The menu of each icon: *Saved connections* (the view), *New saved connection* (`?new=1`) and *All of Matgate*; Matgate's
+    own menu has the Terminal, SSH, Remote Desktop and VNC. Administrators get a tile with the open screens and the
+    connections by kind.
 - **The window of MatOS**: with `MAT_FRAME_ANCESTORS` Matgate may be shown in it. In a frame of another app Matgate stays a
   whole page with its own header; only its own tabs hide theirs.
 - **The one sign-in**: MatOS binds MatIdentity and hands Matgate the `MATIDENTITY_*` variables below. Then those hold for
@@ -420,7 +433,8 @@ connects it by itself. None of it is needed on its own: without the variables Ma
 - **A view's menu** (the dots at the end of its tab row) has the theme, the whole of Matgate and signing out.
 - Websites under host names of their own get no frame headers of `MAT_FRAME_ANCESTORS`: they are framed by Matgate's page.
 - The catalog entry for MatOS is [`docs/matos/matgate.yml`](docs/matos/matgate.yml): Matgate alone, its own engine, no
-  Guacamole.
+  Guacamole, and the Terminal on the host (`MATGATE_TERMINAL_HOST: host.docker.internal`, mapped to the host by its
+  `extra_hosts`; the host needs an SSH server).
 
 ### 🪪 Single sign-on
 
