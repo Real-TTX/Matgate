@@ -1,0 +1,324 @@
+# ThixDesk, QuickDesk, MatDesk – Konzept und Plan
+
+Stand: 7.12.2026 · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
+
+## Kurz
+
+| Teil | Was | Wo |
+|---|---|---|
+| **ThixDesk** | Desktop-App wie TeamViewer (Windows, macOS): **fremden PC sehen** (ID + Kennwort) und **eigenen PC freigeben** | neues Repo `ThixDesk`, Aufbau wie ThixGate |
+| **QuickDesk** | Ein-Datei-Programm ohne Installation für den Kunden: zeigt ID + Kennwort, fragt „Zulassen?“, teilt den Bildschirm | Projekt im Repo `ThixDesk` |
+| **Desk-API v1** | Das gemeinsame Protokoll: App-Anmeldung, Agent-Anbindung, Sitzung | spricht **Matgate**, **MatDesk** und **MatRemote** gleich |
+| **MatDesk** | Abgespecktes Matgate: nur Vermittlung + Fernwartung (Geräte, QuickDesk-Sitzungen, Benutzer) | neues Repo `MatDesk` (Mat-App) |
+| **MatRemote** | Die Fernwartungs-Plattform, die auf Matgate entsteht | Bereich „Fernwartung“ in Matgate, spricht Desk-API v1 |
+
+Grundidee: **Es wird nichts neu erfunden.** Der Matgate-Agent kann schon alles, was ein Fernwartungs-Host braucht
+(Bildschirm per DXGI + H.264, Maus/Tastatur, Ton, Zwischenablage, Sperrbildschirm als Dienst, **Verbindung zu Matgate
+ohne offenen Port** über `/api/agent/attach`). Matgate kann schon App-Anmeldung per PKCE (`/app/authorize`, seit ThixGate)
+und den Bildschirm eines Agents an einen Betrachter weiterreichen (`/api/agent/{id}/screen-socket`).
+ThixDesk/QuickDesk/MatDesk setzen diese Teile neu zusammen.
+
+```
+   Kunde                         Server (einer davon)                    Supporter
+┌──────────────┐  wss, ausgehend  ┌───────────────────────┐  wss, App-Token  ┌──────────────────────┐
+│ QuickDesk    │ ───────────────► │ MatDesk  /  Matgate   │ ◄─────────────── │ ThixDesk (Betrachter)│
+│ oder ThixDesk│  /api/desk/attach│ (MatRemote)           │ /app/api/desk/…  │ ThixGate (Typ „Desk“)│
+│ („freigeben“)│                  │ ID-Vergabe, Weiterl., │                  │ Matgate im Browser   │
+│ oder Agent   │                  │ Rechte, Protokoll     │                  │                      │
+└──────────────┘                  └───────────────────────┘                  └──────────────────────┘
+```
+
+Immer über den Server (kein Peer-to-Peer in v1). Beide Seiten bauen die Verbindung **ausgehend** auf – keine Ports, kein VPN.
+
+---
+
+## Begriffe
+
+- **Host**: der PC, der gesehen wird (QuickDesk, ThixDesk „Diesen PC freigeben“, installierter Matgate-Agent).
+- **Betrachter**: wer zusieht/steuert (ThixDesk, ThixGate, Matgate im Browser).
+- **Server**: MatDesk, Matgate oder MatRemote. Für ThixDesk ist der Server ein **Konto** in den Einstellungen
+  („Proxy“ im Sinne der Idee). Mehrere Konten möglich, eines ist Standard.
+- **Desk-ID**: 9 Ziffern (`123 456 789`), vom Server vergeben, gilt so lange der Host verbunden ist (QuickDesk) bzw.
+  dauerhaft (installiertes Gerät).
+- **Sitzungs-Kennwort**: 6 Zeichen, **vom Host erzeugt**, nur auf seinem Bildschirm sichtbar, vom Host geprüft.
+  Der Server kennt es nicht.
+- **Einladung**: kurzer Code (`K7Q2`), den der Supporter auf dem Server erzeugt; steckt im Namen der QuickDesk-Datei.
+  Ein Host mit Einladung erscheint direkt in der Liste des Supporters – ID abtippen entfällt.
+
+---
+
+## Desk-API v1 (das, was „kompatibel“ heißt)
+
+Ein Server ist Desk-fähig, wenn er diese Wege anbietet. Matgate bekommt sie dazu (Schritt 3), MatDesk hat nur diese.
+Die Typen liegen in `Mat.Remote.Contracts` (Ordner `Desk/`), damit Server und Apps nicht auseinanderlaufen.
+
+### Erkennen
+
+| Weg | Was |
+|---|---|
+| `GET /app/api/desk/info` (anonym) | `{ "api": 1, "kind": "matgate" \| "matdesk" \| "matremote", "name": "…", "version": "…", "quickDesk": true, "features": ["screen","clipboard","audio","files"] }` |
+
+ThixDesk ruft das beim Anlegen eines Kontos auf und lehnt Server ohne `api >= 1` mit klarer Meldung ab.
+
+### Anmeldung des Betrachters (unverändert aus Matgate)
+
+`/app/authorize` + `POST /app/api/token` mit PKCE, **`client_id=thixdesk`**, Rücksprung auf `127.0.0.1:<port>`,
+Geräte-Token `mgd_…`. Matgate: in der Zulassungsliste `thixdesk` ergänzen. MatDesk: Anmeldung im Browser über
+**MatIdentity (OIDC)** oder lokales Konto, danach derselbe Ablauf. ThixGates Code dafür (`MatgateClient`, PKCE,
+Loopback-Listener) wird übernommen.
+
+### Host meldet sich an
+
+| Weg | Was |
+|---|---|
+| `POST /api/desk/quick` (anonym, gebremst: 10/min je IP) | Body `{ "name": "PC-Name", "os": "windows", "version": "…", "invite": "K7Q2"? }` → `{ "deskId": "123456789", "attachToken": "mdq_…", "expiresIfIdle": 600 }`. Nur wenn der Server QuickDesk erlaubt (Einstellung; optional „nur mit Einladung“). |
+| `GET /api/desk/attach` (WebSocket, `Authorization: Bearer mdq_…` oder Agent-Token) | dieselbe Verbindung wie `/api/agent/attach`, also **AgentWire** (4-Byte-Länge, JSON-Kopf, Nutzlast). Der Server behandelt den Host wie einen Agent. Endet der Socket, verfällt die QuickDesk-ID nach 2 Minuten. |
+
+Installierte Geräte (Matgate-Agent mit `MatgateUrl`, ThixDesk „unbeaufsichtigt“) nutzen weiter
+`/api/agent/attach` mit ihrem Agent-Token; sie haben eine feste Desk-ID.
+
+### Betrachter verbindet
+
+| Weg | Was |
+|---|---|
+| `GET /app/api/desk/sessions` | Hosts, die der Benutzer sehen darf: eigene Einladungen, Geräte mit Recht „Verbinden“; `{ deskId, name, os, kind: "quick"\|"device", since, invite?, busy }` |
+| `POST /app/api/desk/invites` | `{ "note": "Frau Müller" }` → `{ "code": "K7Q2", "downloads": { "windows": "/desk/quick/K7Q2/windows", "macos": "…" } }` |
+| `GET /app/api/desk/{deskId}/screen?picture=tiles\|h264&quality=…` (WebSocket, Bearer `mgd_…`) | **dasselbe Bildschirm-Protokoll wie `/api/agent/{id}/screen-socket`** im Browser. Vor dem ersten Bild: `desk.hello` → Host antwortet `desk.auth` (Kennwort nötig?) → Betrachter `desk.password` → Host fragt den Menschen am PC („Max Mustermann von *Server* möchte zugreifen – Zulassen / Ablehnen“) → `desk.accepted` oder `desk.denied`. Bei Einladungen des eigenen Supporters entfällt das Kennwort, **nie** die Nachfrage. |
+
+Rechte: QuickDesk-Sitzungen sieht, wer die Einladung erstellt hat, und Benutzer mit „Fernwartung: alle Sitzungen“.
+Jede Sitzung wird protokolliert (wer, welcher Host, von wann bis wann, Ergebnis der Nachfrage).
+
+### Bildformat
+
+- `h264` (wie heute im Browser): der Agent kodiert, der Betrachter dekodiert. ThixDesk dekodiert mit **OpenH264**
+  (Cisco-Bibliothek, Windows und macOS; Matgate liefert sie für den Encoder schon mit – `Mat.Remote/Video/OpenH264.cs`
+  um den Decoder `WelsCreateDecoder` erweitern).
+- `tiles` (wie ThixGates „Sitzung auf Matgate“): geänderte Rechtecke als BGRX in zlib, verlustfrei, ohne Decoder.
+  **v1 nimmt `tiles`**, weil ThixGates Zeichen-Code dafür fertig ist; `h264` folgt in Schritt 9 für langsame Leitungen.
+
+---
+
+## QuickDesk mit Adresse im Dateinamen
+
+**Eine** signierte Datei für alle Server; der Server gibt sie nur **umbenannt** heraus. Kein Neubau, kein Signieren je Kunde.
+
+```
+QuickDesk_<code>.exe              Windows
+QuickDesk_<code>.zip  →  QuickDesk_<code>.app    macOS (Zip, damit der Name am .app-Ordner hängt)
+```
+
+`<code>` = base64url (ohne `=`) aus kompaktem JSON:
+
+```
+{"v":1,"u":"https://desk.rltx.de","i":"K7Q2"}
+→ QuickDesk_eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9kZXNrLnJsdHguZGUiLCJpIjoiSzdRMiJ9.exe
+```
+
+| Feld | Pflicht | Bedeutung |
+|---|---|---|
+| `v` | ja | Format-Version, `1` |
+| `u` | ja | Server-Adresse; nur `https`, `http` nur für `localhost`/`127.0.0.1` |
+| `i` | nein | Einladungscode |
+| `n` | nein | Anzeigename des Supports („Support Schmoldt IT“), sonst `name` aus `/app/api/desk/info` |
+
+Lesen (in QuickDesk, `QuickDeskName.TryParse(fileName)`):
+
+1. Dateiname ohne Endung; Download-Zusätze am Ende entfernen: ` (1)`, `(1)`, `-1`, ` - Kopie`.
+2. Teil nach dem ersten `QuickDesk_` (Groß/klein egal) nehmen, base64url dekodieren, JSON lesen, prüfen.
+3. Gesamtlänge des Namens < 200 Zeichen (Server lehnt längere Adressen beim Erzeugen ab).
+4. macOS: Name des `.app`-Ordners aus `AppContext.BaseDirectory` (drei Ebenen hoch: `Contents/MacOS/`).
+5. Kein gültiger Code → QuickDesk fragt nach der Adresse („Adresse Ihres Supports“), merkt sie sich nicht.
+
+Warum das trägt:
+
+- **Windows:** Umbenennen bricht die Authenticode-Signatur nicht; SmartScreen-Ruf hängt am **Hash**, und alle Kunden
+  bekommen dieselbe Datei → der Ruf wächst für alle.
+- **macOS:** Umbenennen des `.app`-Ordners bricht Signatur und angehefteten Notarisierungs-Beleg nicht; App
+  Translocation verschiebt, benennt aber nicht um. **Prüfen in Schritt 6 auf dem macOS-Runner:** umbenennen,
+  `codesign --verify --deep --strict`, `spctl -a -vv`, starten.
+- Der Server baut nichts: `GET /desk/quick/{invite}/{os}` liefert die hinterlegte Datei mit
+  `Content-Disposition: attachment; filename="QuickDesk_<code>.exe"` (macOS: Zip im Speicher gebaut, `.app` darin umbenannt).
+
+Plan B, falls ein Weg den Namen verliert (Mail-Anhänge, manche Browser): Code zusätzlich als **unsignierter
+Authenticode-Anhang** (wie ScreenConnect/Zoom) – erst bauen, wenn es in der Praxis fehlt.
+
+**Gegen Missbrauch** (Betrüger bauen sich eine QuickDesk mit eigenem Server): QuickDesk zeigt den Server-Namen groß,
+fragt **immer** vor dem Zugriff, zeigt während der Sitzung einen roten Rahmen + Leiste „*Name* sieht Ihren Bildschirm –
+Beenden“, und endet beim Schließen vollständig (keine Installation, kein Autostart, kein Dienst).
+
+---
+
+## ThixDesk – die App
+
+Aufbau, Gerüst, Design und Verteilung wie **ThixGate** (Avalonia 11.3, MatDesktop-Kopie, .NET 10, Setup, Updates,
+Tray, ThixLauncher, MatDesign-Regeln DESK/TRAY/SETUP). Matgate als Git-Submodul `external/Matgate`.
+
+```
+ThixDesk/
+  src/ThixDesk.Core     Konten (Server), Desk-API-Client, Sitzungsliste, Verlauf, Einstellungen, QuickDeskName
+  src/ThixDesk          Avalonia-App: Start, Betrachter-Tabs, Freigeben, Einstellungen, Tray
+  src/QuickDesk         Ein-Fenster-Host ohne Installation (verweist auf Mat.Agent)
+  tests/ThixDesk.Tests, tests/ThixDesk.UiTests
+  external/Matgate      Submodul: Mat.Remote(.Contracts), agent/Mat.Agent
+```
+
+**Startseite** (wie TeamViewer, zwei Spalten):
+
+- links **„Diesen PC freigeben“**: Ihre ID `123 456 789`, Kennwort `x7k2pq` (neu würfeln, kopieren), Server-Auswahl,
+  Schalter „Unbeaufsichtigter Zugriff“ (installiert den Matgate-Agenten als Dienst mit `MatgateUrl` = Server; ab Schritt 9).
+- rechts **„Anderen PC steuern“**: Feld Desk-ID → Verbinden; darunter **Wartende Sitzungen** (Einladungen, Geräte) aus
+  `/app/api/desk/sessions`, Knopf **„QuickDesk erstellen“** (Notiz → Link + Datei herunterladen/kopieren), **Verlauf**.
+
+**Einstellungen → Server**: Liste der Konten (MatDesk, Matgate, MatRemote, erkannt über `/app/api/desk/info`),
+Anmelden im Browser, Abmelden, Standard setzen. Token im Tresor (DPAPI / Schlüsselbund) wie ThixGate.
+
+**Betrachter-Tab**: ThixGates Sitzungsansicht (Bild, Maus, Tastatur mit Scancodes, Strg+Alt+Entf, Vollbild-Leiste,
+Statusleiste mit Bilder/s und Latenz, Qualität). Eingangsbildschirm „Warte auf Bestätigung am anderen PC…“.
+
+ThixCloud: App-ID **`desk`**, MatCloud-Version **1.24.0** (nächste nach `mail` 1.23.0 – vor dem Eintragen in MatDesign
+`docs/APPS.md`/CLOUD prüfen). Abgeglichen werden nur Server-Konten (ohne Token) und Favoriten-IDs.
+
+---
+
+## MatDesk – das abgespeckte Matgate
+
+Eine Mat-App nach Plattform-Vertrag: MatIdentity-Anmeldung, MatUi, `/api` (health/state/configure/actions),
+Docker-Image, MatDock-Katalog, Store. Sie hat **nur**:
+
+- Desk-API v1 (oben), Agent-Anbindung, Weiterleitung Host ↔ Betrachter
+- **Fernwartung im Browser**: Sitzungsliste, Einladungen/QuickDesk erzeugen, Geräte, Protokoll, Betrachter im Browser
+  (Matgates `AgentScreenPage` – dieselbe Seite)
+- Benutzer/Gruppen schlicht: Rolle „Supporter“ (eigene Einladungen) und „Admin“ (alles, Einstellungen, Geräte zuweisen)
+- Einstellungen: QuickDesk an/aus/„nur mit Einladung“, Anzeigename, Logo für QuickDesk, Aufbewahrung des Protokolls
+
+**Nicht**: RDP/VNC/SSH, Dateien, Datenbanken, Websites, Guacamole, Browser-Farm, Tunnel.
+
+Technik: Die Server-Teile werden aus Matgate in eine Bibliothek **`Mat.Desk.Server`** gezogen (Schritt 7) –
+ID-Vergabe, Einladungen, Attach-Verwaltung (`AgentClient`), Weiterleitung, App-Geräte-Token, Protokoll –
+und von Matgate **und** MatDesk benutzt. Erst ziehen, wenn Desk in Matgate läuft (Schritte 3–6): dann wird
+funktionierender Code verschoben, kein unfertiger.
+
+**MatRemote** ist der Fernwartungs-Bereich in Matgate (Annahme): Matgate meldet dann `kind: "matremote"` (oder
+`"matgate"` mit Feature `remote`), die API ist dieselbe. Für ThixDesk gibt es keinen Unterschied.
+
+---
+
+## Plan
+
+Jeder Schritt: eigener Branch, Tests grün, CLAUDE.md/README des Repos nachgeführt, kurzer Eintrag in diesem Dokument
+(„erledigt (Version)“). Reihenfolge ist verbindlich, wo „braucht“ steht.
+
+### Schritt 1 – Grundlagen festlegen (klein, ohne Code)
+
+- Akzent steht fest (`#9333EA`, siehe Entscheidungen). MatDesk-Port **7093** (siehe Entscheidungen), App-ID `desk`.
+- Repos `ThixDesk` und `MatDesk` auf GitHub anlegen (privat), **Actions in den Repo-Settings einschalten**.
+- **Fertig wenn:** Werte stehen in diesem Dokument unter „Entscheidungen“.
+
+### Schritt 2 – `Mat.Agent` aus dem Agent herauslösen (Matgate)
+
+- Neues Projekt `agent/Mat.Agent` (net10.0 bzw. Windows-TFM wie der Agent): `Screen/*`, `Connection.cs`,
+  `AgentConfig.cs` (nur der Teil für Bildschirm/Verbindung), `Machine.cs`, Wire-Typen. `Matgate.Agent` verweist darauf.
+- Namespaces bleiben (`Matgate.Agent.*`), **keine Verhaltensänderung** – wie Stufe 0 bei `Mat.Remote`.
+- `Connection` bekommt eine Schnittstelle für „welche Plugins“ (QuickDesk: nur Bildschirm).
+- **Fertig wenn:** Agent-Workflow (Windows, Linux, macOS) grün, Agent-Tests grün, der installierte Agent verbindet wie vorher.
+
+### Schritt 3 – Desk-API v1 in Matgate (braucht 2)
+
+- Verträge in `Mat.Remote.Contracts/Desk/` (Info, QuickRequest/Response, SessionEntry, Invite, Handshake-Nachrichten).
+- `Web/EndpointMapping.Desk.cs`: `/app/api/desk/info`, `POST /api/desk/quick` (Ratenbremse), `/api/desk/attach`,
+  `/app/api/desk/sessions`, `POST /app/api/desk/invites`, `/app/api/desk/{deskId}/screen`.
+- `Services/DeskRegistry.cs`: 9-stellige IDs (zufällig, nicht fortlaufend, Kollision prüfen), Ablauf nach 2 min ohne
+  Socket, Einladungen (`desk-invites.json`, 7 Tage gültig), Zuordnung Einladung → Supporter.
+- Der Screen-Socket nutzt den vorhandenen Weg von `AgentScreenSocketAsync`; neu sind nur Bearer-Auth (`mgd_…`) und
+  die Desk-ID statt der Verbindungs-GUID.
+- `client_id=thixdesk` zulassen. Protokoll-Einträge „Desk-Sitzung“.
+- Einstellungen → Fernwartung: QuickDesk an/aus/nur mit Einladung, Anzeigename.
+- **Tests:** Fake-Host (AgentWire) + Fake-Betrachter über WebSocket-Paar: ID-Vergabe, Ablauf, Rechte (fremde Einladung
+  unsichtbar), Ratenbremse, Screen-Socket ohne/mit falschem Token.
+
+### Schritt 4 – Desk-Modus im Agent (braucht 2, parallel zu 3 möglich)
+
+- In `Mat.Agent`: `DeskHost` – holt per `POST /api/desk/quick` eine ID, verbindet `/api/desk/attach`, erzeugt
+  das Kennwort (6 Zeichen ohne 0/O/1/l), führt den Handshake (`desk.hello/auth/password/accepted/denied`), fragt über
+  einen Rückruf `Func<DeskRequest, Task<bool>> confirm` den Menschen.
+- Bildformat `tiles` im Agent: aus den geänderten Bereichen von `DesktopCapture` BGRX-Rechtecke in zlib, mit
+  `screen.ack`-Takt (Format wie Matgates `screen.tiles`, gleiche Klasse wiederverwenden, nicht nachbauen).
+- Höchstens **ein** Betrachter gleichzeitig im Desk-Modus.
+- **Tests:** Handshake (falsches Kennwort → 3 Versuche, dann 30 s Sperre), Ablehnen, Tiles gegen ein Testbild.
+
+### Schritt 5 – ThixDesk-Gerüst und Betrachter (braucht 3)
+
+- Repo aus ThixGate ableiten: Gerüst, MatDesktop-Kopie, Setup/Updates/Tray, CI (Windows + macOS, nur
+  `workflow_dispatch` + Tags), Branding (Logo in Akzentfarbe).
+- `ThixDesk.Core`: `DeskServerAccount`, `DeskClient` (Info, Anmeldung mit PKCE – Code aus ThixGate übernehmen,
+  Sessions, Invites, Screen-Socket), Tresor.
+- UI: Startseite (rechte Spalte), Einstellungen → Server, Betrachter-Tab (ThixGates Sitzungsansicht für `tiles`),
+  Warte-/Abgelehnt-Zustände.
+- **Tests:** Core gegen einen Fake-Server (wie `MatgateTests` in ThixGate); UiTests headless hell/dunkel.
+- **Fertig wenn:** Gegen ein lokales Matgate + `matgate-agent` im Desk-Modus: ID eingeben → Nachfrage am Host → Bild,
+  Maus, Tastatur gehen.
+
+### Schritt 6 – QuickDesk (braucht 4; 5 für den Ende-zu-Ende-Test)
+
+- Projekt `src/QuickDesk`: ein Fenster (Logo/Name des Supports, Server-Host groß, ID, Kennwort, Status), Nachfrage-Dialog,
+  roter Rahmen + Leiste während der Sitzung, Beenden = Programm zu. Keine Installation, keine Registry, kein Autostart.
+- `QuickDeskName.TryParse` in `ThixDesk.Core` (siehe oben) – **mit Tests** für: normal, ` (1)`, `-1`, ` - Kopie`,
+  Kleinschreibung, kaputtes base64, http fremder Host (abgelehnt), zu lang, fehlender Code.
+- Windows: Single-File, self-contained, signiert, möglichst klein (Trimming prüfen). Als Benutzer, **ohne** Admin-Abfrage
+  (Bildschirm des angemeldeten Benutzers; UAC-Fenster bleiben schwarz – im Fenster erwähnen).
+- macOS: `.app`, signiert + notarisiert; Freigaben Bildschirmaufnahme/Bedienungshilfen beim ersten Start erklären.
+  CI-Schritt: umbenennen → `codesign --verify --deep --strict` → `spctl -a -vv` → muss bestehen.
+- Matgate: `GET /desk/quick/{invite}/{os}` liefert die Datei umbenannt (Quelle: Release `quickdesk-latest` wie
+  `agent-latest`, im Volume zwischengespeichert). Seite „QuickDesk erstellen“ in Matgate (Fernwartung).
+- **Fertig wenn:** Link aus ThixDesk erzeugt → Datei auf zweitem PC starten → erscheint in „Wartende Sitzungen“ →
+  Verbinden ohne ID-Eingabe → Nachfrage → Bild.
+
+### Schritt 7 – `Mat.Desk.Server` herauslösen (Matgate, braucht 3, 6)
+
+- Bibliothek mit `DeskRegistry`, Einladungen, Attach-Verwaltung, Weiterleitung, App-Geräte-Token, Protokoll-Schnittstelle
+  (`IDeskAudit`), Speicher-Schnittstelle (`IDeskStore`). Matgate implementiert die Schnittstellen mit seinem JSON-Store.
+- Gespeicherte Daten von Matgate bleiben unverändert lesbar.
+- **Fertig wenn:** alle Matgate-Tests grün, ThixDesk gegen Matgate unverändert.
+
+### Schritt 8 – MatDesk (braucht 7)
+
+- Repo `MatDesk`, Submodul `external/Matgate`; ASP.NET, drei Schichten (Models / Business / Frontend, kein Speicherzugriff
+  im Frontend), MatUi, MatIdentity (OIDC), Plattform-API v2, `kind: "matdesk"`.
+- Seiten: Sitzungen, Einladungen/QuickDesk, Geräte, Protokoll, Benutzer, Einstellungen; Betrachter im Browser =
+  Matgates `AgentScreenPage` (als eingebettete Ressource aus dem Submodul).
+- Docker-Image `ghcr.io/real-ttx/matdesk` auf Port **7093**, Compose-Datei, MatDock-Katalog, Store-Eintrag, Zeile in MatDesign `docs/APPS.md`.
+- Hosting zum Testen: Stack auf ve-docker-2 (`~/.matdock/stacks/matdesk`), Route über Matcad per SSH + REST-API,
+  z. B. `desk.rltx.de`.
+- **Fertig wenn:** ThixDesk mit Konto auf `desk.rltx.de` + QuickDesk von dort funktionieren wie gegen Matgate.
+
+### Schritt 9 – Ausbau (einzeln, je nach Bedarf)
+
+1. **H.264** im Betrachter: OpenH264-Decoder in `Mat.Remote/Video`, ThixDesk fragt `picture=h264` wenn verfügbar.
+2. **Zwischenablage** und **Ton** in Desk-Sitzungen (Agent kann es schon; Betrachterseite aus ThixGate).
+3. **Unbeaufsichtigter Zugriff** in ThixDesk: installiert den Matgate-Agent als Dienst mit `MatgateUrl`, Gerät wird
+   einem Benutzer/einer Gruppe auf dem Server zugeordnet; feste Desk-ID.
+4. **ThixGate**: Verbindungstyp „Desk“ (Desk-ID @ Konto) mit demselben Betrachter.
+5. **Dateien senden** (Agent-Dateiplugin, nur ein Ziel-Ordner „Downloads“, nur während der Sitzung).
+6. ThixCloud `desk` 1.24.0, ThixLauncher-Katalog (`docs/catalog.json`), Store-Seite, Website-Tab.
+7. Direkte Verbindung im selben Netz (LAN), wenn Host und Betrachter sich sehen – später.
+
+---
+
+## Entscheidungen (festgelegt am 7.12.2026)
+
+| Frage | Entscheidung |
+|---|---|
+| Wer prüft das Kennwort? | Der Host (der Server kennt es nie). Bei einer Einladung des eigenen Supporters kein Kennwort, die Nachfrage am PC bleibt immer. |
+| QuickDesk ohne Einladung erlauben? | Ja, pro Server abschaltbar; MatDesk-Standard „nur mit Einladung“. |
+| Bildformat v1 | `tiles` (fertiger Code aus ThixGate), `h264` in Schritt 9. |
+| QuickDesk mit Admin-Rechten? | Nein in v1. Für UAC/Sperrbildschirm: „Unbeaufsichtigter Zugriff“ (Dienst). |
+| MatRemote eigenes Produkt oder Matgate-Bereich? | Matgate-Bereich; `kind` in `/app/api/desk/info` meldet es. |
+| Akzentfarbe ThixDesk | **`#9333EA` Lila** – der Vorschlag `#0E7C86` lag zu nah an ThixDock, ThixInstall und ThixSpace (alle Petrol). Kleinster OKLab-Abstand×10 zu allen Thix-/Mat-Akzenten 1,05, Kontrast zu Weiß 5,4:1. |
+| MatDesk-Port | **7093** – nächster nach den letzten Projekten (MatRoom 7081/7082/7092, MatVote 7083/7090/7091, MatGit/MatContactHub 7084–7089); 7093 ist in keinem Projekt belegt. Braucht MatDesk später eine Datenbank, nimmt sie die nächsten freien Ports. |
+
+## Risiken
+
+- **Tiles über Internet** bei bewegtem Bild zu viel Daten → H.264 früh nachziehen, wenn Tests zäh sind.
+- **macOS-Host** (Bildschirmaufnahme, Bedienungshilfen, Signatur nach Umbenennen) ist nur auf dem CI-Runner prüfbar.
+- **Missbrauch** von QuickDesk für Betrug: siehe Gegenmaßnahmen; Protokoll und „nur mit Einladung“ als Standard.
+- Schritt 2 und 7 sind Umbauten in Matgate: ohne Verhaltensänderung, Matgates Daten bleiben lesbar.
