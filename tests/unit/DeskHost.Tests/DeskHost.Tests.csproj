@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the agent's desk mode (docs/thixdesk-plan.md, step 4): the tile picture, the handshake with the person at the machine (password, three
+       tries, the lock, the invitation, the question, bye), the gate in front of the screen, the screen in test mode as tiles, and a desk host against
+       Matgate's real server side (DeskRelay on a real listener) with a fake viewer.
+
+       The agent and Matgate both carry AgentWire, so Matgate is reached through the extern alias MatgateServer.
+
+         dotnet test tests/unit/DeskHost.Tests -->
+  <PropertyGroup>
+    <!-- As Mat.Agent chooses its own: Windows where it is built on Windows. -->
+    <TargetFramework Condition="'$(OS)' == 'Windows_NT'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(OS)' != 'Windows_NT'">net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Matgate.DeskHost.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\agent\Mat.Agent\Mat.Agent.csproj" />
+    <ProjectReference Include="..\..\..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\Matgate\Matgate.csproj" Aliases="MatgateServer" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

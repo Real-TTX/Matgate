@@ -22,7 +22,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Matgate.Agent</RootNamespace>
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.2.0</VersionPrefix>
   </PropertyGroup>
 
   <!-- WinForms is what the screen's clipboard bridge runs its message loop with. -->
@@ -63,6 +63,12 @@
 
   <ItemGroup>
     <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The types of the Desk-API (the handshake, the picture format "tiles") that Matgate, the viewers and the agent's desk mode share. -->
+    <!-- AgentForWindows is passed to Mat.Agent by Matgate.Agent; the contracts do not depend on it, and must be built once however Mat.Agent is reached. -->
+    <ProjectReference Include="..\..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" GlobalPropertiesToRemove="AgentForWindows" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(AgentForWindows)' == 'true'">

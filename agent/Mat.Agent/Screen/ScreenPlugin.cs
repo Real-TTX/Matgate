@@ -487,6 +487,7 @@ internal sealed class InputThread : IInputSink, IDisposable
 internal sealed unsafe class ScreenSession
 {
     private const int MaxInFlight = 3;
+    private const int TileFramesPerSecond = 30;
     private const int ScanControl = 0x1D;
     private const int ScanV = 0x2F;
 
@@ -537,6 +538,9 @@ internal sealed unsafe class ScreenSession
     private string _encoderName = "";
     private bool _followWarned;
 
+    // The picture as tiles (Desk-API v1, "picture": "tiles") instead of H.264: no encoder, no scaling, no NV12.
+    private readonly bool _tiles;
+
     public ScreenSession(string id, Func<AgentFrame, Task> send, AgentFrame request, string microphone = "", bool gamepads = true)
     {
         Id = id;
@@ -548,6 +552,12 @@ internal sealed unsafe class ScreenSession
         _quality = request.Text("quality") ?? "auto";
         _fpsGiven = request.Data?["fps"] is not null;
         _fps = _fpsGiven ? Math.Clamp(request.Int("fps", 30), 5, 60) : FramesFor(_quality);
+        _tiles = request.Text("picture") == Mat.Remote.Contracts.Desk.DeskApi.PictureTiles;
+        if (_tiles)
+        {
+            // Every change is a rectangle of pixels, not a few kilobytes of video: fewer pictures a second.
+            _fps = Math.Min(_fps, TileFramesPerSecond);
+        }
         _resolution = request.Text("resolution") ?? "native";
         _fitWidth = request.Int("fitWidth", 0);
         _fitHeight = request.Int("fitHeight", 0);
@@ -741,11 +751,15 @@ internal sealed unsafe class ScreenSession
                     // halved where it is far larger than the viewer's screen.
                     // One window is shown pixel for pixel.
                     var shown = _crop;
-                    scale = shown is null && _current.Width > (_resolution == "native" ? _maxWidth : Math.Max(_maxWidth, 3840)) ? 2 : 1;
-                    var (width, height) = shown is null ? Nv12.Scaled(_current.Width, _current.Height, scale) : (shown.Width, shown.Height);
-                    encoder = ScreenPlatform.Current.Encoder(width, height, _fps, Bitrate(width, height), (bytes, key) => SendVideo(bytes, key, width, height));
+                    scale = !_tiles && shown is null && _current.Width > (_resolution == "native" ? _maxWidth : Math.Max(_maxWidth, 3840)) ? 2 : 1;
+                    var (width, height) = _tiles
+                        ? (shown?.Width ?? _current.Width, shown?.Height ?? _current.Height)
+                        : shown is null ? Nv12.Scaled(_current.Width, _current.Height, scale) : (shown.Width, shown.Height);
+                    encoder = _tiles
+                        ? new TileVideoEncoder(width, height, SendTile)
+                        : ScreenPlatform.Current.Encoder(width, height, _fps, Bitrate(width, height), (bytes, key) => SendVideo(bytes, key, width, height));
                     _encoderName = encoder.Name;
-                    picture = new byte[Nv12.Size(width, height)];
+                    picture = new byte[_tiles ? width * height * 4 : Nv12.Size(width, height)];
                     hasPicture = false;
                     _keyRequested = true;
                     EmitMonitor(width, height);
@@ -801,7 +815,14 @@ internal sealed unsafe class ScreenSession
                             start += (nint)area.Top * pitch + (nint)area.Left * 4;
                         }
 
-                        Nv12.FromBgra(start, pitch, factor, target, width, height);
+                        if (_tiles)
+                        {
+                            CopyBgra(start, pitch, target, width, height);
+                        }
+                        else
+                        {
+                            Nv12.FromBgra(start, pitch, factor, target, width, height);
+                        }
                     });
                 }
                 catch (Exception exception) when (IsCaptureFailure(exception))
@@ -917,6 +938,37 @@ internal sealed unsafe class ScreenSession
             ["width"] = width,
             ["height"] = height,
         }, bytes);
+    }
+
+    // A tile of the screen (see _tiles), counted and paced like a video frame: the viewer acknowledges it with "screen.ack".
+    private void SendTile(TileFrame tile, int width, int height)
+    {
+        var sequence = Interlocked.Increment(ref _sent);
+        _sentAt[sequence] = Stopwatch.GetTimestamp();
+        Interlocked.Increment(ref _statFrames);
+        Interlocked.Add(ref _statBytes, tile.Packed.Length);
+        Emit(Mat.Remote.Contracts.Desk.ScreenTiles.Op, new JsonObject
+        {
+            ["seq"] = sequence,
+            ["key"] = tile.Whole,
+            ["format"] = Mat.Remote.Contracts.Desk.ScreenTiles.Format,
+            ["x"] = tile.X,
+            ["y"] = tile.Y,
+            ["width"] = tile.Width,
+            ["height"] = tile.Height,
+            ["screenWidth"] = width,
+            ["screenHeight"] = height,
+        }, tile.Packed);
+    }
+
+    // The captured picture (BGRA, rows `pitch` bytes apart) as rows without gaps.
+    private static void CopyBgra(byte* source, int pitch, byte[] target, int width, int height)
+    {
+        var row = width * 4;
+        for (var line = 0; line < height; line++)
+        {
+            new ReadOnlySpan<byte>(source + (nint)line * pitch, row).CopyTo(target.AsSpan(line * row, row));
+        }
     }
 
     private void EmitMonitor(int videoWidth, int videoHeight)

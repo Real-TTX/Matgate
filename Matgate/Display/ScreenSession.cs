@@ -864,23 +864,11 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
         return 1;
     }
 
-    // How a tile is packed: 4 bytes a pixel (blue, green, red, unused), row after row without gaps, zlib (RFC 1950).
-    public const string TileFormat = "bgrx-zlib";
+    // How a tile is packed (shared with the agent's desk mode and the viewers: Mat.Remote.Contracts.Desk.ScreenTiles).
+    public const string TileFormat = Mat.Remote.Contracts.Desk.ScreenTiles.Format;
 
-    public static byte[] PackTile(ReadOnlySpan<byte> pixels, int stride, int x, int y, int width, int height)
-    {
-        using var output = new MemoryStream();
-        using (var zlib = new System.IO.Compression.ZLibStream(output, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
-        {
-            var row = width * 4;
-            for (var line = 0; line < height; line++)
-            {
-                zlib.Write(pixels.Slice((y + line) * stride + x * 4, row));
-            }
-        }
-
-        return output.ToArray();
-    }
+    public static byte[] PackTile(ReadOnlySpan<byte> pixels, int stride, int x, int y, int width, int height) =>
+        Mat.Remote.Contracts.Desk.ScreenTiles.Pack(pixels, stride, x, y, width, height);
 
     private void SendStats(long now)
     {
