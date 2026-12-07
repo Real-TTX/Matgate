@@ -391,6 +391,120 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         }
     }
 
+    // ---- the console ("matgate-agent desk")
+
+    // The console's input: what a test types.
+    private sealed class Typed : TextReader
+    {
+        private readonly System.Threading.Channels.Channel<string?> _lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
+
+        public void Type(string? line) => _lines.Writer.TryWrite(line);
+
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) =>
+            await _lines.Reader.ReadAsync(cancellationToken);
+
+        public override string? ReadLine() => _lines.Reader.ReadAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    private sealed class Shown : StringWriter
+    {
+        public string Text
+        {
+            get
+            {
+                lock (this)
+                {
+                    return ToString();
+                }
+            }
+        }
+    }
+
+    private (Typed Input, Shown Output, Task<int> Run) StartConsole(string? invite = null, params string[] passwords)
+    {
+        var input = new Typed();
+        var output = new Shown();
+        var queue = new Queue<string>(passwords.Length > 0 ? passwords : ["Abc234"]);
+        var stop = new CancellationTokenSource();
+        _stops.Add(stop);
+        var run = new DeskConsole(input, output).RunAsync(_base, invite, "KUNDE-PC", "test", stop.Token, () => queue.Dequeue());
+        return (input, output, run);
+    }
+
+    private static string Line(string text, string start) =>
+        text.Split('\n').Select(line => line.TrimEnd('\r')).First(line => line.StartsWith(start, StringComparison.Ordinal));
+
+    [Fact]
+    public async Task The_console_shows_id_and_password_asks_on_the_console_and_lets_the_viewer_in_on_a_yes()
+    {
+        var (input, output, _) = StartConsole(InviteCode());
+        await Until(() => output.Text.Contains("Online.  ID: "));
+        var id = Line(output.Text, "Online.").Split("ID: ")[1].Split("   ")[0].Replace(" ", "");
+        Assert.Contains("Password: Abc234", output.Text);
+
+        var viewer = await OpenViewerAsync(id);
+        await viewer.SendAsync(DeskOps.Hello);
+        await Until(() => output.Text.Contains("Allow? [y/N]"));
+        Assert.Contains("Anna Meier from Matgate wants to see this screen (with the invitation of this program)", output.Text);
+
+        input.Type("y");
+        await viewer.ExpectAsync(DeskOps.Accepted);
+        await viewer.ExpectAsync("screen.ready");
+    }
+
+    [Fact]
+    public async Task Anything_but_yes_on_the_console_is_a_no()
+    {
+        var (input, output, _) = StartConsole(InviteCode());
+        await Until(() => output.Text.Contains("Online.  ID: "));
+        var id = Line(output.Text, "Online.").Split("ID: ")[1].Split("   ")[0].Replace(" ", "");
+
+        var viewer = await OpenViewerAsync(id);
+        await viewer.SendAsync(DeskOps.Hello);
+        await Until(() => output.Text.Contains("Allow? [y/N]"));
+        input.Type("");
+
+        Assert.Equal(DeskDeniedReasons.Declined, (await viewer.ExpectAsync(DeskOps.Denied)).Text("reason"));
+    }
+
+    [Fact]
+    public async Task The_console_rolls_a_new_password_on_new_and_says_when_a_question_is_withdrawn()
+    {
+        var invite = InviteCode();
+        var (input, output, _) = StartConsole(invite, "First1", "Second");
+        await Until(() => output.Text.Contains("Password: First1"));
+
+        input.Type("new");
+        await Until(() => output.Text.Contains("Password: Second"));
+
+        var id = Line(output.Text, "Online.").Split("ID: ")[1].Split("   ")[0].Replace(" ", "");
+        var viewer = await OpenViewerAsync(id);
+        await viewer.SendAsync(DeskOps.Hello);
+        await Until(() => output.Text.Contains("Allow? [y/N]"));
+        await viewer.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+        await Until(() => output.Text.Contains("The question is withdrawn."));
+    }
+
+    [Fact]
+    public async Task The_console_of_a_server_that_turns_it_away_ends_with_the_reason_and_status_1()
+    {
+        _settings.Save(DeskApi.QuickOff, null);
+        var (_, output, run) = StartConsole();
+
+        Assert.Equal(1, await run.WaitAsync(Wait));
+        Assert.Contains("QuickDesk is switched off on this server.", output.Text);
+    }
+
+    [Fact]
+    public async Task Typing_quit_stops_the_console_host()
+    {
+        var (input, output, run) = StartConsole();
+        await Until(() => output.Text.Contains("Online.  ID: "));
+
+        input.Type("quit");
+
+        Assert.Equal(0, await run.WaitAsync(Wait));
+    }
     [Fact]
     public async Task A_host_with_a_new_password_does_not_let_the_old_one_in()
     {

@@ -326,15 +326,17 @@ Umgesetzt (Branch `feature/desk-host`, auf Schritt 3 aufgebaut). Alles in `agent
   (`screen.ack`, höchstens drei unterwegs) ist derselbe, höchstens 30 Bilder/s. **Abweichung vom Plan:** die Aufnahmen (DXGI, X11, macOS) melden nur „das Bild hat sich
   geändert“, nicht wo – das Rechteck wird deshalb durch Vergleich mit dem Bild davor gefunden (`TileEncoder`; das vierte Byte eines Pixels zählt nicht).
   DXGI-Änderungsrechtecke könnten das später abkürzen, wenn der Vergleich auf großen Bildschirmen zu viel kostet.
+- **Zum Ausprobieren:** `matgate-agent desk --server <url> [--invite code] [--name PC]` (`DeskConsole` in `Mat.Agent`, Aufruf in `Program.cs`): ID und Kennwort auf der
+  Konsole, die Nachfrage „Allow? [y/N]“ auf der Konsole, `new` würfelt das Kennwort neu, `quit` beendet; Status 1, wenn der Server den Host abweist, 2 bei falscher Adresse.
 - Das Projektgerüst: `Mat.Agent` verweist auf `Mat.Remote.Contracts` (`GlobalPropertiesToRemove="AgentForWindows"`, damit der Bau nicht doppelt und gleichzeitig
   läuft), der Agent-Workflow läuft auch bei Änderungen dort. Der installierte Matgate-Agent bietet den Desk-Modus **noch nicht** an (Schritt 5/9: „Unbeaufsichtigter Zugriff“
   bzw. ThixDesk „Diesen PC freigeben“ benutzen `DeskHost`).
-- **Tests:** `tests/unit/DeskHost.Tests` (44, im Windows-Bau; Mat.Agent und Matgate tragen beide `AgentWire`, darum erreicht der Test Matgate über den extern alias
+- **Tests:** `tests/unit/DeskHost.Tests` (49, im Windows-Bau; Mat.Agent und Matgate tragen beide `AgentWire`, darum erreicht der Test Matgate über den extern alias
   `MatgateServer`): `TileEncoder` (ganzes Bild, nichts geändert → kein Tile, ein Pixel, zwei Stellen → ein Rechteck, Schlüsselbild, Tiles übereinandergelegt = Bild),
   Handshake (Kennwort richtig/falsch, 3 Versuche, 30 s Sperre mit steuerbarer Uhr, Ablehnen, Einladung ohne Kennwort aber mit Nachfrage, `desk.bye` während der Nachfrage,
   zweiter Betrachter, neues Kennwort, Gate), der Bildschirm im Testmodus als Tiles (ganzes Bild, dann nur die Änderung, Takt ohne Bestätigung, ohne `picture` weiter Video) und
   **der Host gegen Matgates echte Serverseite** (`DeskRelay` auf echtem Listener, Fake-Betrachter): ID, Kennwort, Nachfrage mit Namen, Bild als Tiles, Einladung, Ablehnen, Sperre,
-  Wiederverbinden mit gleicher ID, abgelaufene ID → neue, abgewiesener Host.
+  Wiederverbinden mit gleicher ID, abgelaufene ID → neue, abgewiesener Host, dazu die Konsole (ID/Kennwort, Ja, Nein, `new`, `quit`, Abweisung).
 - **Nicht geprüft:** die echte Bildschirmaufnahme (DXGI, X11, macOS) als Tiles – die Tests nehmen das erzeugte Bild des Testmodus (ein Versuch mit der echten Aufnahme scheiterte hier: die Sitzung dieser Umgebung hat keinen Bildschirm, „This machine shows no screen right now“); der Vergleich ist plattformneutral, aber
   die Last auf einem großen Bildschirm ist nicht gemessen. Linux und macOS sind gebaut (`-r linux-x64`, `-r osx-arm64`), nicht gestartet; der Agent-Workflow auf CI läuft erst mit dem PR.
 ### Schritt 5 – ThixDesk-Gerüst und Betrachter (braucht 3)
