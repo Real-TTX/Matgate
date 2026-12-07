@@ -162,7 +162,7 @@ public static partial class EndpointMapping
 
     private static async Task<IResult> AppMeAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
     {
-        var (user, device) = await AppUserAsync(context, store, devices);
+        var (user, device) = await AppUserAsync(context, store, devices, anyApp: true);
         return user is null || device is null
             ? Results.Unauthorized()
             : Results.Json(new { user = AppUser(user), deviceId = device.Id, deviceName = device.Name, version = HtmlViews.ApplicationVersion() });
@@ -192,7 +192,7 @@ public static partial class EndpointMapping
     // The app signs itself out: its device goes, its token with it.
     private static async Task<IResult> AppLogoutAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
     {
-        var (user, device) = await AppUserAsync(context, store, devices);
+        var (user, device) = await AppUserAsync(context, store, devices, anyApp: true);
         if (user is null || device is null)
         {
             return Results.Unauthorized();
@@ -316,7 +316,9 @@ public static partial class EndpointMapping
 
     // The user and device of the request's token; nothing for no token, an unknown one, or a user who is gone or
     // switched off.
-    private static async Task<(MatgateUser? User, AppDevice? Device)> AppUserAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
+    // An app is allowed what it asked for: a ThixDesk token is for the Desk-API (EndpointMapping.Desk.cs) and for knowing who signed in
+    // (me, logout - "anyApp"), not for the library and the relay of ThixGate.
+    private static async Task<(MatgateUser? User, AppDevice? Device)> AppUserAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices, bool anyApp = false)
     {
         var header = context.Request.Headers.Authorization.ToString();
         const string scheme = "Bearer ";
@@ -326,7 +328,7 @@ public static partial class EndpointMapping
         }
 
         var device = devices.FindByToken(header[scheme.Length..].Trim());
-        if (device is null)
+        if (device is null || (!anyApp && device.App == DeskService.App))
         {
             return (null, null);
         }

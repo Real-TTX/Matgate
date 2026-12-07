@@ -1,0 +1,74 @@
+namespace Mat.Remote.Contracts.Desk;
+
+// GET /app/api/desk/info (anonymous): { "api": 1, "kind": "matgate", "name": "...", "version": "...", "quickDesk": true, "features": ["screen"] }.
+// "quickDesk" says whether a host may register without more than a name; "quickDeskMode" says how (DeskApi.QuickOn/QuickInvite/QuickOff).
+public sealed record DeskInfo(
+    int Api,
+    string Kind,
+    string Name,
+    string Version,
+    bool QuickDesk,
+    IReadOnlyList<string> Features)
+{
+    public string QuickDeskMode { get; init; } = DeskApi.QuickOn;
+}
+
+// POST /api/desk/quick (anonymous, 10 a minute per address): a host asks for an id.
+public sealed record QuickRequest(string? Name, string? Os, string? Version, string? Invite);
+
+// The answer. The token is shown once; "expiresIfIdle" is how long (seconds) the id lives without a connection.
+public sealed record QuickResponse(string DeskId, string AttachToken, int ExpiresIfIdle);
+
+// What GET /app/api/desk/sessions lists: a host the user may see. Kind: "quick" or "device".
+public sealed record DeskSessionEntry(string DeskId, string Name, string Os, string Kind, DateTimeOffset Since, string? Invite, bool Busy);
+
+// POST /app/api/desk/invites
+public sealed record InviteRequest(string? Note);
+
+// The answer: the code, until when it counts, and where the renamed host program comes from (GET /desk/quick/{code}/{os}, step 6).
+public sealed record InviteResponse(string Code, string? Note, DateTimeOffset Expires, IReadOnlyDictionary<string, string> Downloads);
+
+// The messages of the handshake between a viewer and a QuickDesk host; the server only passes them on (the host checks the
+// password and asks the person at the machine). Every one is an event of the screen wire (the AgentWire frame's Data) and carries
+// "session". The viewer starts, the host answers; the pictures (screen.*) begin after DeskAccepted.
+public static class DeskOps
+{
+    // viewer -> host
+    public const string Hello = "desk.hello";
+    public const string Password = "desk.password";
+
+    // The server tells the host that the viewer is gone (left before or after the answer): the question closes, the session ends.
+    public const string Bye = "desk.bye";
+
+    // host -> viewer
+    public const string Auth = "desk.auth";
+    public const string Accepted = "desk.accepted";
+    public const string Denied = "desk.denied";
+
+    public const string Prefix = "desk.";
+}
+
+// The viewer's first message. The server adds what the host may trust and the viewer cannot claim: the name of the supporter,
+// the server's name, and whether the supporter made the invitation this host started with (then no password, the question stays).
+public sealed record DeskHello(string Session, string? Viewer = null, string? Server = null, bool InviteOwner = false, string? Picture = null, string? Quality = null);
+
+// The host's answer: does it want a password?
+public sealed record DeskAuth(string Session, bool PasswordRequired);
+
+public sealed record DeskPassword(string Session, string Password);
+
+// After the person at the machine said yes.
+public sealed record DeskAccepted(string Session);
+
+// Reasons: "password" (wrong, too often), "declined" (the person said no), "busy" (somebody else watches), "gone" (the host left),
+// "timeout" (nobody answered).
+public sealed record DeskDenied(string Session, string Reason);
+
+public static class DeskDeniedReasons
+{
+    public const string Password = "password";
+    public const string Declined = "declined";
+    public const string Busy = "busy";
+    public const string Gone = "gone";
+    public const string Timeout = "timeout";
+}

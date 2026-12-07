@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Mat.Remote.Contracts: the types servers and apps share, so they cannot drift apart. Nothing but plain records and constants - no ASP.NET,
+    no engine - so ThixDesk, QuickDesk, MatDesk and Matgate can all take it. Desk/ is the Desk-API v1 (docs/thixdesk-plan.md).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mat.Remote.Contracts</RootNamespace>
+  </PropertyGroup>
+
+</Project>

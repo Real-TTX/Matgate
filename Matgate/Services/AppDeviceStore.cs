@@ -13,10 +13,11 @@ namespace Matgate.Services;
 // Every request of the app reads the device by the token's hash, so the list is kept in memory.
 public sealed class AppDeviceStore
 {
-    // Apps that may ask. One for now.
+    // Apps that may ask: ThixGate (the remote manager) and ThixDesk (remote maintenance, the Desk-API v1).
     public static readonly IReadOnlyDictionary<string, string> Apps = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["thixgate"] = "ThixGate",
+        ["thixdesk"] = "ThixDesk",
     };
 
     public const int MaxNameLength = 80;

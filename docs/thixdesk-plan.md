@@ -71,7 +71,7 @@ Loopback-Listener) wird übernommen.
 
 | Weg | Was |
 |---|---|
-| `POST /api/desk/quick` (anonym, gebremst: 10/min je IP) | Body `{ "name": "PC-Name", "os": "windows", "version": "…", "invite": "K7Q2"? }` → `{ "deskId": "123456789", "attachToken": "mdq_…", "expiresIfIdle": 600 }`. Nur wenn der Server QuickDesk erlaubt (Einstellung; optional „nur mit Einladung“). |
+| `POST /api/desk/quick` (anonym, gebremst: 10/min je IP) | Body `{ "name": "PC-Name", "os": "windows", "version": "…", "invite": "K7Q2"? }` → `{ "deskId": "123456789", "attachToken": "mdq_…", "expiresIfIdle": 120 }`. Nur wenn der Server QuickDesk erlaubt (Einstellung; optional „nur mit Einladung“). |
 | `GET /api/desk/attach` (WebSocket, `Authorization: Bearer mdq_…` oder Agent-Token) | dieselbe Verbindung wie `/api/agent/attach`, also **AgentWire** (4-Byte-Länge, JSON-Kopf, Nutzlast). Der Server behandelt den Host wie einen Agent. Endet der Socket, verfällt die QuickDesk-ID nach 2 Minuten. |
 
 Installierte Geräte (Matgate-Agent mit `MatgateUrl`, ThixDesk „unbeaufsichtigt“) nutzen weiter
@@ -246,7 +246,7 @@ Logo, `sys.stats`, Dateien, `pty.list`, Update, Tunnel aus, unbekannte Anfrage, 
 - **Nicht möglich auf diesem Rechner (kein Docker Desktop):** `tests/agent*.js` (brauchen das Gateway im Container) und das
   Linux-Image – das übernimmt die CI; Linux und macOS sind hier nur gebaut (`-r linux-x64`), nicht gestartet.
 
-### Schritt 3 – Desk-API v1 in Matgate (braucht 2)
+### Schritt 3 – Desk-API v1 in Matgate (braucht 2) – **erledigt (Matgate 0.66.0, 7.12.2026)**
 
 - Verträge in `Mat.Remote.Contracts/Desk/` (Info, QuickRequest/Response, SessionEntry, Invite, Handshake-Nachrichten).
 - `Web/EndpointMapping.Desk.cs`: `/app/api/desk/info`, `POST /api/desk/quick` (Ratenbremse), `/api/desk/attach`,
@@ -259,6 +259,41 @@ Logo, `sys.stats`, Dateien, `pty.list`, Update, Tunnel aus, unbekannte Anfrage, 
 - Einstellungen → Fernwartung: QuickDesk an/aus/nur mit Einladung, Anzeigename.
 - **Tests:** Fake-Host (AgentWire) + Fake-Betrachter über WebSocket-Paar: ID-Vergabe, Ablauf, Rechte (fremde Einladung
   unsichtbar), Ratenbremse, Screen-Socket ohne/mit falschem Token.
+
+Umgesetzt (Branch `feature/desk-api`); `Mat.Remote.Contracts` gab es noch nicht und wurde als kleines Projekt neben `Mat.Remote` angelegt
+(`Mat.Remote.Contracts/Desk/`: `DeskApi` mit Pfaden/Konstanten, `DeskInfo`, `QuickRequest/Response`, `DeskSessionEntry`, `InviteRequest/Response`,
+`DeskOps` + Handshake-Nachrichten; ohne Abhängigkeiten, in `Matgate.slnx` und im Dockerfile). Die Handshake-Nachrichten sind Ereignisse
+der Bildschirm-Leitung (AgentWire-Frame, `Data.session`), nicht eigene Wege.
+
+- **Schichten:** `Web/EndpointMapping.Desk.cs` trägt nur Anfragen und Antworten. `Services/DeskService` (Betrachter-Anmeldung, Listen, Auflösen
+  einer ID, Einstellung), `Services/DeskRegistry` (IDs, Einladungen, Sichtbarkeit), `Services/DeskSettingsStore` (Einstellungen + Protokoll) und
+  `Agent/DeskRelay` (die beiden Sockets, Handshake) enthalten die Logik. `Agent/ScreenOps` ist die Liste der Betrachter-Ereignisse, die der
+  Browser-Bildschirm und der Desk-Bildschirm teilen; `AccessResolver.CanUseAgentTerminal` die Regel „darf steuern“ (vorher privat im Endpunkt).
+- **IDs:** neun Ziffern, zufällig, erste nicht 0, Kollisionsprüfung gegen lebende Hosts und Geräte. QuickDesk-Hosts liegen nur im Speicher
+  (`expiresIfIdle` = 120 s, wie im Plan „2 min ohne Socket“; der Beispielwert 600 im Abschnitt „Desk-API v1“ war ein Versehen); installierte Geräte
+  bekommen ihre feste ID beim ersten Mal (`desk-devices.json`). Einladungen: `desk-invites.json`, vier Zeichen ohne 0/O/1/I/L, sieben Tage.
+- **Sichtbarkeit** (`GET /app/api/desk/sessions`): QuickDesk-Hosts mit der eigenen Einladung; alle für Administratoren und für das neue Recht
+  **„Fernwartung: alle Sitzungen sehen“** (`MatgateUser.CanSeeAllDesk`, im Benutzerformular; alte Benutzer lesen als `false`); installierte Agents, die
+  online (selbst angebunden) sind und auf die der Benutzer „Verbinden“ hat. Per ID erreicht einen QuickDesk-Host jeder angemeldete ThixDesk-Benutzer
+  (das Kennwort und die Nachfrage sind Sache des Hosts); ein Gerät nur, wer es auch im Browser öffnen dürfte (nur „Ansehen“ = nur zusehen).
+- **Handshake** (`/app/api/desk/{id}/screen`): der Server reicht `desk.hello/auth/password/accepted/denied` durch und fasst sie nicht an. Er ergänzt
+  im `desk.hello` an den Host, was nur er sagen kann: `viewer` (Anzeigename), `server` (Anzeigename der Einstellungen), `inviteOwner` (die
+  Einladung gehört diesem Betrachter → Schritt 4 verlangt dann kein Kennwort, die Nachfrage bleibt). Bis `desk.accepted` kommt, erreicht kein Eingabe-
+  Ereignis den Host und kein Bild den Betrachter; erst danach öffnet der Server den Bildschirm (`screen.open` mit `picture`). Neu gegenüber dem
+  Plan: `desk.bye` (Server → Host: der Betrachter ist gegangen, Nachfrage schließen), Grund `timeout` (niemand antwortete in 3 min) und ein
+  Betrachter je Host zugleich (`busy`; auch in der Liste). Bei installierten Geräten antwortet der Server selbst `desk.accepted` (Matgates Rechte
+  ersetzen Kennwort und Nachfrage; v1 ohne H.264-Decoder im Betrachter, siehe Schritt 9).
+- **Anmeldung:** `client_id=thixdesk` ist zugelassen, mit eigenem Text in der Zulassungsfrage. Ein ThixDesk-Token gilt nur für die Desk-API
+  (und `me`/`logout`), nicht für Bibliothek, Relay und Sitzungen von ThixGate; ein ThixGate-Token nicht für die Desk-API.
+- **Protokoll:** jede Desk-Sitzung kommt ins Journal `desk-log.json` (die letzten 500: wer, welcher Host, von–bis, Ergebnis) und ins Log
+  („Desk session: …“). Zu sehen unter **Verwaltung → Fernwartung**, wo auch QuickDesk an/aus/nur mit Einladung und der Anzeigename stehen
+  (`desk-settings.json`).
+- **Ratenbremse:** `POST /api/desk/quick` 10/min je Adresse (gleitendes Fenster, `DeskQuickLimiter`; jede Anfrage zählt).
+- `POST /app/api/desk/invites` liefert `downloads` mit `/desk/quick/{code}/{os}` – ausgeliefert werden die Dateien erst in Schritt 6.
+- **Tests:** `tests/unit/Desk.Tests` (41): IDs, Ablauf, Einladungen, Sichtbarkeit, Einstellung, Ratenbremse, der Handshake mit Fake-Host und
+  Fake-Betrachter über WebSocket-Paare (Annehmen, Ablehnen, Kennwort falsch, besetzt, keine Antwort, Betrachter/Host geht, Gerät) und die Endpunkte auf
+  einem echten Listener (ohne Token, falscher Token, Token der anderen App, unbekannte ID, Ende zu Ende).
+- **Nicht geprüft:** die Seite Verwaltung → Fernwartung im Browser (nur gebaut) und der Docker-Build (kein Docker auf diesem Rechner).
 
 ### Schritt 4 – Desk-Modus im Agent (braucht 2, parallel zu 3 möglich)
 

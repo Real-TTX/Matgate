@@ -452,6 +452,7 @@ public static partial class EndpointMapping
         MapKeptSessionEndpoints(app);
         MapWebsiteSiteEndpoints(app);
         MapAppEndpoints(app);
+        MapDeskEndpoints(app);
         MapViewEndpoints(app);
         // "app" and "version" let ThixGate recognise a Matgate when an account is added (docs/thixgate-plan.md).
         app.MapGet("/health", () => Results.Ok(new { status = "ok", app = "matgate", version = HtmlViews.ApplicationVersion() }));
@@ -4019,6 +4020,7 @@ public static partial class EndpointMapping
                 CanManageServers = IsChecked(form, "canManageServers") || IsChecked(form, "isAdmin"),
                 CanCreateServers = IsChecked(form, "canCreateServers") || IsChecked(form, "isAdmin"),
                 CanQuickConnect = IsChecked(form, "canQuickConnect") || IsChecked(form, "isAdmin"),
+                CanSeeAllDesk = IsChecked(form, "canSeeAllDesk") || IsChecked(form, "isAdmin"),
                 // Not implied by isAdmin: the areas are handed out by linking them into a session, so
                 // an admin who wants them has to be given them like anyone else.
                 FileShare = new FileSharePermissions
@@ -4153,6 +4155,7 @@ public static partial class EndpointMapping
             user.CanManageServers = IsChecked(form, "canManageServers") || user.IsAdmin;
             user.CanCreateServers = IsChecked(form, "canCreateServers") || user.IsAdmin;
             user.CanQuickConnect = IsChecked(form, "canQuickConnect") || user.IsAdmin;
+            user.CanSeeAllDesk = IsChecked(form, "canSeeAllDesk") || user.IsAdmin;
             user.FileShare ??= new FileSharePermissions();
             user.FileShare.Global = IsChecked(form, "fileShareGlobal");
             user.FileShare.Connection = IsChecked(form, "fileShareConnection");
@@ -5174,7 +5177,8 @@ public static partial class EndpointMapping
         JsonDataStore store,
         HtmlViews views,
         WorkspaceService workspaceService,
-        BrowserFarmSessionManager farmSessions)
+        BrowserFarmSessionManager farmSessions,
+        DeskSettingsStore deskSettings)
     {
         var user = await RequireServerManagerAsync(context, store);
         if (user is null)
@@ -5229,7 +5233,8 @@ public static partial class EndpointMapping
             connectionsAccess = await AccessEditorForAsync(context, user, nameof(AccessTargetKind.All), "", "", store, views, returnUrl);
         }
 
-        return Results.Content(views.AdminHome(context, user, servers, users, workspaces, browser, groups, folderObjects, grants, connectionsAccess), "text/html");
+        return Results.Content(views.AdminHome(context, user, servers, users, workspaces, browser, groups, folderObjects, grants, connectionsAccess,
+            user.IsAdmin ? new DeskAdminData(deskSettings.Current, deskSettings.Recent(100)) : null), "text/html");
     }
 
     private static async Task<IResult> ServersAsync(HttpContext context, JsonDataStore store, HtmlViews views)

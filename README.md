@@ -270,6 +270,15 @@ needed). [→ Agent documentation](agent/README.md)
   desktop whose password only Matgate knows, or that you may only watch, runs **as a session on Matgate** and its
   picture goes to the app. With the rights to, the app also creates, changes and deletes connections here (never a
   password). Each device is listed under *Settings → Security → Devices* and signed out there with one click.
+- **Remote maintenance for ThixDesk and QuickDesk** (the *Desk-API v1*, [docs/thixdesk-plan.md](docs/thixdesk-plan.md)): a customer
+  starts a small program that needs no installation (QuickDesk) and shows an ID; a supporter signs in with the app
+  ThixDesk (the same browser sign-in as ThixGate, client_id=thixdesk), sees the waiting machines – the ones that started with
+  *their own invitation*, every machine with the right *Remote maintenance: see all sessions* – and opens one. The
+  password of a session is checked by the machine alone (the server never knows it), and the person at the machine is **always**
+  asked first. Installed agents with *Connect* are listed too. QuickDesk can be switched on, off or limited to invitations
+  under *Administration → Remote maintenance*, where the journal of the sessions is. Both sides connect outwards, so no port is opened.
+  Endpoints: GET /app/api/desk/info, POST /api/desk/quick (10 a minute per address), /api/desk/attach,
+  GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen; the types are in Mat.Remote.Contracts/Desk.
 
 ### 🔐 Users & operation
 
@@ -527,7 +536,11 @@ Everything Matgate keeps lives under the data directory (`./data`, mounted at `/
 ├─ folders.json             folders (also empty ones), and which of them do not inherit
 ├─ servers.json             connections and folders
 ├─ workspaces.json          workspaces and share settings
-├─ app-devices.json         devices of the desktop app (ThixGate): only the hash of each token
+├─ app-devices.json         devices of the desktop apps (ThixGate, ThixDesk): only the hash of each token
+├─ desk-invites.json        invitations for QuickDesk (seven days), who made them
+├─ desk-devices.json        the fixed Desk ID of each installed agent
+├─ desk-settings.json       QuickDesk on / off / only with an invitation, the name apps show
+├─ desk-log.json            the last 500 desk sessions (who, which machine, when, the answer at the machine)
 ├─ guacamole.properties     generated Guacamole config
 └─ user-mapping.xml         generated Guacamole mapping (no cleartext credentials)
 ```
@@ -617,6 +630,7 @@ connection, on a **folder** or on **all connections**.
 | SSH | in-process with SSH.NET, shown in xterm.js |
 | Guacamole | Matgate mints short-lived, encrypted auth tokens per launch |
 | Files | in-process **SFTP** (SSH.NET), **FTP** (FluentFTP), **SMB** (SMBLibrary) |
+| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Services/DeskService + DeskRegistry (ids, invitations, who sees what), Agent/DeskRelay (the handshake between viewer and host), Web/EndpointMapping.Desk.cs |
 | Agent | one Avalonia program for Windows, Linux and macOS ([details](agent/README.md)) |
 | Browser farm | a small Python control API over a pool of `Xvfb + x11vnc + browser` slots, no Docker socket |
 | Storage | JSON files; passwords encrypted with AES-GCM |

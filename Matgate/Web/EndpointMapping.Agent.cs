@@ -53,12 +53,7 @@ public static partial class EndpointMapping
 
     // A terminal on the machine can do everything the machine's user can - more than any file rule allows.
     // Whoever is limited to a folder or to reading on this connection gets no terminal on it.
-    private static bool CanUseAgentTerminal(MatgateUser user, ServerEndpoint server)
-    {
-        return user.IsAdmin
-            || server.OwnerUserId == user.Id
-            || (user.FileAccessRules?.Any(rule => rule.ServerId == server.Id) != true && !IsReadOnlyFor(user, server));
-    }
+    private static bool CanUseAgentTerminal(MatgateUser user, ServerEndpoint server) => AccessResolver.CanUseAgentTerminal(user, server);
 
     // An agent that connects to Matgate itself (its configuration has Matgate's address): for a machine Matgate
     // cannot reach. It shows its token; the agent connection with that token is the one it is - compared in

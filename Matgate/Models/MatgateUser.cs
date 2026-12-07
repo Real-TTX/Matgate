@@ -26,6 +26,10 @@ public sealed class MatgateUser
     // saving a connection). Admins are always allowed.
     public bool CanQuickConnect { get; set; }
 
+    // Remote maintenance (Desk-API): sees the QuickDesk hosts of everybody, not only those of their own invitations.
+    // Admins always do. Users stored before it existed read as false.
+    public bool CanSeeAllDesk { get; set; }
+
     // Before 0.41.0: every shared connection. Moved into an entry on "all connections" (grants.json) once, then cleared.
     public bool ServerAccessAll { get; set; }
 

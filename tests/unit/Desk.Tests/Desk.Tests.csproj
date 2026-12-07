@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the Desk-API v1 in Matgate (docs/thixdesk-plan.md, step 3): the ids of hosts and how they run out, invitations and who sees what,
+       the handshake between a viewer and a QuickDesk host through a fake host and a fake viewer (WebSocket pairs), the throttle of
+       POST /api/desk/quick, the setting of QuickDesk, and the endpoints themselves on a real listener (no token, a wrong token, another app's token).
+
+         dotnet test tests/unit/Desk.Tests -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Matgate.Desk.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Matgate\Matgate.csproj" />
+    <ProjectReference Include="..\..\..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

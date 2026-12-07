@@ -13,24 +13,8 @@ namespace Matgate.Web;
 // screen viewer may send. Files copied on the machine are downloaded through screen-clip.
 public static partial class EndpointMapping
 {
-    private static readonly HashSet<string> ScreenOpsFromBrowser =
-    [
-        "screen.input", "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.sas", "screen.auth",
-        "screen.clip.set", "screen.clip.begin", "screen.clip.chunk", "screen.clip.end",
-        "screen.windows", "screen.window",
-        // The viewer's game controllers and microphone, for a machine that can take them.
-        "screen.pad", "screen.mic",
-    ];
-
-    // What a viewer who may only watch still sends: acknowledgements, the wish for a fresh picture, its size and
-    // quality, sound, and the answer to a login question. No keys, no pointer, no clipboard, no controller.
-    private static readonly HashSet<string> ScreenOpsWhenWatching =
-    [
-        "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.auth",
-    ];
-
-    private static bool ScreenOpAllowed(string op, bool watchOnly) =>
-        watchOnly ? ScreenOpsWhenWatching.Contains(op) : ScreenOpsFromBrowser.Contains(op);
+    // Which events of the viewer pass on to the machine: ScreenOps, shared with the desk screen.
+    private static bool ScreenOpAllowed(string op, bool watchOnly) => ScreenOps.Allowed(op, watchOnly);
 
     private static void MapAgentScreenEndpoints(WebApplication app)
     {
