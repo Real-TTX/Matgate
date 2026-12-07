@@ -208,7 +208,10 @@ funktionierender Code verschoben, kein unfertiger.
 Jeder Schritt: eigener Branch, Tests grün, CLAUDE.md/README des Repos nachgeführt, kurzer Eintrag in diesem Dokument
 („erledigt (Version)“). Reihenfolge ist verbindlich, wo „braucht“ steht.
 
-### Schritt 1 – Grundlagen festlegen (klein, ohne Code)
+### Schritt 1 – Grundlagen festlegen (klein, ohne Code) – **erledigt (7.12.2026)**
+
+Akzent `#9333EA`, MatDesk-Port 7093, App-ID `desk`. Repos [Real-TTX/ThixDesk](https://github.com/Real-TTX/ThixDesk) und [Real-TTX/MatDesk](https://github.com/Real-TTX/MatDesk): **privat** (die übrigen Thix-/Mat-Repos sind öffentlich – umstellen, wenn es so weit ist), Branches `main` und `dev`, Actions eingeschaltet; bisher nur README, `.gitignore`, `.gitattributes`, `.editorconfig` (aus ThixGate bzw. MatRoom). Lokal unter `Development/ThixDesk` und `Development/MatDesk`.
+
 
 - Akzent steht fest (`#9333EA`, siehe Entscheidungen). MatDesk-Port **7093** (siehe Entscheidungen), App-ID `desk`.
 - Repos `ThixDesk` und `MatDesk` auf GitHub anlegen (privat), **Actions in den Repo-Settings einschalten**.
