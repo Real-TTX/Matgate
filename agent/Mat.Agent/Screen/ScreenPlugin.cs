@@ -16,7 +16,7 @@ namespace Matgate.Agent.Screen;
 // One viewer at a time: a second one takes the screen over, the first is told so.
 public sealed class ScreenPlugin : IAgentScreen
 {
-    private readonly AgentConfig _config;
+    private readonly AgentCoreConfig _config;
     private readonly object _gate = new();
     private readonly bool _helper;
     private readonly HostLink? _host;
@@ -24,7 +24,7 @@ public sealed class ScreenPlugin : IAgentScreen
     private ScreenSession? _session;
 
     // inThisProcess: the helper itself, which always does the work here.
-    public ScreenPlugin(AgentConfig config, bool inThisProcess = false)
+    public ScreenPlugin(AgentCoreConfig config, bool inThisProcess = false)
     {
         _config = config;
         _helper = !inThisProcess && ScreenPlatform.Current.UsesHelper;

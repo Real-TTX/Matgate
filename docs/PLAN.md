@@ -461,6 +461,8 @@ Ziel also: EIN Agent mit Avalonia-Oberfläche (MatDesktop-Baukasten aus MatDesig
 `.github/workflows/desktop.yml`), als Dienst des Systems installiert, mit Bildschirm auch am
 Anmeldebildschirm. Etappen:
 
+> **Seit Agent 0.16.1:** `Screen/`, `Unix/Screen/`, `Connection`, `AgentLog`, `Machine`, `SessionNative`, `HostLink` und der Verbindungs-/Bildschirm-Teil der Konfiguration (`AgentCoreConfig`) liegen im Projekt `agent/Mat.Agent` (Namespaces unverändert); `IAgentScreen` und `AgentPlatform` stehen dort, `IPty`/`IPtyStarter`/`IAgentUpdates` weiter in `agent/Matgate.Agent/AgentServices.cs`. Die Dateipfade unten sind die damaligen. Siehe `docs/thixdesk-plan.md` Schritt 2.
+
 ### Etappe 1 - erledigt (0.25.0 / Agent 0.11.0): Kern überall, Dienst auf Linux/macOS
 
 - **Nähte im Kern** (`agent/Matgate.Agent/AgentServices.cs`): `IPty`/`IPtyStarter`, `IAgentScreen`

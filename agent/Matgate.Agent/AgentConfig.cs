@@ -5,7 +5,7 @@ namespace Matgate.Agent;
 
 // matgate-agent.json next to the executable (or the path given with --config). Created on the first
 // start with a fresh token; the folders and terminals are then filled in by hand.
-public sealed class AgentConfig
+public sealed class AgentConfig : AgentCoreConfig
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -21,12 +21,6 @@ public sealed class AgentConfig
     // The address to listen on. "0.0.0.0" = every network interface; "127.0.0.1" when Matgate runs on
     // the same machine (or reaches it through a tunnel) and nothing else should see the port.
     public string ListenAddress { get; set; } = "0.0.0.0";
-
-    // Matgate's "connection password" for this agent. Generated on the first start.
-    public string Token { get; set; } = "";
-
-    // Shown in Matgate when set; otherwise the machine name.
-    public string Name { get; set; } = "";
 
     // Linux and macOS, where the agent runs as the system's own service (root): the user programs in a
     // terminal run as - with that user's login, home folder and rights. Empty: as the agent itself.
@@ -56,19 +50,6 @@ public sealed class AgentConfig
     // Matgate may bring new versions on its own (when no terminal is open). Off: only "Jetzt aktualisieren".
     public bool AutoUpdate { get; set; } = true;
 
-    // The screen (desktop with mouse, keyboard, sound and clipboard) in Matgate. Works when the agent runs as
-    // the signed-in user, or as a LocalSystem service (then also at the sign-in screen); a service under any
-    // other account sees no desktop.
-    public bool Screen { get; set; } = true;
-
-    // Where the microphone of the person in the browser is played (see Screen/Microphone.cs). Empty: into a
-    // virtual audio cable, if the machine has one - its other end is a microphone programs can pick. A part
-    // of a playback device's name: into that device. "speakers": on the machine's loudspeakers. "off": nowhere.
-    public string Microphone { get; set; } = "";
-
-    // Game controllers of the browser as Xbox controllers of this machine. Needs the ViGEmBus driver.
-    public bool Gamepads { get; set; } = true;
-
     // The tunnel: Matgate reaches other machines in this machine's network through the agent - an RDP server,
     // a share, a database - as if it stood here. Off unless switched on: it opens this network to whoever may
     // use the agent's connection in Matgate.
@@ -77,11 +58,6 @@ public sealed class AgentConfig
     // Where the tunnel may lead: addresses or networks ("10.0.0.0/8", "192.168.1.20", "nas.local"). Empty: anywhere
     // this machine can reach.
     public List<string> TunnelAllow { get; set; } = [];
-
-    // Matgate's address ("https://matgate.example.com"). Set, the agent connects to Matgate itself and keeps
-    // that connection - for a machine Matgate cannot reach (no open port, behind a router). Matgate then uses
-    // this connection for everything, the tunnel included.
-    public string MatgateUrl { get; set; } = "";
 
     public static AgentConfig LoadOrCreate(string path, out bool created)
     {

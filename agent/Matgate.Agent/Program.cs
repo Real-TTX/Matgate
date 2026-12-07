@@ -458,6 +458,24 @@ static async Task RunAgentAsync(string[] args, string version)
     }
 
     AgentStatus.OpenTerminals = () => terminals.Count;
+
+    // What this agent offers on a connection: everything it has. The tunnel's streams belong to one connection, so the list
+    // (and the tunnel in it) is made anew for each.
+    IReadOnlyList<IAgentPlugin> Offer() =>
+    [
+        new FilesAgentPlugin(files),
+        new ScreenAgentPlugin(screen),
+        new TunnelAgentPlugin(config),
+        new TerminalsAgentPlugin(terminals),
+        new UpdatesAgentPlugin(config, updates, () =>
+        {
+            // A new version: as a service a non-zero exit makes the system start the agent again (Windows' failure
+            // actions with its updater, systemd, launchd).
+            Environment.Exit(AgentStatus.Mode == "service" ? 1 : 0);
+        }),
+        new MachineAgentPlugin(config, directory),
+    ];
+
     var tokenBytes = Encoding.UTF8.GetBytes(config.Token.Trim());
 
     var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
@@ -495,12 +513,7 @@ static async Task RunAgentAsync(string[] args, string version)
 
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         AgentLog.Write($"Matgate connected from {context.Connection.RemoteIpAddress}");
-        await new Connection(socket, config, directory, version, files, terminals, updates, screen, () =>
-        {
-            // A new version: as a service a non-zero exit makes the system start the agent again (Windows' failure
-            // actions with its updater, systemd, launchd).
-            Environment.Exit(AgentStatus.Mode == "service" ? 1 : 0);
-        }).RunAsync(context.RequestAborted);
+        await new Connection(socket, config, version, Offer()).RunAsync(context.RequestAborted);
 
         AgentLog.Write("Matgate disconnected");
     });
@@ -524,10 +537,7 @@ static async Task RunAgentAsync(string[] args, string version)
                     await outgoing.ConnectAsync(attach, stopping);
                     AgentLog.Write($"Connected to Matgate at {matgateUri.Host}");
                     wait = TimeSpan.FromSeconds(5);
-                    await new Connection(outgoing, config, directory, version, files, terminals, updates, screen, () =>
-                    {
-                        Environment.Exit(AgentStatus.Mode == "service" ? 1 : 0);
-                    }).RunAsync(stopping);
+                    await new Connection(outgoing, config, version, Offer()).RunAsync(stopping);
                     AgentLog.Write("The connection to Matgate ended");
                 }
                 catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or HttpRequestException or IOException or InvalidOperationException)

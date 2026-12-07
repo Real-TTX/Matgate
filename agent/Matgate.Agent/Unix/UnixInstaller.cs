@@ -32,7 +32,7 @@ public static class UnixInstaller
 
     public static string UnitPath => Mac ? $"/Library/LaunchDaemons/{LaunchLabel}.plist" : $"/etc/systemd/system/{ServiceName}.service";
 
-    public static bool IsRoot => Environment.UserName == "root";
+    public static bool IsRoot => Machine.IsRoot;
 
     // The icon in the notification area starts with whoever signs in: Linux through the desktop's autostart
     // folder, macOS as a LaunchAgent of the signed-in session.

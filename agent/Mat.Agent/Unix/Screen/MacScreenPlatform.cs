@@ -238,12 +238,12 @@ internal sealed class MacScreenPlatform : ScreenPlatform
 
     public override bool UsesHelper => !ScreenPlugin.TestMode;
 
-    public override bool IsSystem => UnixInstaller.IsRoot;
+    public override bool IsSystem => Machine.IsRoot;
 
     public override Process StartHelper(string arguments)
     {
         var start = new ProcessStartInfo { UseShellExecute = false };
-        if (UnixInstaller.IsRoot)
+        if (Machine.IsRoot)
         {
             var console = Mac.ConsoleUser();
             if (console <= 0)
