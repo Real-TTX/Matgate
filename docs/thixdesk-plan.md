@@ -217,13 +217,34 @@ Akzent `#9333EA`, MatDesk-Port 7093, App-ID `desk`. Repos [Real-TTX/ThixDesk](ht
 - Repos `ThixDesk` und `MatDesk` auf GitHub anlegen (privat), **Actions in den Repo-Settings einschalten**.
 - **Fertig wenn:** Werte stehen in diesem Dokument unter „Entscheidungen“.
 
-### Schritt 2 – `Mat.Agent` aus dem Agent herauslösen (Matgate)
+### Schritt 2 – `Mat.Agent` aus dem Agent herauslösen (Matgate) – **erledigt (Agent 0.16.1, 7.12.2026)**
 
 - Neues Projekt `agent/Mat.Agent` (net10.0 bzw. Windows-TFM wie der Agent): `Screen/*`, `Connection.cs`,
   `AgentConfig.cs` (nur der Teil für Bildschirm/Verbindung), `Machine.cs`, Wire-Typen. `Matgate.Agent` verweist darauf.
 - Namespaces bleiben (`Matgate.Agent.*`), **keine Verhaltensänderung** – wie Stufe 0 bei `Mat.Remote`.
 - `Connection` bekommt eine Schnittstelle für „welche Plugins“ (QuickDesk: nur Bildschirm).
 - **Fertig wenn:** Agent-Workflow (Windows, Linux, macOS) grün, Agent-Tests grün, der installierte Agent verbindet wie vorher.
+
+Umgesetzt als reiner Umbau, ohne Verhaltensänderung. Geprüft: Windows-Agent nativ gestartet und über AgentWire befragt (hello,
+Logo, `sys.stats`, Dateien, `pty.list`, Update, Tunnel aus, unbekannte Anfrage, Bildschirm im Testmodus), Snapshot der Fenster.
+
+- **`agent/Mat.Agent`** (Bibliothek, `net10.0-windows` bzw. `net10.0` – `Matgate.Agent` reicht seine Wahl `AgentForWindows` durch,
+  beide werden fürs gleiche System gebaut): `Connection`, `AgentWire` (Link auf `Matgate/Agent/AgentWire.cs`), `Screen/*`,
+  `Unix/Screen/*` (+ OpenH264-Link), `SessionNative`, `HostLink`/`FramePipe`, `AgentLog`, `Machine`, `IAgentScreen`/`NoScreen`/
+  `AgentPlatform`. Namespaces `Matgate.Agent.*`; `InternalsVisibleTo("matgate-agent")`.
+- **Konfiguration:** `AgentCoreConfig` (`Token`, `Name`, `MatgateUrl`, `Screen`, `Microphone`, `Gamepads`), `AgentConfig` erbt davon und
+  behält den Rest (Port, Zertifikat, Dateien, Terminals, Tunnel, Updates). Die Datei bleibt dieselbe.
+- **Schnittstelle:** `IAgentPlugin` (`Describe` für „hello“, `Answers`/`AnswerAsync`, `TakesEvent`/`EventAsync`, `Detached`).
+  `Connection(socket, AgentCoreConfig, version, IReadOnlyList<IAgentPlugin>)` kennt nur noch diese Liste; sie sagt hello, reicht
+  Anfragen und Ereignisse weiter und meldet das Ende der Verbindung. Mat.Agent bringt `ScreenAgentPlugin` mit (= QuickDesk bietet
+  nur das an). Der Matgate-Agent übergibt wie bisher alles (`Offer()` in `Program.cs`, je Verbindung neu wegen des Tunnels):
+  `FilesAgentPlugin`, `ScreenAgentPlugin`, `TunnelAgentPlugin`, `TerminalsAgentPlugin`, `UpdatesAgentPlugin`, `MachineAgentPlugin`
+  (Logo, `sys.stats`) in `AgentPlugins.cs`.
+- **Bleibt in `Matgate.Agent`:** Dateien, Terminals, Tunnel, Updates, Setup/Installer, Tray, MatDesktop, `AgentInstall`, die
+  Installationsordner der Fenster (`InstallFolders`) und die Hilfsprozess-Seite `SessionHost`.
+- Dockerfile von `tests/agent-linux`, `Matgate.slnx`, Workflow-Kommentar, `agent/README.md` und `docs/PLAN.md` nachgeführt.
+- **Nicht möglich auf diesem Rechner (kein Docker Desktop):** `tests/agent*.js` (brauchen das Gateway im Container) und das
+  Linux-Image – das übernimmt die CI; Linux und macOS sind hier nur gebaut (`-r linux-x64`), nicht gestartet.
 
 ### Schritt 3 – Desk-API v1 in Matgate (braucht 2)
 

@@ -105,7 +105,7 @@ internal sealed class AgentSetup
                     await Task.Run(() => uninstallWork(!run.DeleteData, Report));
                     setup.Window.Steps[^1].Text = run.DeleteData
                         ? "Programm, Einstellungen, Dienst und Autostart sind entfernt."
-                        : $"Programm, Dienst und Autostart sind entfernt. Die Einstellungen liegen weiter in {Machine.DataFolder}.";
+                        : $"Programm, Dienst und Autostart sind entfernt. Die Einstellungen liegen weiter in {InstallFolders.Data}.";
                     return;
                 }
 
@@ -153,8 +153,8 @@ internal sealed class AgentSetup
     }
 
     private Notice WelcomeNote() => new(_windows
-        ? $"Das Programm kommt nach {Machine.ProgramFolder}, die Einstellungen nach {Machine.DataFolder}. Für die Installation braucht es einmal Administratorrechte."
-        : $"Das Programm kommt nach {Machine.ProgramFolder}, die Einstellungen nach {Machine.DataFolder}. Der Agent läuft als Dienst des Systems; dafür fragt das Setup einmal nach dem Passwort eines Administrators.");
+        ? $"Das Programm kommt nach {InstallFolders.Program}, die Einstellungen nach {InstallFolders.Data}. Für die Installation braucht es einmal Administratorrechte."
+        : $"Das Programm kommt nach {InstallFolders.Program}, die Einstellungen nach {InstallFolders.Data}. Der Agent läuft als Dienst des Systems; dafür fragt das Setup einmal nach dem Passwort eines Administrators.");
 
     private MatSetupStep ConnectionStep()
     {
@@ -468,8 +468,8 @@ internal sealed class AgentSetup
     }
 
     private string RemovedText() => _windows
-        ? $"Entfernt werden {(_installed?.Mode == "service" ? "der Dienst" : "die Anmeldeaufgabe")}, die Firewall-Regel, das Symbol im Infobereich, der Eintrag unter Apps und das Programm in {Machine.ProgramFolder}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird."
-        : $"Entfernt werden der Dienst, das Symbol im Infobereich und das Programm in {Machine.ProgramFolder}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird.";
+        ? $"Entfernt werden {(_installed?.Mode == "service" ? "der Dienst" : "die Anmeldeaufgabe")}, die Firewall-Regel, das Symbol im Infobereich, der Eintrag unter Apps und das Programm in {InstallFolders.Program}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird."
+        : $"Entfernt werden der Dienst, das Symbol im Infobereich und das Programm in {InstallFolders.Program}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird.";
 
     // The last page: whether the agent answers, and what Matgate needs - ready to copy (AGENT-02).
     internal void ShowDetails(SetupResult result)
@@ -477,7 +477,7 @@ internal sealed class AgentSetup
         _details.Children.Clear();
         _details.Children.Add(result.Listening
             ? new Notice($"Der Agent läuft und wartet auf Port {result.Port} auf Matgate.", "Success")
-            : new Notice($"Installiert, aber der Agent antwortet noch nicht auf Port {result.Port}. Das Log liegt in {Machine.DataFolder}.", "Warning"));
+            : new Notice($"Installiert, aber der Agent antwortet noch nicht auf Port {result.Port}. Das Log liegt in {InstallFolders.Data}.", "Warning"));
         foreach (var field in ConnectionDetails.Fields(result.Token, result.Fingerprint, result.Port))
         {
             _details.Children.Add(field);

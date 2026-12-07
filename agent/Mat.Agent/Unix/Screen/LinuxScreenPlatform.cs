@@ -28,7 +28,7 @@ internal static class XServers
             return new XServer(given, Environment.GetEnvironmentVariable("MATGATE_AGENT_XAUTHORITY"), 0, 0);
         }
 
-        if (!UnixInstaller.IsRoot)
+        if (!Machine.IsRoot)
         {
             // Started by somebody on their desktop: their own display.
             return Environment.GetEnvironmentVariable("DISPLAY") is { Length: > 0 } own
@@ -187,7 +187,7 @@ internal sealed unsafe class LinuxScreenPlatform : ScreenPlatform
 
     public override bool UsesHelper => !ScreenPlugin.TestMode;
 
-    public override bool IsSystem => UnixInstaller.IsRoot;
+    public override bool IsSystem => Machine.IsRoot;
 
     public override Process StartHelper(string arguments)
     {
@@ -261,7 +261,7 @@ internal sealed unsafe class LinuxScreenPlatform : ScreenPlatform
     // person signed in - the usual way today) may not attach it. So it is given to that user.
     public static void GiveToServer(int segment)
     {
-        if (!UnixInstaller.IsRoot || !int.TryParse(System.Environment.GetEnvironmentVariable("MATGATE_AGENT_XPID"), out var pid) || pid == 0)
+        if (!Machine.IsRoot || !int.TryParse(System.Environment.GetEnvironmentVariable("MATGATE_AGENT_XPID"), out var pid) || pid == 0)
         {
             return;
         }

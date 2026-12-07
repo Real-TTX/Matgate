@@ -6,8 +6,11 @@
     (MatDesktop/, a copy from MatDesign - never edited here).
 
     What talks to Matgate is the same everywhere (the files in this folder). What belongs to a system is in
-    its own files: Windows in ConPty, PtyLauncher, SessionHost, SessionNative, UpdatePlugin, Screen/ and
+    its own files: Windows in ConPty, PtyLauncher, SessionHost, UpdatePlugin and
     Setup/Installer + WindowsNative; Linux and macOS in Unix/.
+
+    The connection, the wire format, the screen and the log are in ../Mat.Agent (a library the other agents build on too): what
+    this program offers on the connection are the plugins of AgentPlugins.cs, which Program.cs hands to it.
 
     dotnet publish -r win-x64 | linux-x64 | linux-arm64 | osx-arm64 | osx-x64: one self-contained file.
   -->
@@ -23,7 +26,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>matgate-agent</AssemblyName>
     <RootNamespace>Matgate.Agent</RootNamespace>
-    <VersionPrefix>0.16.0</VersionPrefix>
+    <VersionPrefix>0.16.1</VersionPrefix>
     <AvaloniaVersion>11.3.22</AvaloniaVersion>
     <!-- The windows are built in code; bindings in MatDesktop's templates resolve as its own project compiles them. -->
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
@@ -72,10 +75,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(AgentForWindows)' != 'true'">
-    <Compile Remove="Screen\ScreenProbe.cs" />
-    <Compile Remove="ConPty.cs;PtyLauncher.cs;SessionNative.cs;UpdatePlugin.cs" />
-    <!-- OpenH264 as Matgate itself binds it: the software encoder of the screen on Linux. -->
-    <Compile Include="..\..\Mat.Remote\Video\OpenH264.cs" Link="Unix\Screen\OpenH264.cs" />
+    <Compile Remove="ConPty.cs;PtyLauncher.cs;UpdatePlugin.cs" />
     <Compile Remove="Setup\Installer.cs;Setup\WindowsNative.cs" />
   </ItemGroup>
 
@@ -85,20 +85,16 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
     <!-- "matgate-agent snapshot <folder>" draws every window without a screen. -->
     <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
-    <PackageReference Include="Concentus" Version="2.2.2" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(AgentForWindows)' == 'true'">
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.*" />
-    <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
-    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
-    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The wire format lives in the gateway project and is compiled into both, so the two sides
-         cannot drift apart. -->
-    <Compile Include="..\..\Matgate\Agent\AgentWire.cs" Link="AgentWire.cs" />
+    <!-- The connection, the wire format (AgentWire, compiled into Matgate too, so the two cannot drift apart), the screen and the
+         log are Mat.Agent. Windows or not is decided here and passed on, so both are built for the same system. -->
+    <ProjectReference Include="../Mat.Agent/Mat.Agent.csproj" AdditionalProperties="AgentForWindows=$(AgentForWindows)" />
   </ItemGroup>
 
 </Project>

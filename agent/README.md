@@ -343,13 +343,22 @@ The connection in Matgate stays until it is deleted there.
 dotnet publish agent/Matgate.Agent -c Release -r win-x64 -o publish/agent     # or linux-x64, linux-arm64, osx-arm64, osx-x64
 ```
 
-One project for every system. Its windows are **Avalonia** in the look of **MatDesktop** (`MatDesktop/`,
+One project for every system, on top of the library **`agent/Mat.Agent`** (`dotnet build` builds both). `Mat.Agent` is what
+every agent for Matgate shares - and what ThixDesk and QuickDesk will build on, so that they need not carry files, terminals and
+a tunnel: the connection (`Connection`, which only knows the plugins it is given: `IAgentPlugin`), the wire format
+(`AgentWire`), the machine's screen (`Screen/`, `Unix/Screen/`, `SessionNative`, `HostLink`), the log, `Machine` and the part of
+the configuration that belongs to the connection and the screen (`AgentCoreConfig`: `Name`, `Token`, `MatgateUrl`, `Screen`,
+`Microphone`, `Gamepads`; `AgentConfig` continues it, the file is one). The namespaces stay `Matgate.Agent.*`. What this agent
+offers on a connection is the list `Offer()` in `Program.cs` hands to `Connection` - files, the screen, the tunnel, terminals,
+updates and the machine's own information (`AgentPlugins.cs`); a program that offers only the screen gives it just that one.
+
+`Matgate.Agent`'s windows are **Avalonia** in the look of **MatDesktop** (`MatDesktop/`,
 the desktop toolkit of MatDesign - a copy, never edited here: change it in MatDesign and copy it again with
 `node tools/matdesktop-copy.js <this folder>`): `Ui/AgentSetup.cs` (the setup window), `Ui/AgentTray.cs` (the
 icon, Info, the connection details), `Ui/Snapshot.cs` (the pictures). What talks to Matgate is the same
-everywhere (the files in the project's folder); what belongs to a system is compiled only for it - Windows:
-`ConPty`, `PtyLauncher`, `SessionHost`, `SessionNative`, `UpdatePlugin`, `Screen/`, `Setup/Installer`;
-Linux and macOS: `Unix/`. `Setup/AgentInstall.cs` is the one door to either installer.
+everywhere; what belongs to a system is compiled only for it - Windows: `ConPty`, `PtyLauncher`, `SessionHost`,
+`UpdatePlugin`, `Setup/Installer` (and, in `Mat.Agent`, `Screen/ScreenProbe` and `SessionNative`);
+Linux and macOS: `Unix/` (and `Mat.Agent`'s `Unix/Screen/`). `Setup/AgentInstall.cs` is the one door to either installer.
 
 One self-contained file. `matgate-agent.exe run [--config path]` starts the agent by hand (a
 `matgate-agent.json` next to the exe is created if missing).
@@ -428,4 +437,4 @@ A terminal or the screen can do whatever the agent's user can. So:
 
 One WebSocket (`wss://host:port/matgate`, `Authorization: Bearer <token>`), opened by Matgate.
 Every message is binary: a 4-byte header length, a JSON header (request, response or event) and an
-optional raw payload. The format is `Matgate/Agent/AgentWire.cs`, compiled into both sides.
+optional raw payload. The format is `Matgate/Agent/AgentWire.cs`, compiled into both sides (the agent gets it through `Mat.Agent`).

@@ -229,7 +229,7 @@ internal sealed class AgentTray
             facts.Add(new("Terminals", status.Terminals == 0 ? "keine offen" : $"{status.Terminals} offen"));
         }
 
-        facts.Add(new("Datenordner", Machine.DataFolder, IsMono: true));
+        facts.Add(new("Datenordner", InstallFolders.Data, IsMono: true));
         return facts;
     }
 

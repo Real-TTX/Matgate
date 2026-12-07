@@ -3,7 +3,8 @@ name: Agent
 # Builds the agent for every system and puts the programs into the rolling release "agent-latest", where
 # Matgate's connection form links to them and Matgate itself reads the updates from:
 #
-# It is one program everywhere (agent/Matgate.Agent): the agent itself, its setup window and its icon in
+# It is one program everywhere (agent/Matgate.Agent, on the library agent/Mat.Agent that holds the connection, the wire
+# format and the screen): the agent itself, its setup window and its icon in
 # the notification area.
 #
 #   Windows          matgate-agent.exe         + matgate-agent.json

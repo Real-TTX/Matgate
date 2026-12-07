@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Mat.Agent: what every program that is an agent for Matgate (and later for ThixDesk, QuickDesk and MatDesk) shares - the connection
+    (Connection, with the plugins it is given: IAgentPlugin), the wire format (AgentWire), the machine's screen with mouse, keyboard,
+    sound and clipboard (Screen/, Unix/Screen/), the configuration of the connection and the screen (AgentCoreConfig), the log and the
+    link to a helper process in another session (HostLink).
+    Used by agent/Matgate.Agent, the Matgate agent itself: files, terminals, tunnel, updates, setup and tray stay there.
+    The namespaces stay Matgate.Agent.* so that the agent's code and files are unchanged by the move (as with Mat.Remote).
+
+    Windows or not is chosen as in Matgate.Agent: from the runtime identifier, else from the system it is built on - and Matgate.Agent
+    passes its own choice on (AgentForWindows), so the two are always built for the same system.
+  -->
+  <PropertyGroup>
+    <AgentForWindows Condition="'$(AgentForWindows)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier.StartsWith('win'))</AgentForWindows>
+    <AgentForWindows Condition="'$(AgentForWindows)' == '' and '$(OS)' == 'Windows_NT'">true</AgentForWindows>
+    <AgentForWindows Condition="'$(AgentForWindows)' == ''">false</AgentForWindows>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Matgate.Agent</RootNamespace>
+    <VersionPrefix>0.1.0</VersionPrefix>
+  </PropertyGroup>
+
+  <!-- WinForms is what the screen's clipboard bridge runs its message loop with. -->
+  <PropertyGroup Condition="'$(AgentForWindows)' == 'true'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <DefineConstants>$(DefineConstants);AGENT_WINDOWS</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AgentForWindows)' != 'true'">
+    <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);AGENT_UNIX</DefineConstants>
+    <!-- The shared files call a few Windows-only functions behind OperatingSystem.IsWindows(). -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The agent's own program reaches the internals (the screen's platform, the helper link) - they are not a public surface. -->
+    <InternalsVisibleTo Include="matgate-agent" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WinForms and Drawing name many things like Avalonia (Application, Button, Control): nothing of them is in scope
+         unless a file asks for it. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AgentForWindows)' == 'true'">
+    <Compile Remove="Unix\**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AgentForWindows)' != 'true'">
+    <Compile Remove="Screen/ScreenProbe.cs;SessionNative.cs" />
+    <!-- OpenH264 as Matgate itself binds it: the software encoder of the screen on Linux. -->
+    <Compile Include="..\..\Mat.Remote\Video\OpenH264.cs" Link="Unix\Screen\OpenH264.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AgentForWindows)' == 'true'">
+    <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The wire format lives in the gateway project and is compiled into both sides, so the two cannot drift apart. -->
+    <Compile Include="..\..\Matgate\Agent\AgentWire.cs" Link="AgentWire.cs" />
+  </ItemGroup>
+
+</Project>
