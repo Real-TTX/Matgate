@@ -61,6 +61,13 @@ public static class AccessResolver
 
     public static bool IsReadOnly(MatgateUser user, ServerEndpoint server) => Level(user, server) == AccessLevel.ReadOnly;
 
+    // A terminal or the screen on the machine can do everything the machine's user can - more than any file rule allows. Whoever is limited
+    // to a folder or to reading on this connection gets none of them (and only watches the screen, where they may at all).
+    public static bool CanUseAgentTerminal(MatgateUser user, ServerEndpoint server) =>
+        user.IsAdmin
+        || server.OwnerUserId == user.Id
+        || (user.FileAccessRules?.Any(rule => rule.ServerId == server.Id) != true && !IsReadOnly(user, server));
+
     // Every reason this user has for this connection; empty when they may not use it at all.
     public static List<AccessReason> Reasons(MatgateUser user, ServerEndpoint server)
     {

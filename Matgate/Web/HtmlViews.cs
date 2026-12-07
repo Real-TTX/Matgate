@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Security.Claims;
 using System.Globalization;
 using System.Reflection;
@@ -719,6 +719,7 @@ public sealed partial class HtmlViews
                         <label class="check"><input type="checkbox" name="canManageServers"{{Checked(editedUser.CanManageServers)}}> <span>{{T(context, "Manage servers")}}</span></label>
                         <label class="check"><input type="checkbox" name="canCreateServers"{{Checked(editedUser.CanCreateServers)}}> <span>{{T(context, "Can create own servers")}}</span></label>
                         <label class="check"><input type="checkbox" name="canQuickConnect"{{Checked(editedUser.CanQuickConnect)}}> <span>{{(de ? "Quick-Connect erlauben" : "Allow quick connect")}}</span></label>
+                        <label class="check"><input type="checkbox" name="canSeeAllDesk"{{Checked(editedUser.CanSeeAllDesk)}}> <span>{{(de ? "Fernwartung: alle Sitzungen sehen" : "Remote maintenance: see all sessions")}}</span></label>
                     </fieldset>
                     <fieldset class="settings-group">
                         <legend>{{(de ? "Ablagen" : "Places")}}</legend>
@@ -827,7 +828,8 @@ public sealed partial class HtmlViews
         IReadOnlyList<UserGroup>? groups = null,
         IReadOnlyList<FolderDefinition>? folderObjects = null,
         IReadOnlyList<AccessGrant>? grants = null,
-        string connectionsAccess = "")
+        string connectionsAccess = "",
+        DeskAdminData? desk = null)
     {
         var de = Language(context) == "de";
         var openLabel = T(context, "Open");
@@ -1001,6 +1003,11 @@ public sealed partial class HtmlViews
         if (browser is not null)
         {
             tabs.Add(new("browser", de ? "Browser-Farm" : "Browser farm", Icon("globe"), BrowserAdminPanel(context, browser, de)));
+        }
+
+        if (desk is not null)
+        {
+            tabs.Add(new("desk", de ? "Fernwartung" : "Remote maintenance", Icon("desktop"), DeskAdminPanel(context, desk, de)));
         }
 
         var tabParam = context.Request.Query["tab"].ToString().ToLowerInvariant();

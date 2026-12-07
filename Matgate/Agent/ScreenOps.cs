@@ -1,0 +1,24 @@
+namespace Matgate.Agent;
+
+// Which events of a screen viewer (the browser, ThixDesk) the gateway passes on to the machine, and which it drops. One list for the
+// agent screen in the browser (EndpointMapping.AgentScreen) and for the desk screen (DeskRelay), so they cannot drift apart.
+public static class ScreenOps
+{
+    private static readonly HashSet<string> FromViewer =
+    [
+        "screen.input", "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.sas", "screen.auth",
+        "screen.clip.set", "screen.clip.begin", "screen.clip.chunk", "screen.clip.end",
+        "screen.windows", "screen.window",
+        // The viewer's game controllers and microphone, for a machine that can take them.
+        "screen.pad", "screen.mic",
+    ];
+
+    // What a viewer who may only watch still sends: acknowledgements, the wish for a fresh picture, its size and
+    // quality, sound, and the answer to a login question. No keys, no pointer, no clipboard, no controller.
+    private static readonly HashSet<string> WhenWatching =
+    [
+        "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.auth",
+    ];
+
+    public static bool Allowed(string op, bool watchOnly) => watchOnly ? WhenWatching.Contains(op) : FromViewer.Contains(op);
+}

@@ -52,6 +52,9 @@ public sealed class AgentClientPool(ILogger<AgentClientPool> logger)
 
     public bool IsAttached(Guid serverId) => _attached.TryGetValue(serverId, out var link) && link.IsOpen;
 
+    // The connection an agent opened itself, while it is open (the desk list shows these devices).
+    public AgentLink? AttachedLink(Guid serverId) => _attached.TryGetValue(serverId, out var link) && link.IsOpen ? link : null;
+
     public async Task<AgentLink> GetAsync(ServerEndpoint server, CancellationToken cancellationToken)
     {
         if (server.Protocol != ServerProtocol.Agent)
@@ -145,6 +148,9 @@ public sealed class AgentLink : IDisposable
     }
 
     public string Fingerprint { get; }
+
+    // When this connection was made.
+    public DateTimeOffset Since { get; } = DateTimeOffset.UtcNow;
 
     public bool IsOpen => _socket.State == WebSocketState.Open && !_closed.IsCancellationRequested;
 
@@ -315,7 +321,8 @@ public sealed class AgentLink : IDisposable
                     case "evt" when frame.Op == "tcp.close" && _tunnels.TryRemove(frame.Text("id") ?? "", out var gone):
                         gone.OnClosed();
                         break;
-                    case "evt" when frame.Op.StartsWith("screen.", StringComparison.Ordinal) && _screens.TryGetValue(frame.Text("session") ?? "", out var screen):
+                    // desk.* is the handshake of a desk host (docs/thixdesk-plan.md): it goes to that session's viewer like the screen does.
+                    case "evt" when (frame.Op.StartsWith("screen.", StringComparison.Ordinal) || frame.Op.StartsWith("desk.", StringComparison.Ordinal)) && _screens.TryGetValue(frame.Text("session") ?? "", out var screen):
                         // Queued by the listener: a slow browser must not hold up this connection.
                         await screen.OnFrameAsync(frame);
                         break;

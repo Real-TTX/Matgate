@@ -1,0 +1,71 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Mat.Remote.Contracts.Desk;
+
+// The Desk-API v1: what a server must offer to be a desk server (Matgate, MatDesk, MatRemote), and what ThixDesk, QuickDesk and
+// the browser speak to it. The paths, the names and the tokens' prefixes are fixed here; the shapes are the records of this folder.
+public static class DeskApi
+{
+    // GET /app/api/desk/info says it: an app refuses a server that says less than this.
+    public const int Version = 1;
+
+    // What the server is. MatRemote is the remote-maintenance part of Matgate (docs/thixdesk-plan.md).
+    public const string KindMatgate = "matgate";
+    public const string KindMatDesk = "matdesk";
+    public const string KindMatRemote = "matremote";
+
+    public const string InfoPath = "/app/api/desk/info";
+    public const string QuickPath = "/api/desk/quick";
+    public const string AttachPath = "/api/desk/attach";
+    public const string SessionsPath = "/app/api/desk/sessions";
+    public const string InvitesPath = "/app/api/desk/invites";
+
+    // The viewer's screen: "/app/api/desk/{deskId}/screen".
+    public static string ScreenPath(string deskId) => $"/app/api/desk/{deskId}/screen";
+
+    // A QuickDesk host's key to /api/desk/attach (the host got it from POST /api/desk/quick). A viewer's token is "mgd_" (the app
+    // sign-in), an installed agent's is its own.
+    public const string QuickTokenPrefix = "mdq_";
+
+    // The viewer's side of a screen asks for one of these pictures (query "picture").
+    public const string PictureTiles = "tiles";
+    public const string PictureH264 = "h264";
+
+    // What a server can carry (DeskInfo.Features).
+    public static readonly IReadOnlyList<string> Features = ["screen"];
+
+    // An invitation's code: four characters of the alphabet below (no 0/O/1/I/L - read aloud and typed in by hand).
+    public const string InviteAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    public const int InviteLength = 4;
+
+    // A host's id: nine digits, shown as "123 456 789".
+    public const int IdLength = 9;
+
+    // How QuickDesk may be used on a server (a setting of the server): "on" (with or without an invitation), "invite" (only with an
+    // invitation of a supporter), "off".
+    public const string QuickOn = "on";
+    public const string QuickInvite = "invite";
+    public const string QuickOff = "off";
+
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    // "123456789" -> "123 456 789".
+    public static string FormatId(string deskId) =>
+        deskId.Length == IdLength ? $"{deskId[..3]} {deskId[3..6]} {deskId[6..]}" : deskId;
+
+    // What a person typed ("123 456 789", "123-456-789") back to nine digits; null when it is not an id.
+    public static string? ParseId(string? text)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        var digits = new string(text.Where(character => !char.IsWhiteSpace(character) && character != '-').ToArray());
+        return digits.Length == IdLength && digits.All(char.IsAsciiDigit) ? digits : null;
+    }
+}

@@ -24,7 +24,7 @@ stack's `desktop` container - xrdp on 3389, TigerVNC on 5901, an xterm in each, 
 more on 3390 from a server that insists on Network Level Authentication - and reads there with
 `docker exec` what really arrived. The engine's parts have unit tests of their own in `tests/unit`
 (`dotnet test tests/unit/<part>.Tests`); so have the permissions - levels, inheritance through folders, the move of the old access and the lock on read-only SQL (`Access.Tests`, with `access.js` going through the pages); so has the key bar's translation of a button's keys into scan codes,
-terminal bytes and keysyms (`KeyBar.Tests`), while `key-bar.js` presses the buttons in real sessions. That script waits for a busy remote desktop rather than assuming a
+terminal bytes and keysyms (`KeyBar.Tests`); so has the Desk-API of the remote maintenance - ids and how they run out, invitations, who sees what, the handshake between a fake host and a fake viewer on WebSocket pairs, the throttle and the endpoints on a real listener (`Desk.Tests`), while `key-bar.js` presses the buttons in real sessions. That script waits for a busy remote desktop rather than assuming a
 quiet machine: a resize that takes xrdp a tenth of a second alone takes half a minute beside eighty other
 containers.
 

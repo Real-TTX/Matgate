@@ -22,6 +22,9 @@ public sealed partial class HtmlViews
             + Hidden("code_challenge", request.CodeChallenge)
             + Hidden("state", request.State)
             + Hidden("device", request.Device);
+        // ThixGate works with the connections; ThixDesk (remote maintenance, the Desk-API) with the waiting hosts and the devices that are online.
+        var permissionsConnections = $$"""<li>{{E(de ? "die Remote-Desktops und Terminals (RDP, VNC, SSH) sehen, mit denen du arbeiten darfst – ohne Passwörter," : "see the remote desktops and terminals (RDP, VNC, SSH) you may work in – without passwords,")}}</li><li>{{E(de ? "sich über Matgate mit genau diesen Verbindungen verbinden." : "connect to exactly these connections through Matgate.")}}</li>""";
+        var permissionsDesk = $$"""<li>{{E(de ? "die Rechner sehen, die auf dich warten (QuickDesk mit deiner Einladung) oder die du fernwarten darfst," : "see the machines waiting for you (QuickDesk with your invitation) or that you may maintain,")}}</li><li>{{E(de ? "Einladungen für QuickDesk erzeugen und dich mit einem Rechner verbinden – dort fragt zuerst die Person am Rechner." : "make invitations for QuickDesk and connect to a machine – the person at the machine is asked first.")}}</li>""";
         var body = $$"""
             <div class="conn-page" data-app-authorize>
                 <section class="page-head">
@@ -35,8 +38,7 @@ public sealed partial class HtmlViews
                         ? $"{appName} meldet sich auf diesem Gerät als {who} ({user.UserName}) bei Matgate an. Es darf dann:"
                         : $"{appName} signs in to Matgate on this device as {who} ({user.UserName}). It may then:")}}</p>
                     <ul>
-                        <li>{{E(de ? "die Remote-Desktops und Terminals (RDP, VNC, SSH) sehen, mit denen du arbeiten darfst – ohne Passwörter," : "see the remote desktops and terminals (RDP, VNC, SSH) you may work in – without passwords,")}}</li>
-                        <li>{{E(de ? "sich über Matgate mit genau diesen Verbindungen verbinden." : "connect to exactly these connections through Matgate.")}}</li>
+                        {{(request.Client == "thixdesk" ? permissionsDesk : permissionsConnections)}}
                     </ul>
                     <p class="muted">{{E(de
                         ? "Unter Einstellungen → Sicherheit → Geräte meldest du das Gerät jederzeit wieder ab."
