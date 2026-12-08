@@ -203,10 +203,18 @@ public sealed class AgentLink : IDisposable
             throw new InvalidOperationException("The connection to the agent is closed.");
         }
 
+        // The other side refuses a message over the limit and drops the whole connection with every session on it: what a viewer makes of a frame (the session field added, a text
+        // that grows when it is escaped) is measured as it goes out, and only that frame fails - for the caller, who ends that viewer's session.
+        var message = AgentWire.Encode(frame);
+        if (message.Length > AgentWire.MaxMessageBytes)
+        {
+            throw new InvalidOperationException("The message is too large.");
+        }
+
         await _sendLock.WaitAsync(cancellationToken);
         try
         {
-            await AgentWire.SendAsync(_socket, frame, cancellationToken);
+            await _socket.SendAsync(message, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
         }
         catch (WebSocketException)
         {

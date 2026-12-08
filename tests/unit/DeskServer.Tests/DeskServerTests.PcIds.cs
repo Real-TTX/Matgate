@@ -392,22 +392,28 @@ public sealed partial class DeskServerTests
             clock.Now += TimeSpan.FromMinutes(1);
         }
 
-        // "second" comes back on another day: it is proven. "first" and "third" are not.
+        // A person looks at "second" and its host says yes: it is proven. "first" and "third" are not - and they are not the oldest by chance: "first" is used again later, "second" is
+        // not touched after that, so the order of use alone would drop "second" and then "third".
         clock.Now += TimeSpan.FromDays(2);
-        Assert.Equal(ids["second"], registry.Register(Asks(PcKey.Compute("second", Server)), DeskApi.QuickOn, "x").Host!.DeskId);
+        Prove(registry, ids["second"]);
+        clock.Now += TimeSpan.FromMinutes(5);
+        Assert.Equal(ids["first"], registry.Register(Asks(PcKey.Compute("first", Server)), DeskApi.QuickOn, "x").Host!.DeskId);
 
         var fourth = registry.Register(Asks(PcKey.Compute("fourth", Server)), DeskApi.QuickOn, "x");
         Assert.True(fourth.PcId);
         registry.Claim(fourth.Host!);
 
         Assert.Equal(3, registry.IdCounts().Pcs);
-        Assert.Null(registry.PcIdOf(PcKey.Compute("first", Server)!));
+        // "third" was used longest ago of the two that are not proven, so it goes.
+        Assert.Null(registry.PcIdOf(PcKey.Compute("third", Server)!));
         Assert.Equal(ids["second"], registry.PcIdOf(PcKey.Compute("second", Server)!));
-        Assert.Equal(ids["third"], registry.PcIdOf(PcKey.Compute("third", Server)!));
+        Assert.Equal(ids["first"], registry.PcIdOf(PcKey.Compute("first", Server)!));
         Assert.Equal(fourth.Host!.DeskId, registry.PcIdOf(PcKey.Compute("fourth", Server)!));
-        // What was dropped is barred like an expired id.
-        Assert.Contains(_memory.Retired, retired => retired.IdHash == PcKey.HashId(ids["first"]));
-        Assert.DoesNotContain(_memory.PcIds, entry => entry.DeskId == ids["first"]);
+        // What was dropped had never been looked at by anybody: its id is not barred (no note or favourite can point at it), and the list of barred ids does not grow with every drop.
+        registry.Flush();
+        Assert.DoesNotContain(_memory.PcIds, entry => entry.DeskId == ids["third"]);
+        Assert.Empty(_memory.Retired);
+        Assert.Contains(_memory.PcIds, entry => entry.DeskId == ids["second"] && entry.Proven);
     }
 
     [Fact]
@@ -423,13 +429,171 @@ public sealed partial class DeskServerTests
         clock.Now += TimeSpan.FromDays(2);
         foreach (var name in new[] { "a", "b" })
         {
-            Assert.True(registry.Register(Asks(PcKey.Compute(name, Server)), DeskApi.QuickOn, "x").PcId);
+            var again = registry.Register(Asks(PcKey.Compute(name, Server)), DeskApi.QuickOn, "x");
+            Assert.True(again.PcId);
+            Prove(registry, again.Host!.DeskId);
         }
 
         var late = registry.Register(Asks(PcKey.Compute("late", Server)), DeskApi.QuickOn, "x");
         Assert.False(late.PcId);
         registry.Claim(late.Host!);
         Assert.Equal(2, registry.IdCounts().Pcs);
+    }
+
+    // A person looked at the PC and the host said yes.
+    private static void Prove(DeskRegistry registry, string deskId)
+    {
+        Assert.NotNull(registry.BeginSession(deskId, "KUNDE-PC", "Sue"));
+        registry.SetSessionMode(deskId, DeskModes.Control);
+        registry.EndViewer(deskId);
+    }
+
+    [Fact]
+    public void Entries_that_only_registered_again_never_become_proven_so_a_flood_cannot_make_its_entries_stay_and_lock_the_table()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read, maxPcIds: 10);
+        var keys = Enumerable.Range(0, 10).Select(index => PcKey.Compute("flood-" + index, Server)!).ToList();
+        foreach (var key in keys)
+        {
+            registry.Claim(registry.Register(Asks(key), DeskApi.QuickOn, "203.0.113.7").Host!);
+        }
+
+        // The next day each of them registers again (and connects), every day for a month: anybody can do that.
+        for (var day = 0; day < 30; day++)
+        {
+            clock.Now += TimeSpan.FromDays(1) + TimeSpan.FromMinutes(5);
+            foreach (var key in keys)
+            {
+                registry.Claim(registry.Register(Asks(key), DeskApi.QuickOn, "203.0.113.7").Host!);
+            }
+        }
+
+        // A real new PC still gets a place, and it is the flood's entry that goes (their hosts are gone by now).
+        clock.Now += DeskRegistry.IdleLifetime + TimeSpan.FromSeconds(1);
+        var real = registry.Register(Asks(KeyA), DeskApi.QuickOn, "198.51.100.9");
+        Assert.True(real.PcId);
+        registry.Claim(real.Host!);
+        Assert.Equal(real.Host!.DeskId, registry.PcIdOf(KeyA));
+        Assert.Equal(10, registry.IdCounts().Pcs);
+    }
+
+    [Fact]
+    public void A_registration_is_told_kept_only_when_there_is_a_place_for_it_the_places_that_other_hosts_hold_count()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read, maxPcIds: 2);
+        var proven = registry.Register(Asks(PcKey.Compute("proven", Server)), DeskApi.QuickOn, "x");
+        registry.Claim(proven.Host!);
+        Prove(registry, proven.Host!.DeskId);
+        registry.Claim(registry.Register(Asks(PcKey.Compute("idle", Server)), DeskApi.QuickOn, "x").Host!);
+        clock.Now += TimeSpan.FromMinutes(10);
+
+        // One place can be taken (the idle one): the first to ask is told kept, the second is not - both would have taken the same one.
+        var first = registry.Register(Asks(PcKey.Compute("first", Server)), DeskApi.QuickOn, "y");
+        var second = registry.Register(Asks(PcKey.Compute("second", Server)), DeskApi.QuickOn, "z");
+        Assert.True(first.PcId);
+        Assert.False(second.PcId);
+        registry.Claim(first.Host!);
+        registry.Claim(second.Host!);
+
+        Assert.NotNull(first.Host!.PcKeyHash);
+        Assert.Null(second.Host!.PcKeyHash);
+        Assert.Equal(first.Host.DeskId, registry.PcIdOf(PcKey.Compute("first", Server)!));
+        Assert.Equal(proven.Host.DeskId, registry.PcIdOf(PcKey.Compute("proven", Server)!));
+    }
+
+    [Fact]
+    public void An_entry_whose_host_lives_is_not_dropped_for_a_new_PC()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read, maxPcIds: 1);
+        var first = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        registry.Claim(first.Host!);
+
+        // Its host is still registered (two minutes after the socket ended): not a place to take.
+        var other = registry.Register(Asks(KeyB), DeskApi.QuickOn, "y");
+        Assert.False(other.PcId);
+        Assert.Equal(first.Host!.DeskId, registry.PcIdOf(KeyA));
+
+        clock.Now += DeskRegistry.IdleLifetime + TimeSpan.FromSeconds(1);
+        Assert.True(registry.Register(Asks(KeyB), DeskApi.QuickOn, "y").PcId);
+    }
+
+    [Fact]
+    public void Many_new_entries_do_not_write_the_whole_table_each_time_and_a_flush_does_not_hold_the_registry()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var slow = new SlowStore();
+        var registry = new DeskRegistry(slow, clock.Read, maxPcIds: 50);
+        for (var index = 0; index < 200; index++)
+        {
+            registry.Claim(registry.Register(Asks(PcKey.Compute("many-" + index, Server)), DeskApi.QuickOn, "n" + index).Host!);
+            clock.Now += TimeSpan.FromSeconds(1);
+        }
+
+        // 200 entries made (150 of them took the place of another) and a few writes at most - not one per entry.
+        Assert.InRange(slow.PcWrites, 1, 3);
+        Assert.Equal(50, registry.IdCounts().Pcs);
+
+        // What is due is written by the flush, with the store taking its time: the registry answers meanwhile.
+        clock.Now += TimeSpan.FromMinutes(3);
+        registry.Claim(registry.Register(Asks(KeyA), DeskApi.QuickOn, "late").Host!);
+        slow.Delay = TimeSpan.FromSeconds(2);
+        var flushing = Task.Run(registry.Flush);
+        Assert.True(slow.Entered.Wait(TimeSpan.FromSeconds(5)));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.NotNull(registry.Register(Asks(KeyB), DeskApi.QuickOn, "other").Host);
+        Assert.Null(registry.Find("000000000"));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"The registry waited {watch.Elapsed} for the store.");
+        flushing.Wait();
+        Assert.Contains(slow.Last, entry => entry.KeyHash == PcKey.Hash(KeyA));
+    }
+
+    private sealed class SlowStore : IDeskStore
+    {
+        public int PcWrites;
+
+        public TimeSpan Delay { get; set; }
+
+        public ManualResetEventSlim Entered { get; } = new();
+
+        public IReadOnlyList<DeskPcId> Last { get; private set; } = [];
+
+        public IReadOnlyList<DeskInvite> LoadInvites() => [];
+
+        public void SaveInvites(IReadOnlyList<DeskInvite> invites)
+        {
+        }
+
+        public IReadOnlyDictionary<Guid, string> LoadDeviceIds() => new Dictionary<Guid, string>();
+
+        public void SaveDeviceIds(IReadOnlyDictionary<Guid, string> ids)
+        {
+        }
+
+        public DeskSettings LoadSettings() => new();
+
+        public void SaveSettings(DeskSettings settings)
+        {
+        }
+
+        public IReadOnlyList<AppDevice> LoadAppDevices() => [];
+
+        public void SaveAppDevices(IReadOnlyList<AppDevice> devices)
+        {
+        }
+
+        public void SavePcIds(IReadOnlyList<DeskPcId> ids)
+        {
+            Interlocked.Increment(ref PcWrites);
+            Last = ids;
+            if (Delay > TimeSpan.Zero)
+            {
+                Entered.Set();
+                Thread.Sleep(Delay);
+            }
+        }
     }
 
     [Fact]
@@ -465,6 +629,94 @@ public sealed partial class DeskServerTests
         registry.Claim(replacement.Host);
         Assert.Equal(replacement.Host.DeskId, registry.PcIdOf(KeyA));
         Assert.NotNull(replacement.Host.PcKeyHash);
+    }
+
+    [Fact]
+    public async Task A_store_that_throws_once_does_not_end_the_service_the_next_flush_writes_again()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var store = new ThrowingStore();
+        var registry = new DeskRegistry(store, clock.Read);
+        var service = new DeskIdCleanup(registry, Microsoft.Extensions.Logging.Abstractions.NullLogger<DeskIdCleanup>.Instance) { FlushInterval = TimeSpan.FromMilliseconds(50) };
+        await service.StartAsync(CancellationToken.None);
+        try
+        {
+            // The write of the first entry (inline, the registry's own fallback) throws once: the host is not affected, nothing is lost, the service writes it at its next tick.
+            store.ThrowOnce = true;
+            registry.Claim(registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!);
+            clock.Now += TimeSpan.FromMinutes(1);
+            await EventuallyAsync(() => Task.FromResult(store.Writes), writes => writes >= 1);
+            Assert.Contains(store.Last, entry => entry.KeyHash == PcKey.Hash(KeyA));
+
+            // And it goes on: a later change is written too, though the first tick failed.
+            registry.Claim(registry.Register(Asks(KeyB), DeskApi.QuickOn, "y").Host!);
+            await EventuallyAsync(() => Task.FromResult(store.Last.Count), count => count == 2);
+            Assert.False(service.ExecuteTask!.IsCompleted);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class ThrowingStore : IDeskStore
+    {
+        public bool ThrowOnce;
+        public int Writes;
+
+        public IReadOnlyList<DeskPcId> Last { get; private set; } = [];
+
+        public IReadOnlyList<DeskInvite> LoadInvites() => [];
+
+        public void SaveInvites(IReadOnlyList<DeskInvite> invites)
+        {
+        }
+
+        public IReadOnlyDictionary<Guid, string> LoadDeviceIds() => new Dictionary<Guid, string>();
+
+        public void SaveDeviceIds(IReadOnlyDictionary<Guid, string> ids)
+        {
+        }
+
+        public DeskSettings LoadSettings() => new();
+
+        public void SaveSettings(DeskSettings settings)
+        {
+        }
+
+        public IReadOnlyList<AppDevice> LoadAppDevices() => [];
+
+        public void SaveAppDevices(IReadOnlyList<AppDevice> devices)
+        {
+        }
+
+        public void SavePcIds(IReadOnlyList<DeskPcId> ids)
+        {
+            if (ThrowOnce)
+            {
+                ThrowOnce = false;
+                throw new InvalidOperationException("The disk is gone.");
+            }
+
+            Writes++;
+            Last = ids;
+        }
+    }
+
+    [Fact]
+    public void One_IPv6_prefix_is_one_sender_for_the_throttle_of_the_registration()
+    {
+        var service = _app.Services.GetRequiredService<DeskService>();
+        var request = new QuickRequest("PC", "windows", "1", null);
+        // The throttle is per sender, not per address: ten different addresses of one /64 use up its ten a minute ...
+        for (var index = 0; index < DeskQuickLimiter.PerMinute; index++)
+        {
+            Assert.NotEqual(DeskService.QuickOutcome.TooManyRequests, service.RegisterQuick(request, "2001:db8:0:1::" + (index + 1).ToString("x")).Outcome);
+        }
+
+        Assert.Equal(DeskService.QuickOutcome.TooManyRequests, service.RegisterQuick(request, "2001:db8:0:1:ffff::1").Outcome);
+        // ... and another prefix is another sender.
+        Assert.NotEqual(DeskService.QuickOutcome.TooManyRequests, service.RegisterQuick(request, "2001:db8:0:2::1").Outcome);
     }
 
     [Fact]
@@ -508,6 +760,7 @@ public sealed partial class DeskServerTests
         Assert.Equal("223456789", after);
         Assert.Equal(device, registry.DeviceOf(after));
         Assert.Null(registry.DeviceOf(before));
+        registry.Flush();
 
         // The old id is nobody else's now: the source offers it and the registry skips it.
         var other = registry.Register(Asks(null), DeskApi.QuickOn, "x");

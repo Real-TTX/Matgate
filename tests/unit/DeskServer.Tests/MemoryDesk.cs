@@ -65,14 +65,14 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
     }
 
     // What the library hands over is a snapshot of its own objects: copied here, as a host program that keeps it must.
-    public IReadOnlyList<DeskPcId> LoadPcIds() => [.. PcIds.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed })];
+    public IReadOnlyList<DeskPcId> LoadPcIds() => [.. PcIds.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed, Proven = pc.Proven })];
 
     public void SavePcIds(IReadOnlyList<DeskPcId> ids)
     {
         lock (_gate)
         {
             PcIdWrites++;
-            PcIds = [.. ids.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed })];
+            PcIds = [.. ids.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed, Proven = pc.Proven })];
         }
     }
 

@@ -44,6 +44,9 @@ public sealed class Connection(WebSocket socket, AgentCoreConfig config, string 
                                 or ArgumentException or OverflowException && exception is not ObjectDisposedException)
                             {
                                 // One event that is not what it should be (a field of the wrong type) is dropped; it must not end the connection and with it every session on it.
+                                // A mistake of the plugin itself looks the same from here, so it is written down (rarely): there is something to find it by.
+                                AgentLog.WriteLimited("event-dropped:" + frame.Op + ":" + exception.GetType().Name,
+                                    $"Event {frame.Op} dropped: {exception.GetType().Name}: {exception.Message}");
                             }
                         }
 

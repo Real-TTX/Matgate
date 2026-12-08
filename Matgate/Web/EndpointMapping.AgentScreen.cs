@@ -131,7 +131,7 @@ public static partial class EndpointMapping
                     continue;
                 }
 
-                if (frame.Kind != "evt" || !ScreenOpAllowed(frame.Op, watchOnly))
+                if (frame.Kind != "evt" || !ScreenOpAllowed(frame.Op, watchOnly) || !ScreenOps.SizeAllowed(frame))
                 {
                     continue;
                 }

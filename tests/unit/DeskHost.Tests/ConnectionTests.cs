@@ -47,6 +47,11 @@ public sealed class ConnectionTests
         }
     }
 
+    private sealed class Restore(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
     [Fact]
     public async Task An_event_that_throws_because_of_its_content_is_dropped_and_the_connection_goes_on()
     {
@@ -61,6 +66,16 @@ public sealed class ConnectionTests
         using var peer = WebSocket.CreateFromStream(client.GetStream(), new WebSocketCreationOptions { IsServer = false });
 
         var plugin = new FailingPlugin();
+        var lines = new List<string>();
+        var sink = AgentLog.Sink;
+        AgentLog.Sink = line =>
+        {
+            lock (lines)
+            {
+                lines.Add(line);
+            }
+        };
+        using var restore = new Restore(() => AgentLog.Sink = sink);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         // The peer reads what the agent says (its hello).
         _ = Task.Run(async () =>
@@ -100,6 +115,13 @@ public sealed class ConnectionTests
         lock (plugin.Seen)
         {
             Assert.Equal(["x.boom", "x.format", "x.cast", "x.json", "x.fine"], plugin.Seen);
+        }
+
+        // Dropped, but not silently: the log says which event and why (a mistake of the plugin looks the same as a wrong field).
+        lock (lines)
+        {
+            Assert.Contains(lines, line => line.Contains("Event x.boom dropped: InvalidOperationException"));
+            Assert.Contains(lines, line => line.Contains("Event x.format dropped: FormatException"));
         }
 
         Assert.False(running.IsCompleted);

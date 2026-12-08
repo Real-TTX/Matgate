@@ -60,7 +60,8 @@ public sealed class DeskService(
     // POST /api/desk/quick: the throttle first (it counts every try, also the refused ones), then the server's setting and the invitation.
     public QuickResult RegisterQuick(QuickRequest request, string address)
     {
-        if (!limiter.TryAcquire(address))
+        // Counted per sender as the registry counts it (an IPv4 address, an IPv6 /64): one prefix is one sender, however many addresses it has.
+        if (!limiter.TryAcquire(DeskRegistry.AddressGroup(address)))
         {
             return new QuickResult(QuickOutcome.TooManyRequests, null);
         }

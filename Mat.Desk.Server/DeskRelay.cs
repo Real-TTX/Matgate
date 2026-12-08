@@ -193,7 +193,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 }
 
                 var watching = target.WatchOnly || state.Mode == DeskModes.View;
-                if (Volatile.Read(ref opened) == 1 && ScreenOps.Allowed(frame.Op, watching))
+                if (Volatile.Read(ref opened) == 1 && ScreenOps.Allowed(frame.Op, watching) && ScreenOps.SizeAllowed(frame))
                 {
                     // Whatever the viewer says, it speaks for its own session only.
                     var data = frame.Data ?? [];

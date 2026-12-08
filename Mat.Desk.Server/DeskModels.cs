@@ -82,6 +82,10 @@ public sealed class DeskPcId
 
     public DateTimeOffset LastUsed { get; set; }
 
+    // A person looked at this PC and its host said yes (an accepted viewer session): something only a signed-in person can bring about, unlike a registration or a connection,
+    // which anybody can make. A full table drops only entries that are not proven (DeskRegistry.MaxPcIds). A store that does not keep the field loses nothing but that protection.
+    public bool Proven { get; set; }
+
     // The last use that was written to the store (writing at most once an hour for a use that only repeats).
     [System.Text.Json.Serialization.JsonIgnore]
     internal DateTimeOffset Saved { get; set; }

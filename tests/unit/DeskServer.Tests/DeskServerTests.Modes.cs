@@ -360,6 +360,55 @@ public sealed partial class DeskServerTests
     }
 
     [Fact]
+    public async Task A_frame_that_grows_over_the_limit_on_its_way_to_the_host_ends_that_viewers_session_and_never_reaches_the_host()
+    {
+        var (host, viewer, _) = await OpenWatchingAsync(DeskModes.Control, hostSays: DeskModes.Control);
+        using var _1 = host;
+        using var _2 = viewer;
+        await ExpectAsync(viewer, DeskOps.Accepted);
+        await ExpectAsync(viewer, DeskOps.Mode);
+        await OpenScreenAsync(host, viewer);
+
+        // 1.3 million "<" fit in the viewer's frame (and in what the server takes) but go out as six bytes each: the host, which drops its whole connection over 4 MB, never gets it.
+        // (Sent by hand, with the "<" as it is: the library's own encoder would escape it on the way out and break the limit on the first hop.)
+        var header = System.Text.Encoding.UTF8.GetBytes("{\"kind\":\"evt\",\"op\":\"screen.clip.set\",\"data\":{\"text\":\"" + new string('<', 1_300_000) + "\"}}");
+        var message = new byte[4 + header.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(message, header.Length);
+        header.CopyTo(message, 4);
+        await viewer.SendAsync(message, WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        // The viewer's session ends with a word; the host is told the session is over - and the first thing it hears is that, not the frame.
+        Assert.Equal("screen.error", (await ExpectAsync(viewer, "screen.error")).Op);
+        Assert.Equal("screen.close", (await NextAsync(host)).Op);
+        Assert.Equal(WebSocketState.Open, host.State);
+    }
+
+    [Fact]
+    public async Task A_frame_of_an_op_that_has_no_use_for_much_is_dropped_above_64_KB_and_the_session_goes_on()
+    {
+        var (host, viewer, _) = await OpenWatchingAsync();
+        using var _1 = host;
+        using var _2 = viewer;
+        await ExpectAsync(viewer, DeskOps.Accepted);
+        await ExpectAsync(viewer, DeskOps.Mode);
+        await OpenScreenAsync(host, viewer);
+
+        await SendAsync(viewer, "screen.config", new JsonObject { ["note"] = new string('x', 100_000) });
+        await SendAsync(viewer, "screen.ack", new JsonObject { ["seq"] = 5 });
+
+        Assert.Equal(5, (await ExpectAsync(host, "screen.ack")).Data!["seq"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Only_the_clipboard_and_the_microphone_may_carry_a_big_frame()
+    {
+        Assert.True(ScreenOps.SizeAllowed(new AgentFrame { Kind = "evt", Op = "screen.clip.chunk", Payload = new byte[1_000_000] }));
+        Assert.True(ScreenOps.SizeAllowed(new AgentFrame { Kind = "evt", Op = "screen.config", Data = new JsonObject { ["quality"] = "low" } }));
+        Assert.False(ScreenOps.SizeAllowed(new AgentFrame { Kind = "evt", Op = "screen.config", Payload = new byte[ScreenOps.SmallFrameBytes + 1] }));
+        Assert.False(ScreenOps.SizeAllowed(new AgentFrame { Kind = "evt", Op = "screen.ack", Data = new JsonObject { ["x"] = new string('<', 20_000) } }));
+    }
+
+    [Fact]
     public void A_field_of_the_wrong_type_reads_as_if_it_were_not_there_and_never_throws()
     {
         var frame = new AgentFrame { Kind = "evt", Op = "screen.ack", Data = new JsonObject { ["seq"] = "abc", ["id"] = 1, ["on"] = "yes", ["n"] = 1.5, ["nested"] = new JsonObject() } };

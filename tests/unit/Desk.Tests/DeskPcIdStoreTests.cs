@@ -46,10 +46,29 @@ public sealed class DeskPcIdStoreTests : IDisposable
 
         var written = JsonNode.Parse(File.ReadAllText(Path.Combine(_folder, "desk-pcids.json")))!.AsArray();
         var entry = Assert.Single(written)!.AsObject();
-        Assert.Equal(["keyHash", "deskId", "created", "lastUsed"], entry.Select(pair => pair.Key).ToArray());
+        Assert.Equal(["keyHash", "deskId", "created", "lastUsed", "proven"], entry.Select(pair => pair.Key).ToArray());
         Assert.Equal((PcKey.Hash(Key), hostId), (entry["keyHash"]!.GetValue<string>(), entry["deskId"]!.GetValue<string>()));
         // The key itself is nowhere in the data folder.
         Assert.All(Directory.GetFiles(_folder), file => Assert.DoesNotContain(Key, File.ReadAllText(file)));
+    }
+
+    [Fact]
+    public void That_a_person_looked_at_a_PC_is_kept_across_a_restart_and_a_data_folder_without_the_field_reads_as_not_proven()
+    {
+        var now = new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero);
+        var first = new DeskRegistry(new DeskJsonStore(_folder), () => now);
+        var id = RegisterAndConnect(first);
+        Assert.NotNull(first.BeginSession(id, "KUNDE-PC", "Sue"));
+        first.SetSessionMode(id, DeskModes.Control);
+        first.Flush();
+
+        var path = Path.Combine(_folder, "desk-pcids.json");
+        Assert.True(Assert.Single(new DeskJsonStore(_folder).LoadPcIds()).Proven);
+        Assert.True(JsonNode.Parse(File.ReadAllText(path))!.AsArray()[0]!["proven"]!.GetValue<bool>());
+
+        // A file from before the field: no "proven" in it, so the entry is read as one nobody looked at.
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"proven\": true", "\"unknown\": 1"));
+        Assert.False(Assert.Single(new DeskJsonStore(_folder).LoadPcIds()).Proven);
     }
 
     [Fact]

@@ -71,7 +71,7 @@ public sealed class QuickHost
 public sealed class DeskRegistry
 {
     // The most PCs whose id is kept (an anonymous way makes entries). When the table is full, a new PC takes the place of the entry that was used least recently and never proved itself
-    // (see Proven); only when every entry is proven does a host still get an id, but not one that is kept.
+    // (see DeskPcId.Proven: a person looked at it); only when every entry is proven does a host still get an id, but not one that is kept.
     public const int MaxPcIds = 200_000;
 
     // The most PCs that get a new entry per day from one address (an IPv4 address, an IPv6 /64) by way of the anonymous registration; a device of a person does not count against it.
@@ -79,14 +79,13 @@ public sealed class DeskRegistry
     // addresses shut every real new PC out for the day; what many addresses fill is only what has not proved itself, and a real PC takes its place.
     public const int MaxNewPcIdsPerAddressPerDay = 50;
 
-    // An entry is proven once it was used on another day than the one it was made: a PC that came back. Whoever makes entries in masses makes them once.
-    private static readonly TimeSpan ProvenAfter = TimeSpan.FromDays(1);
-
     // A use that only repeats is written to the store at most this often per entry ...
     private static readonly TimeSpan UseSaveInterval = TimeSpan.FromHours(1);
 
-    // ... and the whole table at most this often (a new or an expired entry is written at once). The last use is only good to a day, so a few minutes lost in a crash cost nothing.
-    private static readonly TimeSpan PcSaveGap = TimeSpan.FromMinutes(5);
+    // ... and the whole table at most this often by the registry itself (a new, an expired, an evicted or a proven entry makes the table due as well; the service DeskIdCleanup writes what is
+    // due every few minutes, off the registry's lock - this is only the fallback for a host program that does not run it). The last use is only good to a day, and an id that was made and
+    // not written yet is only lost in a crash (the host asks for a new one), so a few minutes cost nothing - and an anonymous flood of new entries cannot make the registry write 36 MB each.
+    private static readonly TimeSpan PcSaveGap = TimeSpan.FromMinutes(10);
 
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromDays(1);
 
@@ -111,15 +110,32 @@ public sealed class DeskRegistry
     private readonly Dictionary<string, DeskPcId> _pcById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, QuickHost> _pendingByKey = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DeskRetiredId> _retired = new(StringComparer.Ordinal);
+
+    // The entries that are not proven, the one used longest ago first: what a full table drops. An entry's LastUsed is only changed through SetLastUsed, which keeps the order.
+    private readonly SortedSet<DeskPcId> _unproven = new(Comparer<DeskPcId>.Create((left, right) =>
+    {
+        var byUse = left.LastUsed.CompareTo(right.LastUsed);
+        return byUse != 0 ? byUse : string.CompareOrdinal(left.KeyHash, right.KeyHash);
+    }));
+
     private List<DeskInvite> _invites;
     private Dictionary<Guid, string> _devices;
+    private HashSet<string> _deviceIds = [];
     private DateTimeOffset _nextCleanup;
     private DateTimeOffset _newDayStart;
     private readonly Dictionary<string, int> _newByAddress = new(StringComparer.Ordinal);
     private readonly int _maxPcIds;
     private bool _pcDirty;
     private bool _pcStale;
+    private bool _retiredDirty;
     private DateTimeOffset _lastPcSave = DateTimeOffset.MinValue;
+
+    // The writes of the two big lists go through this lock, in the order of their versions: Flush writes outside the registry's lock, and an older snapshot never replaces a newer one.
+    private readonly object _writeGate = new();
+    private long _pcVersion;
+    private long _pcWritten;
+    private long _retiredVersion;
+    private long _retiredWritten;
 
     // The clock and the source of the ids are parameters so that a test sets them (and the size of the table, which is too big to fill in a test).
     public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null, int maxPcIds = MaxPcIds)
@@ -130,11 +146,16 @@ public sealed class DeskRegistry
         _newId = newId ?? RandomId;
         _invites = [.. store.LoadInvites()];
         _devices = new Dictionary<Guid, string>(store.LoadDeviceIds());
+        RebuildDeviceIds();
         foreach (var pc in store.LoadPcIds().Where(pc => pc.KeyHash.Length > 0 && pc.DeskId.Length > 0))
         {
             pc.Saved = pc.LastUsed;
             _pcByKey[pc.KeyHash] = pc;
             _pcById[pc.DeskId] = pc;
+            if (!pc.Proven)
+            {
+                _unproven.Add(pc);
+            }
         }
 
         foreach (var retired in store.LoadRetiredIds().Where(retired => retired.IdHash.Length > 0))
@@ -398,7 +419,7 @@ public sealed class DeskRegistry
             return;
         }
 
-        if (_pcById.ContainsKey(host.DeskId) || QuotaFull(host.AddressGroup, now, 0) || !MakeRoom(now, evict: true))
+        if (_pcById.ContainsKey(host.DeskId) || QuotaFull(host.AddressGroup, now, 0) || !MakeRoom(now, evict: true, reserved: 0))
         {
             host.PcKeyHash = null;
             return;
@@ -449,44 +470,44 @@ public sealed class DeskRegistry
 
     private int ReservedBy(string group) => _pendingByKey.Values.Count(host => host.AddressGroup == group);
 
-    // An entry that nobody came back to: made and used on one day only.
-    private static bool Proven(DeskPcId entry) => entry.LastUsed - entry.Created >= ProvenAfter;
-
-    // The entry a new PC takes the place of when the table is full: the one used least recently that is not proven, not held by an installed device and not connected right now.
-    private DeskPcId? Evictable()
+    // The entries a new PC may take the place of, the one used longest ago first: not proven (a person never looked at it), not held by an installed device and without a host that lives
+    // (connected, or within its two minutes). Walks the ordered set and stops when the caller does, so a full table costs a few steps, not a pass over every entry.
+    private IEnumerable<DeskPcId> Evictable()
     {
-        DeskPcId? oldest = null;
-        foreach (var entry in _pcByKey.Values)
+        foreach (var entry in _unproven)
         {
-            if (Proven(entry) || (oldest is not null && entry.LastUsed >= oldest.LastUsed) || _devices.ContainsValue(entry.DeskId)
-                || (_hosts.TryGetValue(entry.DeskId, out var host) && host.IsConnected))
+            if (_deviceIds.Contains(entry.DeskId) || _hosts.ContainsKey(entry.DeskId))
             {
                 continue;
             }
 
-            oldest = entry;
+            yield return entry;
         }
-
-        return oldest;
     }
 
-    // Room for one more entry: there is when the table is not full or an entry that never proved itself can go (with evict it goes now: its id is barred like an expired one).
-    private bool MakeRoom(DateTimeOffset now, bool evict)
+    // Room for one more entry, with "reserved" more that hosts hold a place for (they registered and have not connected yet): there is when the table is not full or enough entries that never
+    // proved themselves can go (with evict they go now - their ids are not barred: no person ever looked at them, so no note or favourite can point at them). The registration counts the
+    // reservations, so that it says "kept" only to as many hosts as there are places to take.
+    private bool MakeRoom(DateTimeOffset now, bool evict, int reserved)
     {
-        if (_pcByKey.Count < _maxPcIds)
+        var needed = _pcByKey.Count + reserved + 1 - _maxPcIds;
+        if (needed <= 0)
         {
             return true;
         }
 
-        if (Evictable() is not { } victim)
+        var victims = Evictable().Take(needed).ToList();
+        if (victims.Count < needed)
         {
             return false;
         }
 
         if (evict)
         {
-            Retire(victim, now, save: false);
-            SaveRetired();
+            foreach (var victim in victims)
+            {
+                Retire(victim, now, bar: false);
+            }
         }
 
         return true;
@@ -557,7 +578,8 @@ public sealed class DeskRegistry
             return (UniqueId(), false);
         }
 
-        if (!MakeRoom(now, evict: create))
+        // An installed device makes its entry now, a host later: the places that hosts have reserved already are not for this one.
+        if (!MakeRoom(now, evict: create, reserved: create ? 0 : _pendingByKey.Count))
         {
             return (UniqueId(), false);
         }
@@ -578,29 +600,34 @@ public sealed class DeskRegistry
         var created = new DeskPcId { KeyHash = keyHash, DeskId = id, Created = now, LastUsed = now, Saved = now };
         _pcByKey[keyHash] = created;
         _pcById[id] = created;
+        _unproven.Add(created);
         if (group is not null)
         {
             RollDay(now);
             _newByAddress[group] = _newByAddress.GetValueOrDefault(group) + 1;
         }
 
-        SavePcIds(now);
+        PcChanged(now);
     }
 
     // 90 days without use - unless an installed device holds the id (it is the person's until they take the device away).
-    private bool IsExpired(DeskPcId entry, DateTimeOffset now) => now - entry.LastUsed >= DeskApi.IdKeepTime && !_devices.ContainsValue(entry.DeskId);
+    private bool IsExpired(DeskPcId entry, DateTimeOffset now) => now - entry.LastUsed >= DeskApi.IdKeepTime && !_deviceIds.Contains(entry.DeskId);
 
-    // The id of a PC that expired (or was replaced) is not given again for a year. A caller that retires many does not save: it saves once.
-    private void Retire(DeskPcId entry, DateTimeOffset now, bool save = true)
+    private void RebuildDeviceIds() => _deviceIds = [.. _devices.Values];
+
+    // The id of a PC that expired (or was replaced) is not given again for a year (bar); the entry of a PC that never proved itself, dropped for a new one, does not need that.
+    private void Retire(DeskPcId entry, DateTimeOffset now, bool bar = true)
     {
         _pcByKey.Remove(entry.KeyHash);
         _pcById.Remove(entry.DeskId);
-        _retired[PcKey.HashId(entry.DeskId)] = new DeskRetiredId { IdHash = PcKey.HashId(entry.DeskId), Retired = now };
-        if (save)
+        _unproven.Remove(entry);
+        if (bar)
         {
-            SavePcIds(now);
-            SaveRetired();
+            _retired[PcKey.HashId(entry.DeskId)] = new DeskRetiredId { IdHash = PcKey.HashId(entry.DeskId), Retired = now };
+            _retiredDirty = true;
         }
+
+        PcChanged(now);
     }
 
     // The id of a device that went over to the PC's id is not given again for a year either (supporters have it noted; it must not lead to another machine).
@@ -609,7 +636,8 @@ public sealed class DeskRegistry
         if (!_pcById.ContainsKey(id))
         {
             _retired[PcKey.HashId(id)] = new DeskRetiredId { IdHash = PcKey.HashId(id), Retired = now };
-            SaveRetired();
+            _retiredDirty = true;
+            PcChanged(now);
         }
     }
 
@@ -626,39 +654,170 @@ public sealed class DeskRegistry
     // the whole table for every use.
     private void MarkUsed(DeskPcId entry, DateTimeOffset now)
     {
-        entry.LastUsed = now;
+        SetLastUsed(entry, now);
         _pcStale = true;
         if (now - entry.Saved >= UseSaveInterval)
         {
             _pcDirty = true;
         }
 
-        if (_pcDirty && now - _lastPcSave >= PcSaveGap)
+        WriteIfDue(now);
+    }
+
+    // The only way to change the last use of an entry: the unproven ones are ordered by it.
+    private void SetLastUsed(DeskPcId entry, DateTimeOffset now)
+    {
+        if (entry.Proven)
         {
-            SavePcIds(now);
+            entry.LastUsed = now;
+            return;
+        }
+
+        _unproven.Remove(entry);
+        entry.LastUsed = now;
+        _unproven.Add(entry);
+    }
+
+    // A person looked at the PC and its host said yes: from now on its entry is not dropped for a new PC.
+    private void MarkProven(string deskId, DateTimeOffset now)
+    {
+        if (_pcById.TryGetValue(deskId, out var entry) && !entry.Proven)
+        {
+            _unproven.Remove(entry);
+            entry.Proven = true;
+            PcChanged(now);
         }
     }
 
-    // Writes the table when uses are waiting to be written (when the server stops: no use is lost).
-    public void Flush()
+    // The table (or the list of barred ids) changed in a way that has to be written: a new, an expired, an evicted or a proven entry. Written when the last write is a while back; else
+    // the service writes it with the next flush.
+    private void PcChanged(DateTimeOffset now)
     {
-        lock (_gate)
+        _pcDirty = true;
+        _pcStale = true;
+        WriteIfDue(now);
+    }
+
+    private void WriteIfDue(DateTimeOffset now)
+    {
+        if ((_pcDirty || _retiredDirty) && now - _lastPcSave >= PcSaveGap)
         {
-            if (_pcStale)
+            // The fallback: under the registry's lock, at most every few minutes. The service's flush does the same work outside it.
+            var (pcs, pcVersion, retired, retiredVersion) = Snapshot(now);
+            try
             {
-                SavePcIds(_clock());
+                Write(pcs, pcVersion, retired, retiredVersion);
+            }
+            catch (Exception)
+            {
+                // A store that cannot write must not fail the registration or the connection of a host: what it was given is due again, and the flush of the service tries again (and logs it).
             }
         }
+    }
+
+    // What has to be written, copied (the entries go on changing); the flags are cleared. Under the lock.
+    private (DeskPcId[]? Pcs, long PcVersion, DeskRetiredId[]? Retired, long RetiredVersion) Snapshot(DateTimeOffset now)
+    {
+        DeskPcId[]? pcs = null;
+        DeskRetiredId[]? retired = null;
+        if (_pcDirty || _pcStale)
+        {
+            pcs = new DeskPcId[_pcByKey.Count];
+            var index = 0;
+            foreach (var entry in _pcByKey.Values)
+            {
+                entry.Saved = entry.LastUsed;
+                pcs[index++] = new DeskPcId { KeyHash = entry.KeyHash, DeskId = entry.DeskId, Created = entry.Created, LastUsed = entry.LastUsed, Proven = entry.Proven, Saved = entry.LastUsed };
+            }
+
+            _pcDirty = false;
+            _pcStale = false;
+            _lastPcSave = now;
+            _pcVersion++;
+        }
+
+        if (_retiredDirty)
+        {
+            retired = [.. _retired.Values.Select(item => new DeskRetiredId { IdHash = item.IdHash, Retired = item.Retired })];
+            _retiredDirty = false;
+            _retiredVersion++;
+        }
+
+        return (pcs, _pcVersion, retired, _retiredVersion);
+    }
+
+    // The writes, one after the other and never an older snapshot after a newer one. A store that throws: what it was given is due again, and the caller hears of it.
+    private void Write(DeskPcId[]? pcs, long pcVersion, DeskRetiredId[]? retired, long retiredVersion)
+    {
+        lock (_writeGate)
+        {
+            try
+            {
+                if (pcs is not null && pcVersion > _pcWritten)
+                {
+                    _store.SavePcIds(pcs);
+                    _pcWritten = pcVersion;
+                }
+            }
+            catch
+            {
+                lock (_gate)
+                {
+                    _pcDirty = true;
+                }
+
+                throw;
+            }
+
+            try
+            {
+                if (retired is not null && retiredVersion > _retiredWritten)
+                {
+                    _store.SaveRetiredIds(retired);
+                    _retiredWritten = retiredVersion;
+                }
+            }
+            catch
+            {
+                lock (_gate)
+                {
+                    _retiredDirty = true;
+                }
+
+                throw;
+            }
+        }
+    }
+
+    // Writes what is due (uses waiting, new or expired entries, barred ids): the service does it every few minutes and when the server stops. The registry's lock is held only to copy the
+    // table; the store is called outside it, so a big table does not hold up the hosts and viewers that ask the registry meanwhile.
+    public void Flush()
+    {
+        DeskPcId[]? pcs;
+        DeskRetiredId[]? retired;
+        long pcVersion;
+        long retiredVersion;
+        lock (_gate)
+        {
+            (pcs, pcVersion, retired, retiredVersion) = Snapshot(_clock());
+        }
+
+        Write(pcs, pcVersion, retired, retiredVersion);
     }
 
     // The daily clean-up: the ids that nobody used for 90 days expire (the PC gets a new one when it comes back), the retired ones are forgotten after a year. An id that is in use
     // right now (a connected host, an installed device that has it) does not expire. Returns how many ids expired.
     public int Cleanup()
     {
+        int expired;
         lock (_gate)
         {
-            return CleanupIds(_clock());
+            expired = CleanupIds(_clock());
         }
+
+        // Outside the lock: the lists are written whole.
+        Flush();
+        return expired;
     }
 
     private int CleanupIds(DateTimeOffset now)
@@ -667,13 +826,7 @@ public sealed class DeskRegistry
         var expired = _pcByKey.Values.Where(entry => IsExpired(entry, now) && !(_hosts.TryGetValue(entry.DeskId, out var host) && host.IsConnected)).ToList();
         foreach (var entry in expired)
         {
-            Retire(entry, now, save: false);
-        }
-
-        if (expired.Count > 0)
-        {
-            SavePcIds(now);
-            SaveRetired();
+            Retire(entry, now);
         }
 
         var forgotten = _retired.Values.Where(retired => now - retired.Retired >= DeskApi.IdBarTime).Select(retired => retired.IdHash).ToList();
@@ -684,7 +837,8 @@ public sealed class DeskRegistry
 
         if (forgotten.Count > 0)
         {
-            SaveRetired();
+            _retiredDirty = true;
+            WriteIfDue(now);
         }
 
         return expired.Count;
@@ -737,6 +891,7 @@ public sealed class DeskRegistry
                 session.StartMode ??= mode;
                 session.Mode = mode;
                 session.ControlGranted |= mode == DeskModes.Control && session.StartMode == DeskModes.View;
+                MarkProven(deskId, _clock());
             }
         }
     }
@@ -824,6 +979,7 @@ public sealed class DeskRegistry
                     {
                         BarId(id, now);
                         id = _devices[serverId] = pcId;
+                        RebuildDeviceIds();
                         SaveDevices();
                     }
                 }
@@ -845,6 +1001,7 @@ public sealed class DeskRegistry
             }
 
             _devices[serverId] = id;
+            RebuildDeviceIds();
             SaveDevices();
             return id;
         }
@@ -871,6 +1028,7 @@ public sealed class DeskRegistry
         {
             if (_devices.Remove(serverId))
             {
+                RebuildDeviceIds();
                 SaveDevices();
             }
         }
@@ -950,7 +1108,7 @@ public sealed class DeskRegistry
         while (true)
         {
             var id = _newId();
-            if (!_hosts.ContainsKey(id) && !_devices.ContainsValue(id) && !_pcById.ContainsKey(id) && !_retired.ContainsKey(PcKey.HashId(id)))
+            if (!_hosts.ContainsKey(id) && !_deviceIds.Contains(id) && !_pcById.ContainsKey(id) && !_retired.ContainsKey(PcKey.HashId(id)))
             {
                 return id;
             }
@@ -983,19 +1141,4 @@ public sealed class DeskRegistry
     private void SaveInvites() => _store.SaveInvites([.. _invites]);
 
     private void SaveDevices() => _store.SaveDeviceIds(new Dictionary<Guid, string>(_devices));
-
-    private void SavePcIds(DateTimeOffset now)
-    {
-        foreach (var entry in _pcByKey.Values)
-        {
-            entry.Saved = entry.LastUsed;
-        }
-
-        _pcDirty = false;
-        _pcStale = false;
-        _lastPcSave = now;
-        _store.SavePcIds([.. _pcByKey.Values]);
-    }
-
-    private void SaveRetired() => _store.SaveRetiredIds([.. _retired.Values]);
 }

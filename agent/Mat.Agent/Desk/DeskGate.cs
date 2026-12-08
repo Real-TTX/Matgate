@@ -143,7 +143,9 @@ public sealed class DeskGate : IAgentPlugin
         catch (Exception exception) when (exception is InvalidOperationException or FormatException or JsonException or InvalidCastException or ArgumentException or OverflowException
             && exception is not ObjectDisposedException)
         {
-            // A viewer's event that is not what it should be (a number where a flag belongs): dropped, never a reason to stop the agent.
+            // A viewer's event that is not what it should be (a number where a flag belongs): dropped, never a reason to stop the agent - and written down, rarely, for the day it was a mistake of ours.
+            AgentLog.WriteLimited("desk-event-dropped:" + frame.Op + ":" + exception.GetType().Name,
+                $"Desk event {frame.Op} dropped: {exception.GetType().Name}: {exception.Message}");
         }
     }
 

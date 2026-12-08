@@ -17,6 +17,31 @@ public static class AgentLog
         _file = Path.Combine(directory, "agent.log");
     }
 
+    private static readonly Dictionary<string, DateTime> LastLimited = [];
+
+    // A line that can come as often as a viewer likes to send something wrong (an event that is dropped): written at most once every ten seconds for the same key, so a flood of them
+    // neither fills the log nor hides the rest.
+    public static void WriteLimited(string key, string line)
+    {
+        lock (Gate)
+        {
+            var now = DateTime.UtcNow;
+            if (LastLimited.TryGetValue(key, out var last) && now - last < TimeSpan.FromSeconds(10))
+            {
+                return;
+            }
+
+            if (LastLimited.Count > 200)
+            {
+                LastLimited.Clear();
+            }
+
+            LastLimited[key] = now;
+        }
+
+        Write(line);
+    }
+
     public static void Write(string line)
     {
         var stamped = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}";
