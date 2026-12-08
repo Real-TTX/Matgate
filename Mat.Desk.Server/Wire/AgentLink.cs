@@ -11,6 +11,10 @@ public sealed record AgentHello(string Name, string Version, string Machine, str
     // Which build the agent is: win-x64, linux-x64, linux-arm64, osx-arm64, osx-x64. An agent from before
     // there were others does not say - it is the Windows one.
     public string Platform { get; init; } = "win-x64";
+
+    // What the agent says about itself as a desk host (the hello key "deskFeatures", docs/thixdesk-plan.md step 10): DeskApi.HostFeatureViewMode. An agent that is no desk
+    // host (or an older one) says nothing.
+    public IReadOnlyList<string> DeskFeatures { get; init; } = [];
 }
 
 public sealed record AgentPlugin(string Id, string Kind, string Title, IReadOnlyList<AgentPluginVariant> Variants)
@@ -199,10 +203,18 @@ public sealed class AgentLink : IDisposable
             throw new InvalidOperationException("The connection to the agent is closed.");
         }
 
+        // The other side refuses a message over the limit and drops the whole connection with every session on it: what a viewer makes of a frame (the session field added, a text
+        // that grows when it is escaped) is measured as it goes out, and only that frame fails - for the caller, who ends that viewer's session.
+        var message = AgentWire.Encode(frame);
+        if (message.Length > AgentWire.MaxMessageBytes)
+        {
+            throw new InvalidOperationException("The message is too large.");
+        }
+
         await _sendLock.WaitAsync(cancellationToken);
         try
         {
-            await AgentWire.SendAsync(_socket, frame, cancellationToken);
+            await _socket.SendAsync(message, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
         }
         catch (WebSocketException)
         {
@@ -323,6 +335,9 @@ public sealed class AgentLink : IDisposable
             frame.Data?["canUpdate"]?.GetValue<bool>() ?? false)
         {
             Platform = frame.Text("platform") is { Length: > 0 } platform ? platform : "win-x64",
+            DeskFeatures = frame.Data?["deskFeatures"] is JsonArray features
+                ? [.. features.Select(feature => feature is JsonValue value && value.TryGetValue<string>(out var text) ? text : "").Where(feature => feature.Length > 0).Distinct().Take(16)]
+                : [],
         };
     }
 

@@ -12,10 +12,13 @@ namespace Mat.Desk.Server;
 // agent), as the desk endpoint found them.
 public sealed record DeskViewer(Guid UserId, string UserName, string DisplayName);
 
-public sealed record DeskTarget(string DeskId, string HostName, string Kind, AgentLink Link, Guid? InviteOwnerId, bool WatchOnly);
+// WatchOnly: the viewer may only watch whatever it asks for (its rights on the device). SupportsViewMode: the host can be asked for the mode "view" (a device always: the server
+// holds it to it, and the agent too; a QuickDesk host when its program says so in its hello).
+public sealed record DeskTarget(string DeskId, string HostName, string Kind, AgentLink Link, Guid? InviteOwnerId, bool WatchOnly, bool SupportsViewMode = true);
 
-// What the viewer asked for with its address: ?session=...&picture=tiles&quality=...
-public sealed record DeskScreenRequest(string Session, string Picture, string Quality, string Resolution, int Monitor, int MaxWidth, int FitWidth, int FitHeight);
+// What the viewer asked for with its address: ?session=...&picture=tiles&quality=...&mode=view. The mode in the viewer's desk.hello counts before the one here (a viewer that
+// sends none and no mode here is a viewer from before the modes: control).
+public sealed record DeskScreenRequest(string Session, string Picture, string Quality, string Resolution, int Monitor, int MaxWidth, int FitWidth, int FitHeight, string Mode = DeskModes.Control, bool ModeGiven = false);
 
 // The two sockets of a desk session: the host's (/api/desk/attach) and the viewer's (/app/api/desk/{id}/screen). The host is an agent
 // connection like any other (AgentLink); the viewer speaks the screen wire of the browser's agent screen. In between the server passes the
@@ -49,7 +52,13 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             return;
         }
 
-        registry.Attach(host, link);
+        if (!registry.Attach(host, link))
+        {
+            // Not the host registered for this id any more (a newer registration of the same PC replaced it, or its two minutes ran out): it must not hold a socket nobody uses.
+            link.Dispose();
+            return;
+        }
+
         logger.LogInformation("Desk host {DeskId} ({Name}, {Os}) is connected.", host.DeskId, host.Name, host.Os);
         try
         {
@@ -79,26 +88,28 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         };
 
         await using var queue = new ViewerQueue(socket);
-        if (!registry.TryBeginViewer(target.DeskId))
+        if (registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName) is null)
         {
             queue.Post(Denied(request.Session, DeskDeniedReasons.Busy));
             entry.Outcome = DeskDeniedReasons.Busy;
+            entry.Mode = DeskModes.Normalize(request.Mode);
             Finish(entry);
             return;
         }
 
         var link = target.Link;
+        var state = new SessionState(registry, target, DeskModes.Normalize(request.Mode), request.ModeGiven);
         var decision = new Decision(queue);
         var opened = 0;
         var greeted = 0;
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var deadlines = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var listener = new HostListener(request.Session, queue, decision);
+        var listener = new HostListener(request.Session, queue, decision, state);
         link.ListenScreen(request.Session, listener);
         try
         {
             _ = HelloDeadlineAsync(() => Volatile.Read(ref greeted) == 1, queue, reading, deadlines.Token);
-            _ = OpenWhenAcceptedAsync(link, request, queue, decision, reading, () => Interlocked.Exchange(ref opened, 1), cancellationToken);
+            _ = OpenWhenAcceptedAsync(link, request, state, queue, decision, reading, () => Interlocked.Exchange(ref opened, 1), cancellationToken);
             while (socket.State is WebSocketState.Open or WebSocketState.CloseSent)
             {
                 AgentFrame? frame;
@@ -123,10 +134,20 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
                 if (frame.Op == DeskOps.Hello && Interlocked.Exchange(ref greeted, 1) == 0)
                 {
+                    // What the viewer wants: its hello says (an older viewer: nothing - then the address, then control).
+                    var named = SafeText(frame, "mode");
+                    var wanted = DeskModes.Normalize(named ?? request.Mode);
+                    state.Request(wanted, named is not null);
                     if (target.Kind == "device")
                     {
-                        // An installed agent: the host program's own rights stand for the password and the question.
-                        decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(request.Session)));
+                        // An installed agent: the host program's own rights stand for the password and the question - and for the mode: a person who may only watch gets "view", whatever they asked.
+                        var mode = state.Start(DeskModes.Control);
+                        decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(request.Session, mode)), state.StartFrame(request.Session));
+                    }
+                    else if (wanted == DeskModes.View && !target.SupportsViewMode)
+                    {
+                        // A host from before the modes would let a watcher steer: it is not asked.
+                        decision.TryDecide(DeskDeniedReasons.ViewUnsupported, Denied(request.Session, DeskDeniedReasons.ViewUnsupported));
                     }
                     else
                     {
@@ -136,7 +157,8 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                             settings.Current.DisplayName is { Length: > 0 } name ? name : options.DefaultName,
                             target.InviteOwnerId == viewer.UserId,
                             request.Picture,
-                            request.Quality)));
+                            request.Quality,
+                            wanted)));
                         _ = AnswerDeadlineAsync(request.Session, decision, AnswerTimeout, deadlines.Token);
                     }
 
@@ -160,11 +182,28 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     continue;
                 }
 
-                if (Volatile.Read(ref opened) == 1 && ScreenOps.Allowed(frame.Op, target.WatchOnly))
+                if (frame.Op == DeskOps.RequestControl)
+                {
+                    if (decision.Result == Accepted && state.Mode == DeskModes.View)
+                    {
+                        await RequestControlAsync(link, target, state, request.Session, queue);
+                    }
+
+                    continue;
+                }
+
+                var watching = target.WatchOnly || state.Mode == DeskModes.View;
+                if (Volatile.Read(ref opened) == 1 && ScreenOps.Allowed(frame.Op, watching) && ScreenOps.SizeAllowed(frame))
                 {
                     // Whatever the viewer says, it speaks for its own session only.
                     var data = frame.Data ?? [];
                     data["session"] = request.Session;
+                    if (watching)
+                    {
+                        // Watching leaves the machine as it is: no change of its resolution either.
+                        ViewOnly.Tame(data);
+                    }
+
                     await link.SendEventAsync(frame.Op, data, frame.Payload);
                 }
             }
@@ -199,23 +238,66 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 }
             }
 
-            registry.EndViewer(target.DeskId);
             entry.Outcome = decision.Result ?? "none";
+            entry.Mode = state.StartMode ?? state.Requested;
+            entry.ControlGranted = state.ControlGranted;
+            registry.EndViewer(target.DeskId);
             decision.TryDecide("none", null);
             Finish(entry);
         }
     }
 
+    // The viewer of a session in "view" asks for control. A device does not ask anybody (nobody sits at it): the person's rights decide - one who may only watch is told no, anybody
+    // else gets control at once (and the agent is told). A QuickDesk host is asked - the person at the machine decides; one from before the modes cannot ask, so the answer is no.
+    private static async Task RequestControlAsync(AgentLink link, DeskTarget target, SessionState state, string session, ViewerQueue queue)
+    {
+        if (target.Kind == "device")
+        {
+            if (target.WatchOnly)
+            {
+                queue.Post(Message(DeskOps.Mode, new DeskModeChanged(session, DeskModes.View, DeskModeReasons.NotAllowed)));
+                return;
+            }
+
+            state.Set(DeskModes.Control);
+            queue.Post(Message(DeskOps.Mode, new DeskModeChanged(session, DeskModes.Control, DeskModeReasons.Granted)));
+            await TellAgentAsync(link, session, viewOnly: false);
+            return;
+        }
+
+        if (!target.SupportsViewMode)
+        {
+            queue.Post(Message(DeskOps.Mode, new DeskModeChanged(session, DeskModes.View, DeskModeReasons.Unsupported)));
+            return;
+        }
+
+        await link.SendEventAsync(DeskOps.RequestControl, new JsonObject { ["session"] = session });
+    }
+
+    // The agent of a device is told the mode as well (screen.mode { viewOnly }): a new agent holds itself to it. An older one ignores the event; the server drops the input all the same.
+    private static async Task TellAgentAsync(AgentLink link, string session, bool viewOnly)
+    {
+        try
+        {
+            await link.SendEventAsync(ViewOnly.ModeEvent, new JsonObject { ["session"] = session, ["viewOnly"] = viewOnly });
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private static string? SafeText(AgentFrame frame, string name) => frame.Data?[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
     private void Finish(DeskLogEntry entry)
     {
         entry.Ended = DateTimeOffset.UtcNow;
         audit.Record(entry);
-        logger.LogInformation("Desk session: {User} on {DeskId} ({Host}, {Kind}) from {Started:u} to {Ended:u}: {Outcome}.",
-            entry.UserName, entry.DeskId, entry.HostName, entry.HostKind, entry.Started, entry.Ended, entry.Outcome);
+        logger.LogInformation("Desk session: {User} on {DeskId} ({Host}, {Kind}) from {Started:u} to {Ended:u}: {Outcome}, mode {Mode}{Granted}.",
+            entry.UserName, entry.DeskId, entry.HostName, entry.HostKind, entry.Started, entry.Ended, entry.Outcome, entry.Mode ?? "-", entry.ControlGranted ? " (control granted)" : "");
     }
 
     // The answer of the host decides: accepted -> the screen opens; anything else ends the session after the viewer has been told.
-    private async Task OpenWhenAcceptedAsync(AgentLink link, DeskScreenRequest request, ViewerQueue queue, Decision decision, CancellationTokenSource reading, Func<int> markOpen, CancellationToken cancellationToken)
+    private async Task OpenWhenAcceptedAsync(AgentLink link, DeskScreenRequest request, SessionState state, ViewerQueue queue, Decision decision, CancellationTokenSource reading, Func<int> markOpen, CancellationToken cancellationToken)
     {
         var outcome = await decision.Outcome;
         if (outcome == "none")
@@ -237,7 +319,9 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 throw new InvalidOperationException("This host does not share its screen.");
             }
 
-            var answer = await link.RequestAsync("screen.open", new JsonObject
+            // Watching leaves the machine as it is: its resolution stays, and the agent is told it is only watched (it holds itself to that as well).
+            var viewing = state.Mode == DeskModes.View || state.Target.WatchOnly;
+            var data = new JsonObject
             {
                 ["session"] = request.Session,
                 ["picture"] = request.Picture,
@@ -247,7 +331,14 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 ["resolution"] = request.Resolution,
                 ["fitWidth"] = request.FitWidth,
                 ["fitHeight"] = request.FitHeight,
-            }, cancellationToken: cancellationToken);
+            };
+            if (viewing)
+            {
+                data["viewOnly"] = true;
+                ViewOnly.TameOpen(data);
+            }
+
+            var answer = await link.RequestAsync("screen.open", data, cancellationToken: cancellationToken);
             markOpen();
             queue.Post(new AgentFrame { Kind = "evt", Op = "screen.ready", Data = answer.Data });
         }
@@ -313,7 +404,63 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
     private static AgentFrame Denied(string session, string reason) => Message(DeskOps.Denied, new DeskDenied(session, reason));
 
-    // How a session was decided - once: what the viewer is told goes out first, then the outcome is set (the one who waits for it may close
+    // The mode of one session as the server holds it to it (what its input filter goes by), what the viewer asked for, and what goes into the journal. The host decides about it through
+    // desk.accepted and desk.mode (it can give less than was asked for, and take control back); for a device the server's rule does (the viewer's rights).
+    private sealed class SessionState(DeskRegistry registry, DeskTarget target, string requested, bool explicitMode)
+    {
+        private volatile string _mode = DeskModes.Control;
+
+        public DeskTarget Target { get; } = target;
+
+        // What the viewer asked for when it connected.
+        public string Requested { get; private set; } = requested;
+
+        // The mode the session runs in; control until the host has said yes (nothing reaches the host before that anyway).
+        public string Mode => _mode;
+
+        // The mode the session was let in with; null before that.
+        public string? StartMode { get; private set; }
+
+        public bool ControlGranted { get; private set; }
+
+        // Whether the viewer named a mode at all (in its hello or in the address): only then is it sent desk.mode at the start - a viewer from before the modes gets exactly what it always got.
+        public bool Explicit { get; private set; } = explicitMode;
+
+        public void Request(string wanted, bool named)
+        {
+            Requested = wanted;
+            Explicit |= named;
+        }
+
+        // The session is let in: with what the viewer asked for at the most - the host may give less ("view" for control), never more - and with "view" whatever the viewer asked for when
+        // its rights allow nothing else (a device it may only watch).
+        public string Start(string grantedByHost)
+        {
+            var mode = Requested == DeskModes.View || grantedByHost == DeskModes.View || Target.WatchOnly ? DeskModes.View : DeskModes.Control;
+            StartMode = mode;
+            _mode = mode;
+            registry.SetSessionMode(Target.DeskId, mode);
+            return mode;
+        }
+
+        // The mode changed during the session (the host granted or took back control, the server granted it for a device).
+        public void Set(string mode)
+        {
+            if (Target.WatchOnly)
+            {
+                mode = DeskModes.View;
+            }
+
+            ControlGranted |= mode == DeskModes.Control && StartMode == DeskModes.View;
+            _mode = mode;
+            registry.SetSessionMode(Target.DeskId, mode);
+        }
+
+        // The frame that tells the viewer the mode it starts in; none for a viewer that did not name one.
+        public AgentFrame? StartFrame(string session) => Explicit ? Message(DeskOps.Mode, new DeskModeChanged(session, _mode, DeskModeReasons.Start)) : null;
+    }
+
+    // How a session was decided - once: what the viewer is told goes out first (in this order), then the outcome is set (the one who waits for it may close
     // the socket at once, and what was posted must be out before that).
     private sealed class Decision(ViewerQueue queue)
     {
@@ -326,7 +473,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
         public string? Result => _outcome.Task.IsCompletedSuccessfully ? _outcome.Task.Result : null;
 
-        public bool TryDecide(string outcome, AgentFrame? tell)
+        public bool TryDecide(string outcome, AgentFrame? tell, params AgentFrame?[] andThen)
         {
             lock (_gate)
             {
@@ -340,15 +487,23 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     queue.Post(tell);
                 }
 
+                foreach (var frame in andThen)
+                {
+                    if (frame is not null)
+                    {
+                        queue.Post(frame);
+                    }
+                }
+
                 _outcome.TrySetResult(outcome);
                 return true;
             }
         }
     }
 
-    // What the host says about this session: the handshake and, once accepted, the screen. The viewer sees the handshake as the host said it
-    // (the server adds nothing); the host's picture is held back until it has said yes.
-    private sealed class HostListener(string session, ViewerQueue queue, Decision decision) : IAgentScreenListener
+    // What the host says about this session: the handshake and, once accepted, the screen. The viewer sees the handshake as the host said it - except the mode: the viewer is told the
+    // one that counts; the host's picture is held back until it has said yes.
+    private sealed class HostListener(string session, ViewerQueue queue, Decision decision, SessionState state) : IAgentScreenListener
     {
         public Task OnFrameAsync(AgentFrame frame)
         {
@@ -362,12 +517,32 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
                     break;
                 case DeskOps.Accepted:
-                    decision.TryDecide(Accepted, frame);
+                    if (!decision.IsDecided)
+                    {
+                        // The host sets the mode it let the viewer in with (one that knows modes always does; an older one says nothing, which is control, and was only asked for control).
+                        var mode = state.Start(DeskModes.Normalize(SafeText(frame, "mode")));
+                        decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(session, mode)), state.StartFrame(session));
+                    }
+
+                    break;
+                case DeskOps.Mode:
+                    if (decision.Result == Accepted)
+                    {
+                        // The host decides about control during the session: it said yes to a request ("granted"), took control back ("revoked"), or said no or nothing ("declined", "timeout", "unsupported").
+                        var mode = DeskModes.Normalize(SafeText(frame, "mode"));
+                        var reason = SafeText(frame, "reason");
+                        reason = reason is DeskModeReasons.Granted or DeskModeReasons.Revoked or DeskModeReasons.Declined or DeskModeReasons.Timeout or DeskModeReasons.Unsupported
+                            ? reason
+                            : mode == DeskModes.Control ? DeskModeReasons.Granted : DeskModeReasons.Revoked;
+                        state.Set(mode);
+                        queue.Post(Message(DeskOps.Mode, new DeskModeChanged(session, state.Mode, reason)));
+                    }
+
                     break;
                 case DeskOps.Denied:
-                    var reason = frame.Text("reason");
-                    reason = reason is DeskDeniedReasons.Password or DeskDeniedReasons.Declined or DeskDeniedReasons.Busy ? reason : DeskDeniedReasons.Declined;
-                    decision.TryDecide(reason, Denied(session, reason));
+                    var denied = frame.Text("reason");
+                    denied = denied is DeskDeniedReasons.Password or DeskDeniedReasons.Declined or DeskDeniedReasons.Busy ? denied : DeskDeniedReasons.Declined;
+                    decision.TryDecide(denied, Denied(session, denied));
                     break;
                 default:
                     if (frame.Op.StartsWith("screen.", StringComparison.Ordinal) && decision.Result == Accepted)

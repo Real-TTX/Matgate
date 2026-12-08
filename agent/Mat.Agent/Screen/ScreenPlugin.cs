@@ -1,3 +1,4 @@
+using Mat.Remote.Contracts.Desk;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
@@ -21,6 +22,9 @@ public sealed class ScreenPlugin : IAgentScreen
     private readonly bool _helper;
     private readonly HostLink? _host;
     private readonly ConcurrentDictionary<string, Viewer> _viewers = new();
+    // The sessions that only watch (screen.open { viewOnly } from the server for a viewer it holds to watching, switched by screen.mode { viewOnly }): nothing of what such a viewer sends
+    // reaches the machine - mouse, keys, clipboard, files, windows - and it cannot change the machine's resolution (ViewOnly). A desk host's gate does this itself, before it gets here.
+    private readonly ConcurrentDictionary<string, bool> _viewOnly = new();
     private ScreenSession? _session;
 
     // inThisProcess: the helper itself, which always does the work here.
@@ -91,10 +95,22 @@ public sealed class ScreenPlugin : IAgentScreen
             id = Guid.NewGuid().ToString("N");
         }
 
+        if (request.Bool("viewOnly"))
+        {
+            _viewOnly[id] = true;
+            if (request.Data is { } open)
+            {
+                ViewOnly.TameOpen(open);
+            }
+        }
+        else
+        {
+            _viewOnly.TryRemove(id, out _);
+        }
+
         if (_helper)
         {
-            var data = (JsonObject)(request.Data?.DeepClone() ?? new JsonObject());
-            data["session"] = id;
+            var data = HelperOpenData(request.Data, id);
             var viewer = new Viewer(id, send, data);
             _viewers[id] = viewer;
             try
@@ -137,8 +153,61 @@ public sealed class ScreenPlugin : IAgentScreen
         };
     }
 
+    // What the helper opens a session with. Watching is held here, in the service, which filters before it posts: the helper must not keep its own copy of the mode
+    // (it would never hear of a grant, and a reopen in another session would open watching again).
+    public static JsonObject HelperOpenData(JsonObject? open, string session)
+    {
+        var data = (JsonObject)(open?.DeepClone() ?? new JsonObject());
+        data["session"] = session;
+        data.Remove("viewOnly");
+        return data;
+    }
+
     public void Event(AgentFrame frame)
     {
+        var watched = frame.Text("session") is { } watchedId && _viewOnly.ContainsKey(watchedId);
+        if (frame.Op == ViewOnly.ModeEvent)
+        {
+            // The server changed the mode of a session (control granted).
+            if (frame.Text("session") is { } changed)
+            {
+                if (frame.Bool("viewOnly"))
+                {
+                    if (!_viewOnly.ContainsKey(changed))
+                    {
+                        // Control was taken back: what the viewer holds down is let go before the session is held to watching (the same release the desk host does).
+                        Event(new AgentFrame { Kind = "evt", Op = "screen.input", Data = new JsonObject { ["session"] = changed, ["t"] = "r" } });
+                    }
+
+                    _viewOnly[changed] = true;
+                }
+                else
+                {
+                    _viewOnly.TryRemove(changed, out _);
+                }
+            }
+
+            return;
+        }
+
+        if (watched)
+        {
+            if (!ViewOnly.Allows(frame.Op))
+            {
+                return;
+            }
+
+            if (frame.Data is { } config)
+            {
+                ViewOnly.Tame(config);
+            }
+
+            if (frame.Op == "screen.close")
+            {
+                _viewOnly.TryRemove(frame.Text("session") ?? "", out _);
+            }
+        }
+
         if (_helper)
         {
             var id = frame.Text("session") ?? "";
@@ -241,6 +310,7 @@ public sealed class ScreenPlugin : IAgentScreen
     // Matgate's connection went away: a screen nobody can see any more stops.
     public void DetachAll(Func<AgentFrame, Task> send)
     {
+        _viewOnly.Clear();
         if (_helper)
         {
             foreach (var viewer in _viewers.Values.Where(viewer => Equals(viewer.Send, send)).ToList())

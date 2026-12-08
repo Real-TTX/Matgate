@@ -19,7 +19,28 @@ public sealed partial class HtmlViews
             "busy" => de ? "Besetzt" : "Busy",
             "timeout" => de ? "Keine Antwort" : "No answer",
             "gone" => de ? "Rechner weg" : "Machine gone",
+            "view_unsupported" => de ? "Nur ansehen nicht möglich (alter Rechner)" : "View only not possible (older program)",
             _ => de ? "Ohne Antwort beendet" : "Ended without an answer",
+        };
+
+        string ModeName(string mode) => mode switch
+        {
+            DeskModes.View => de ? "Nur ansehen" : "View only",
+            DeskModes.Control => de ? "Steuern" : "Control",
+            _ => "",
+        };
+
+        string ModeOf(Mat.Desk.Server.DeskLogEntry entry) => ModeName(entry.Mode ?? "") is { Length: > 0 } name
+            ? name + (entry.ControlGranted ? (de ? " → Steuern erlaubt" : " → control granted") : "")
+            : "";
+
+        // The journal also holds what happened to a person's installed devices; those lines are no sessions and say what they are instead of an answer that never came.
+        string? DeviceEvent(Mat.Desk.Server.DeskLogEntry entry) => entry.Kind switch
+        {
+            "Desk device registered" => de ? "Gerät eingerichtet" : "Device set up",
+            "Desk device renewed" => de ? "Gerät erneuert" : "Device renewed",
+            "Desk device removed" => de ? "Gerät entfernt" : "Device removed",
+            _ => null,
         };
 
         string Mode(string value, string label, string hint) =>
@@ -57,14 +78,27 @@ public sealed partial class HtmlViews
                 <td>{{E(entry.UserName)}}</td>
                 <td>{{E(entry.HostName)}} <span class="muted">{{E(DeskApi.FormatId(entry.DeskId))}}</span></td>
                 <td><span class="badge">{{E(entry.HostKind == "device" ? (de ? "Gerät" : "Device") : "QuickDesk")}}</span></td>
-                <td>{{E(Outcome(entry.Outcome))}}</td>
+                <td>{{E(ModeOf(entry))}}</td>
+                <td>{{E(DeviceEvent(entry) ?? Outcome(entry.Outcome))}}</td>
             </tr>
             """));
-        var headers = $$"""<th data-sortable>{{(de ? "Zeit" : "Time")}}</th><th data-sortable>{{(de ? "Wer" : "Who")}}</th><th data-sortable>{{(de ? "Rechner" : "Machine")}}</th><th data-sortable>{{(de ? "Art" : "Kind")}}</th><th data-sortable>{{(de ? "Ergebnis" : "Result")}}</th>""";
-        var log = DataTable(de ? "Sitzungen suchen..." : "Search sessions...", headers, rows, de ? "Noch keine Desk-Sitzung." : "No desk session yet.", 5, 15, "", "");
+        var headers = $$"""<th data-sortable>{{(de ? "Zeit" : "Time")}}</th><th data-sortable>{{(de ? "Wer" : "Who")}}</th><th data-sortable>{{(de ? "Rechner" : "Machine")}}</th><th data-sortable>{{(de ? "Art" : "Kind")}}</th><th data-sortable>{{(de ? "Modus" : "Mode")}}</th><th data-sortable>{{(de ? "Ergebnis" : "Result")}}</th>""";
+        var log = DataTable(de ? "Sitzungen suchen..." : "Search sessions...", headers, rows, de ? "Noch keine Desk-Sitzung." : "No desk session yet.", 6, 15, "", "");
+
+        var live = desk.Active.Count == 0
+            ? ""
+            : $$"""
+                <section class="bf-section" data-desk-live>
+                    <h3>{{(de ? "Laufende Sitzungen" : "Running sessions")}}</h3>
+                    <ul class="muted">
+                        {{string.Join("", desk.Active.Select(session => $"<li data-desk-live-row data-mode=\"{A(session.Mode ?? "waiting")}\">{E(session.Viewer)} → {E(session.HostName)} <span class=\"muted\">{E(DeskApi.FormatId(session.DeskId))}</span> <span class=\"badge\">{E(session.Mode is null ? (de ? "wartet auf Zustimmung" : "waiting for permission") : session.Mode == DeskModes.View ? (de ? "sieht" : "watching") : (de ? "steuert" : "controlling"))}</span></li>"))}}
+                    </ul>
+                </section>
+                """;
 
         return $$"""
             {{settings}}
+            {{live}}
             <section class="bf-section">
                 <h3>{{(de ? "QuickDesk erstellen" : "Create QuickDesk")}}</h3>
                 <p class="muted">{{(de ? "Ein Programm ohne Installation für den, den du unterstützen willst – mit der Adresse dieses Servers und deiner Einladung im Dateinamen." : "A program without installation for the person you want to support - with this server's address and your invitation in its file name.")}}</p>

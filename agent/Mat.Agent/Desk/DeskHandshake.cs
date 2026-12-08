@@ -5,9 +5,25 @@ using Mat.Remote.Contracts.Desk;
 
 namespace Matgate.Agent.Desk;
 
-// What the person at the machine is asked when somebody wants to see it ("Max Mustermann from Support Schmoldt IT wants access").
-// `Cancelled` fires when the question has become pointless - the viewer left, the connection broke - so a dialog can close itself.
-public sealed record DeskRequest(string Viewer, string Server, bool Invited, CancellationToken Cancelled);
+// What the person at the machine is asked when somebody wants to see it ("Max Mustermann from Support Schmoldt IT wants to look at your screen" / "... to control your PC").
+// `Cancelled` fires when the question has become pointless - the viewer left, the connection broke, the time ran out - so a dialog can close itself.
+// Mode (step 10): what the viewer wants - DeskModes.View (watch only) or DeskModes.Control; the question names it. Kind: the first question of a session, or - while it runs in "view" -
+// the viewer's request for control (the question then says "wants to control now", the answer is no unless the person says yes, and it runs out after DeskHandshake.ControlRequestTimeout).
+public sealed record DeskRequest(string Viewer, string Server, bool Invited, CancellationToken Cancelled)
+{
+    public string Mode { get; init; } = DeskModes.Control;
+
+    public DeskRequestKind Kind { get; init; } = DeskRequestKind.Access;
+}
+
+public enum DeskRequestKind
+{
+    // Somebody wants to look at (Mode "view") or control (Mode "control") this machine.
+    Access,
+
+    // The viewer, who is watching, asks to control now (Mode is "control").
+    ControlRequest,
+}
 
 // The session password of a desk host: six characters a person can read aloud and type - no 0, O, 1, I, l.
 public static class SessionPassword
@@ -36,6 +52,9 @@ public static class SessionPassword
 //  - A wrong password: three tries, then desk.denied "password" and no new session for 30 seconds.
 //  - One viewer at a time: another one is told "busy".
 //  - desk.bye (the viewer left, the server gave up waiting) and a lost connection end the question or the session.
+//  - The mode (step 10): desk.hello says whether the viewer wants to watch ("view") or control; the question to the person names it and desk.accepted carries it. In "view" the host drops
+//    whatever would reach the machine (DeskGate asks IsViewOnly). The viewer may then ask for control (desk.requestControl): the person is asked again (default no, runs out after
+//    ControlRequestTimeout, no new question for a while after a no) and desk.mode answers. The person may take control back at any time (RevokeControlAsync): desk.mode "revoked", the session stays.
 public sealed class DeskHandshake
 {
     public const int MaxTries = 3;
@@ -53,8 +72,18 @@ public sealed class DeskHandshake
         Accepted,
     }
 
-    private sealed class Pending(string session, string viewer, string server, bool invited)
+    private sealed class Pending(string session, string viewer, string server, bool invited, string mode)
     {
+        // The mode the viewer asked for, and - once accepted - the mode the session runs in (it changes with a granted request and with RevokeControlAsync).
+        public string Mode { get; set; } = mode;
+
+        // A request for control is being asked right now / not asked again before this time.
+        public bool ControlAsking { get; set; }
+
+        public DateTimeOffset ControlPausedUntil { get; set; } = DateTimeOffset.MinValue;
+
+        public CancellationTokenSource? ControlCancel { get; set; }
+
         public string Session { get; } = session;
 
         public string Viewer { get; } = viewer;
@@ -74,6 +103,7 @@ public sealed class DeskHandshake
     private readonly Func<DeskRequest, Task<bool>> _confirm;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<string> _newPassword;
+    private Func<AgentFrame, Task>? _send;
     private Pending? _current;
     private DateTimeOffset _lockedUntil = DateTimeOffset.MinValue;
     private string _password;
@@ -85,6 +115,11 @@ public sealed class DeskHandshake
         _newPassword = newPassword ?? SessionPassword.Generate;
         _password = _newPassword();
     }
+
+    // How long the person has to answer a request for control, and how long a no (or no answer) silences the next request - the viewer is told "declined" at once meanwhile.
+    public TimeSpan ControlRequestTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    public TimeSpan ControlRefusedPause { get; init; } = TimeSpan.FromSeconds(10);
 
     // Something about the state changed (a new password, a viewer asking, a session over): a window shows it.
     public event Action? Changed;
@@ -112,6 +147,39 @@ public sealed class DeskHandshake
             {
                 return _current?.Viewer;
             }
+        }
+    }
+
+    // The mode of the viewer who is asking or has been let in: DeskModes.View or DeskModes.Control; null when nobody. During a session it is the mode that counts right now.
+    public string? ViewerMode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current?.Mode;
+            }
+        }
+    }
+
+    // A request for control of the accepted session is being asked right now.
+    public bool ControlRequested
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current is { ControlAsking: true };
+            }
+        }
+    }
+
+    // Whether the session of this id is accepted and only watches: nothing it sends reaches the machine (DeskGate).
+    public bool IsViewOnly(string? session)
+    {
+        lock (_gate)
+        {
+            return _current is { Step: Step.Accepted } current && current.Session == session && current.Mode == DeskModes.View;
         }
     }
 
@@ -166,6 +234,7 @@ public sealed class DeskHandshake
     // An event of the viewer (through the server). Returns quickly: the question to the person goes its own way.
     public async Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
     {
+        _send = send;
         var session = frame.Text("session");
         if (string.IsNullOrWhiteSpace(session) || session.Length > MaxSessionLength)
         {
@@ -179,6 +248,9 @@ public sealed class DeskHandshake
                 break;
             case DeskOps.Password:
                 await PasswordAsync(frame, session, send);
+                break;
+            case DeskOps.RequestControl:
+                ControlRequest(session, send);
                 break;
             case DeskOps.Bye:
                 await EndAsync(session);
@@ -224,7 +296,7 @@ public sealed class DeskHandshake
             }
             else
             {
-                pending = new Pending(session, Clean(frame.Text("viewer"), "?"), Clean(frame.Text("server"), "?"), frame.Bool("inviteOwner"));
+                pending = new Pending(session, Clean(frame.Text("viewer"), "?"), Clean(frame.Text("server"), "?"), frame.Bool("inviteOwner"), DeskModes.Normalize(ModeOf(frame)));
                 _current = pending;
             }
         }
@@ -305,7 +377,7 @@ public sealed class DeskHandshake
             var yes = false;
             try
             {
-                yes = await _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, pending.Cancel.Token));
+                yes = await _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, pending.Cancel.Token) { Mode = pending.Mode });
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -332,7 +404,7 @@ public sealed class DeskHandshake
 
             try
             {
-                await send(yes ? Accepted(pending.Session) : Denied(pending.Session, DeskDeniedReasons.Declined));
+                await send(yes ? Accepted(pending.Session, pending.Mode) : Denied(pending.Session, DeskDeniedReasons.Declined));
             }
             catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or ObjectDisposedException or InvalidOperationException)
             {
@@ -341,6 +413,151 @@ public sealed class DeskHandshake
 
             Changed?.Invoke();
         });
+    }
+
+    // The viewer of the session in "view" asks for control. The person is asked (on its own task, like the first question); nobody is asked while another request is open or shortly after a no.
+    private void ControlRequest(string session, Func<AgentFrame, Task> send)
+    {
+        Pending pending;
+        bool refuse;
+        lock (_gate)
+        {
+            if (_current is not { Step: Step.Accepted } current || current.Session != session)
+            {
+                return;
+            }
+
+            if (current.Mode == DeskModes.Control || current.ControlAsking)
+            {
+                // Already control (the viewer missed it): said again. An open question is not asked twice.
+                if (current.Mode == DeskModes.Control)
+                {
+                    _ = SendQuietAsync(send, ModeChanged(session, DeskModes.Control, DeskModeReasons.Granted));
+                }
+
+                return;
+            }
+
+            pending = current;
+            refuse = _clock() < current.ControlPausedUntil;
+            if (!refuse)
+            {
+                current.ControlAsking = true;
+                current.ControlCancel = CancellationTokenSource.CreateLinkedTokenSource(current.Cancel.Token);
+            }
+        }
+
+        if (refuse)
+        {
+            _ = SendQuietAsync(send, ModeChanged(session, DeskModes.View, DeskModeReasons.Declined));
+            return;
+        }
+
+        Changed?.Invoke();
+        var asking = pending.ControlCancel!;
+        _ = Task.Run(async () =>
+        {
+            var yes = false;
+            var timedOut = false;
+            try
+            {
+                var question = Task.Run(() => _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, asking.Token) { Mode = DeskModes.Control, Kind = DeskRequestKind.ControlRequest }));
+                var finished = await Task.WhenAny(question, Task.Delay(ControlRequestTimeout, asking.Token));
+                if (finished == question)
+                {
+                    yes = await question;
+                }
+                else
+                {
+                    timedOut = !asking.IsCancellationRequested;
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // A question that cannot be asked is a no (and a viewer that is gone cancelled it).
+            }
+            finally
+            {
+                // The dialog closes itself: the answer is in, the time is up, or the viewer left.
+                try
+                {
+                    asking.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            string? reason = null;
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_current, pending) || pending.Cancel.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                pending.ControlAsking = false;
+                if (yes && pending.Mode == DeskModes.View)
+                {
+                    pending.Mode = DeskModes.Control;
+                    reason = DeskModeReasons.Granted;
+                }
+                else
+                {
+                    pending.ControlPausedUntil = _clock() + ControlRefusedPause;
+                    reason = timedOut ? DeskModeReasons.Timeout : DeskModeReasons.Declined;
+                }
+            }
+
+            await SendQuietAsync(send, ModeChanged(pending.Session, reason == DeskModeReasons.Granted ? DeskModes.Control : DeskModes.View, reason));
+            Changed?.Invoke();
+        });
+    }
+
+    // The person at the machine takes control back (the session stays, as "view"): what the viewer sends from now on is dropped, anything that was held (a key, a mouse button) is
+    // released (ControlRevoked), the viewer is told "revoked". An open request for control is withdrawn. False when the session was not in control.
+    public async Task<bool> RevokeControlAsync()
+    {
+        Pending pending;
+        lock (_gate)
+        {
+            if (_current is not { Step: Step.Accepted, Mode: DeskModes.Control } current)
+            {
+                return false;
+            }
+
+            pending = current;
+            pending.Mode = DeskModes.View;
+            pending.ControlPausedUntil = DateTimeOffset.MinValue;
+        }
+
+        if (ControlRevoked is { } revoked)
+        {
+            await revoked(pending.Session);
+        }
+
+        if (_send is { } send)
+        {
+            await SendQuietAsync(send, ModeChanged(pending.Session, DeskModes.View, DeskModeReasons.Revoked));
+        }
+
+        Changed?.Invoke();
+        return true;
+    }
+
+    // The mode of the accepted session went from control to view: what the viewer still held down on the machine is let go (DeskGate).
+    public Func<string, Task>? ControlRevoked { get; set; }
+
+    private static async Task SendQuietAsync(Func<AgentFrame, Task> send, AgentFrame frame)
+    {
+        try
+        {
+            await send(frame);
+        }
+        catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The connection is gone: the session ends with it.
+        }
     }
 
     // The viewer left, or the connection went: the question is withdrawn, an open session stops.
@@ -384,7 +601,11 @@ public sealed class DeskHandshake
     private static AgentFrame Auth(string session, int triesLeft) =>
         Message(DeskOps.Auth, new DeskAuth(session, PasswordRequired: true) { AttemptsLeft = triesLeft });
 
-    private static AgentFrame Accepted(string session) => Message(DeskOps.Accepted, new DeskAccepted(session));
+    private static AgentFrame Accepted(string session, string mode) => Message(DeskOps.Accepted, new DeskAccepted(session, mode));
+
+    private static AgentFrame ModeChanged(string session, string mode, string reason) => Message(DeskOps.Mode, new DeskModeChanged(session, mode, reason));
+
+    private static string? ModeOf(AgentFrame frame) => frame.Data?["mode"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     private static AgentFrame Denied(string session, string reason) => Message(DeskOps.Denied, new DeskDenied(session, reason));
 }

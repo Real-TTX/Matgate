@@ -20,7 +20,7 @@ namespace Mat.Desk.Server;
 // and DeskRelay. What is the host program's own (the pages, the settings form, the sign-in of the apps) is not here.
 //
 //   GET  /app/api/desk/info              anonymous    what this server is
-//   POST /api/desk/quick                 anonymous    a host asks for an id (ten a minute for an address; a setting of the server)
+//   POST /api/desk/quick                 anonymous    a host asks for an id (ten a minute for an address; a setting of the server). With a PcKey it gets its PC's fixed id (400 bad_pckey, 409 id_in_use)
 //   GET  /api/desk/attach                WebSocket    the host's connection: Bearer mdq_... (QuickDesk), or an agent's token (DeskServerOptions.AttachAgent)
 //   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this person may see
 //   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
@@ -28,7 +28,7 @@ namespace Mat.Desk.Server;
 //   GET  /app/api/desk/devices           Bearer mgd_  the installed devices this person registered (DeviceEntry)
 //   POST /app/api/desk/devices           Bearer mgd_  register a device for the agent an app installs as a service (DeviceRequest -> DeviceResponse with the agent token; 409 too_many_devices, 403 not_allowed, 404 unknown_group/unknown_device, 501 not_supported)
 //   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404)
-//   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
+//   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host); ?mode=view|control (the mode in desk.hello counts first)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
 //
 //   app.MapDeskAppSignIn("login")               the end of the app sign-in (the page that asks the person, /app/authorize, is the host program's):
@@ -52,6 +52,7 @@ public static class DeskEndpoints
         services.TryAddSingleton<QuickDeskFiles>();
         services.TryAddSingleton<DeskService>();
         services.TryAddSingleton<DeskRelay>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DeskIdCleanup>());
         return services;
     }
 
@@ -197,6 +198,8 @@ public static class DeskEndpoints
             DeskService.QuickOutcome.TooManyRequests => Results.Json(new { error = "too_many_requests" }, statusCode: StatusCodes.Status429TooManyRequests),
             DeskService.QuickOutcome.Full => Results.Json(new { error = "too_many_hosts" }, statusCode: StatusCodes.Status503ServiceUnavailable),
             DeskService.QuickOutcome.Off => Results.Json(new { error = "quickdesk_off" }, statusCode: StatusCodes.Status403Forbidden),
+            DeskService.QuickOutcome.BadPcKey => Results.Json(new { error = QuickErrors.BadPcKey }, statusCode: StatusCodes.Status400BadRequest),
+            DeskService.QuickOutcome.IdInUse => Results.Json(new { error = QuickErrors.IdInUse }, statusCode: StatusCodes.Status409Conflict),
             DeskService.QuickOutcome.InviteRequired => Results.Json(new { error = "invite_required" }, statusCode: StatusCodes.Status403Forbidden),
             _ => Results.Json(new { error = "invite_unknown" }, statusCode: StatusCodes.Status403Forbidden),
         };
@@ -422,7 +425,9 @@ public static class DeskEndpoints
             int.TryParse(query["monitor"], out var monitor) ? monitor : 0,
             int.TryParse(query["maxWidth"], out var maxWidth) ? maxWidth : 2560,
             int.TryParse(query["fitWidth"], out var fitWidth) ? Math.Clamp(fitWidth, 0, 16384) : 0,
-            int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0);
+            int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
+            DeskModes.Normalize(query["mode"].ToString()),
+            query["mode"].ToString().Length > 0);
         var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName);
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);

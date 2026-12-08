@@ -17,6 +17,13 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
 
     public List<DeskLogEntry> Log { get; } = [];
 
+    public List<DeskPcId> PcIds { get; private set; } = [];
+
+    public List<DeskRetiredId> Retired { get; private set; } = [];
+
+    // How often the table of PCs was written whole.
+    public int PcIdWrites { get; private set; }
+
     public IReadOnlyList<DeskInvite> LoadInvites() => [.. Invites];
 
     public void SaveInvites(IReadOnlyList<DeskInvite> invites)
@@ -54,6 +61,32 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
         lock (_gate)
         {
             AppDevices = [.. devices];
+        }
+    }
+
+    // What the library hands over is a snapshot of its own objects: copied here, as a host program that keeps it must.
+    public IReadOnlyList<DeskPcId> LoadPcIds() => [.. PcIds.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed, Proven = pc.Proven })];
+
+    // A test can make the store fail (or wait) before the table of PCs is written.
+    public Action? BeforeSavePcIds { get; set; }
+
+    public void SavePcIds(IReadOnlyList<DeskPcId> ids)
+    {
+        BeforeSavePcIds?.Invoke();
+        lock (_gate)
+        {
+            PcIdWrites++;
+            PcIds = [.. ids.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed, Proven = pc.Proven })];
+        }
+    }
+
+    public IReadOnlyList<DeskRetiredId> LoadRetiredIds() => [.. Retired.Select(retired => new DeskRetiredId { IdHash = retired.IdHash, Retired = retired.Retired })];
+
+    public void SaveRetiredIds(IReadOnlyList<DeskRetiredId> ids)
+    {
+        lock (_gate)
+        {
+            Retired = [.. ids.Select(retired => new DeskRetiredId { IdHash = retired.IdHash, Retired = retired.Retired })];
         }
     }
 
@@ -95,6 +128,8 @@ internal sealed class MemoryDirectory : IDeskDirectory
 
     public Task<DeskPerson?> FindPersonAsync(Guid userId, CancellationToken cancellationToken) =>
         Task.FromResult(People.FirstOrDefault(person => person.Id == userId));
+
+    public bool IsDeviceOnline(Guid deviceKey) => deviceKey == DeviceKey && Device is { IsOpen: true };
 
     public Task<IReadOnlyList<DeskDeviceOffer>> OnlineDevicesAsync(DeskPerson person, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<DeskDeviceOffer>>(Device is { IsOpen: true } link ? [new DeskDeviceOffer(DeviceKey, "Buchhaltung", link)] : []);

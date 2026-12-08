@@ -1,6 +1,6 @@
 # ThixDesk, QuickDesk, MatDesk – Konzept und Plan
 
-Stand: 7.12.2026 · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
+Stand: 8.12.2026 · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
 
 ## Kurz
 
@@ -8,9 +8,8 @@ Stand: 7.12.2026 · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine
 |---|---|---|
 | **ThixDesk** | Desktop-App wie TeamViewer (Windows, macOS): **fremden PC sehen** (ID + Kennwort) und **eigenen PC freigeben** | neues Repo `ThixDesk`, Aufbau wie ThixGate |
 | **QuickDesk** | Ein-Datei-Programm ohne Installation für den Kunden: zeigt ID + Kennwort, fragt „Zulassen?“, teilt den Bildschirm | Projekt im Repo `ThixDesk` |
-| **Desk-API v1** | Das gemeinsame Protokoll: App-Anmeldung, Agent-Anbindung, Sitzung | spricht **Matgate**, **MatDesk** und **MatRemote** gleich |
+| **Desk-API v1** | Das gemeinsame Protokoll: App-Anmeldung, Agent-Anbindung, Sitzung | spricht **Matgate** und **MatDesk** gleich |
 | **MatDesk** | Abgespecktes Matgate: nur Vermittlung + Fernwartung (Geräte, QuickDesk-Sitzungen, Benutzer) | neues Repo `MatDesk` (Mat-App) |
-| **MatRemote** | Die Fernwartungs-Plattform, die auf Matgate entsteht | Bereich „Fernwartung“ in Matgate, spricht Desk-API v1 |
 
 Grundidee: **Es wird nichts neu erfunden.** Der Matgate-Agent kann schon alles, was ein Fernwartungs-Host braucht
 (Bildschirm per DXGI + H.264, Maus/Tastatur, Ton, Zwischenablage, Sperrbildschirm als Dienst, **Verbindung zu Matgate
@@ -22,7 +21,7 @@ ThixDesk/QuickDesk/MatDesk setzen diese Teile neu zusammen.
    Kunde                         Server (einer davon)                    Supporter
 ┌──────────────┐  wss, ausgehend  ┌───────────────────────┐  wss, App-Token  ┌──────────────────────┐
 │ QuickDesk    │ ───────────────► │ MatDesk  /  Matgate   │ ◄─────────────── │ ThixDesk (Betrachter)│
-│ oder ThixDesk│  /api/desk/attach│ (MatRemote)           │ /app/api/desk/…  │ ThixGate (Typ „Desk“)│
+│ oder ThixDesk│  /api/desk/attach│                       │ /app/api/desk/…  │ ThixGate (Typ „Desk“)│
 │ („freigeben“)│                  │ ID-Vergabe, Weiterl., │                  │ Matgate im Browser   │
 │ oder Agent   │                  │ Rechte, Protokoll     │                  │                      │
 └──────────────┘                  └───────────────────────┘                  └──────────────────────┘
@@ -36,10 +35,10 @@ Immer über den Server (kein Peer-to-Peer in v1). Beide Seiten bauen die Verbind
 
 - **Host**: der PC, der gesehen wird (QuickDesk, ThixDesk „Diesen PC freigeben“, installierter Matgate-Agent).
 - **Betrachter**: wer zusieht/steuert (ThixDesk, ThixGate, Matgate im Browser).
-- **Server**: MatDesk, Matgate oder MatRemote. Für ThixDesk ist der Server ein **Konto** in den Einstellungen
+- **Server**: MatDesk oder Matgate (mehr Server-Arten gibt es nicht). Für ThixDesk ist der Server ein **Konto** in den Einstellungen
   („Proxy“ im Sinne der Idee). Mehrere Konten möglich, eines ist Standard.
-- **Desk-ID**: 9 Ziffern (`123 456 789`), vom Server vergeben, gilt so lange der Host verbunden ist (QuickDesk) bzw.
-  dauerhaft (installiertes Gerät).
+- **Desk-ID**: 9 Ziffern (`123 456 789`), **vom Server vergeben** und **pro PC fest** (Schritt 10 C): derselbe PC bekommt auf demselben Server bei
+  jedem Start dieselbe ID, solange er mindestens alle 90 Tage benutzt wird; ohne Maschinen-ID eine zufällige, flüchtige. Ein installiertes Gerät hat seine ID dauerhaft.
 - **Sitzungs-Kennwort**: 6 Zeichen, **vom Host erzeugt**, nur auf seinem Bildschirm sichtbar, vom Host geprüft.
   Der Server kennt es nicht.
 - **Einladung**: kurzer Code (`K7Q2`), den der Supporter auf dem Server erzeugt; steckt im Namen der QuickDesk-Datei.
@@ -56,7 +55,7 @@ Die Typen liegen in `Mat.Remote.Contracts` (Ordner `Desk/`), damit Server und Ap
 
 | Weg | Was |
 |---|---|
-| `GET /app/api/desk/info` (anonym) | `{ "api": 1, "kind": "matgate" \| "matdesk" \| "matremote", "name": "…", "version": "…", "quickDesk": true, "features": ["screen","clipboard","audio","files"] }` |
+| `GET /app/api/desk/info` (anonym) | `{ "api": 1, "kind": "matgate" \| "matdesk", "name": "…", "version": "…", "quickDesk": true, "features": ["screen","clipboard","audio","files","h264","viewmode","pcid"] }` – dazu `"unattended"`, wo der Server Geräte annimmt (`viewmode` und `pcid` sind Schritt 10) |
 
 ThixDesk ruft das beim Anlegen eines Kontos auf und lehnt Server ohne `api >= 1` mit klarer Meldung ab.
 
@@ -162,14 +161,14 @@ ThixDesk/
   external/Matgate      Submodul: Mat.Remote(.Contracts), agent/Mat.Agent
 ```
 
-**Startseite** (wie TeamViewer, zwei Spalten):
+**Startseite** (wie TeamViewer, zwei Spalten; seit Schritt 10 D verbindlich so: **beide Seiten immer sichtbar**, nach Richtung getrennt – „Ihre ID“ = eingehend, „Verbinden“ = ausgehend):
 
 - links **„Diesen PC freigeben“**: Ihre ID `123 456 789`, Kennwort `x7k2pq` (neu würfeln, kopieren), Server-Auswahl,
   Schalter „Unbeaufsichtigter Zugriff“ (installiert den Matgate-Agenten als Dienst mit `MatgateUrl` = Server; ab Schritt 9).
 - rechts **„Anderen PC steuern“**: Feld Desk-ID → Verbinden; darunter **Wartende Sitzungen** (Einladungen, Geräte) aus
   `/app/api/desk/sessions`, Knopf **„QuickDesk erstellen“** (Notiz → Link + Datei herunterladen/kopieren), **Verlauf**.
 
-**Einstellungen → Server**: Liste der Konten (MatDesk, Matgate, MatRemote, erkannt über `/app/api/desk/info`),
+**Einstellungen → Server**: Liste der Konten (MatDesk, Matgate, erkannt über `/app/api/desk/info`),
 Anmelden im Browser, Abmelden, Standard setzen. Token im Tresor (DPAPI / Schlüsselbund) wie ThixGate.
 
 **Betrachter-Tab**: ThixGates Sitzungsansicht (Bild, Maus, Tastatur mit Scancodes, Strg+Alt+Entf, Vollbild-Leiste,
@@ -197,9 +196,6 @@ Technik: Die Server-Teile sind aus Matgate in eine Bibliothek **`Mat.Desk.Server
 ID-Vergabe, Einladungen, Attach-Verwaltung (`AgentClient`), Weiterleitung, App-Geräte-Token, Protokoll –
 und von Matgate **und** MatDesk benutzt. Erst ziehen, wenn Desk in Matgate läuft (Schritte 3–6): dann wird
 funktionierender Code verschoben, kein unfertiger.
-
-**MatRemote** ist der Fernwartungs-Bereich in Matgate (Annahme): Matgate meldet dann `kind: "matremote"` (oder
-`"matgate"` mit Feature `remote`), die API ist dieselbe. Für ThixDesk gibt es keinen Unterschied.
 
 ---
 
@@ -561,6 +557,118 @@ MatDesk ist als **öffentlicher Server** (`https://desk.thixapps.de`, jeder Supp
 - **Tests:** `tests/unit/Video.Tests` `OpenH264DecoderTests` (die echte Bibliothek: Schlüsselbild, Folgebilder, einzelne Makroblöcke, neue Größe, kein Schlüsselbild am Anfang, Rauschen, 720p mit mehreren Threads, eine Datei, die keine Bibliothek ist; Farben gegen eine Fließkomma-Rechnung) und `OpenH264BinaryTests` (Zuordnung je System, nur die festgelegten Bytes, nichts bleibt zurück, ohne Netz); `tests/unit/DeskHost.Tests` zwei Ende-zu-Ende-Tests gegen Matgates echte `DeskRelay` (H.264 mit SPS/PPS/IDR, Ciscos Decoder nimmt es, Wechsel zu Kacheln; ein Host ohne Encoder). ThixDesk: `DeskTests.H264`, `UiTests.H264`, Selbsttest. **Ende zu Ende** lokal: Matgate nativ + `matgate-agent desk` im Testmodus (Media Foundation) + ThixDesk holt Ciscos Bibliothek selbst und zeigt das Bild als H.264 (Chip, 11 Bilder/s im Headless-Fenster, rund 1 Mbit/s); der Selbsttest des veröffentlichten, getrimmten Programms lädt, entpackt und dekodiert.
 - **Nicht geprüft:** **macOS** (Laden und Dekodieren der `.dylib` läuft im macOS-Job der ThixDesk-CI, aber nur in der Architektur des Runners; die andere Architektur (x64 oder arm64), ein echter Mac mit gepackter `ThixDesk.app` und der Strom eines echten VideoToolbox-Hosts sind ungeprüft), **Windows ARM64** (Datei und Hash stimmen, nicht ausgeführt), ein echter Bildschirm mit Hardware-Encoder (der Testmodus kodiert ein erzeugtes Bild mit Windows' Encoder) und die Farben bei einem Host auf Linux (OpenH264-Encoder der Distribution; der Agent wandelt überall mit BT.709). **Offen:** ThixGate nutzt es noch nicht (Punkt 4 ohne H.264); die Qualitätswahl (`quality`, `maxWidth`) ist in ThixDesk noch nicht einstellbar. Die Matgate-CI führt nur `Desk.Tests` und `DeskServer.Tests` aus; `Video.Tests` (mit `OpenH264DecoderTests`) und `DeskHost.Tests` laufen bisher nur lokal.
 
+### Schritt 10 – Ansehen/Steuern, feste Desk-ID pro PC, Startseite mit zwei Richtungen (Matgate 0.71.0, Mat.Agent 0.5.0, Agent 0.19.0, Mat.Desk.Server 0.2.0, 8.12.2026)
+
+**Das ist die verbindliche Spezifikation.** ThixDesk, QuickDesk, MatDesk und ThixGate arbeiten danach und gegen den Code von Matgate `feature/desk-viewmode-pcid` (Submodul `external/Matgate`). Vorgaben des Auftraggebers: es heißt
+**MatDesk**; „Ihre ID“ und „Verbinden“ stehen immer beide sichtbar, nach Richtung getrennt; Betrachter kann nur ansehen oder steuern und Steuerung anfordern; die ID gehört dem PC, wird vom Server vergeben, bleibt 90 Tage ohne Nutzung.
+
+#### A – MatRemote ist gestrichen
+
+Es gibt **nur zwei Server: Matgate und MatDesk.** `DeskInfo.Kind` ist `"matgate"` oder `"matdesk"` (`DeskApi.KindMatgate`/`KindMatDesk`; `KindMatRemote` gibt es nicht mehr). Der Fernwartungs-Bereich in Matgate heißt **Fernwartung**
+(ein Bereich von Matgate, kein eigener Server). Überall, wo „Matgate, MatDesk oder MatRemote“ stand, steht „Matgate oder MatDesk“ – in Plan, READMEs, CLAUDE.md-Dateien und UI-Texten. Eine Rückwärts-Sonderbehandlung von `"matremote"` gibt es nicht
+(`ThixDesk` lehnt `kind` ab, das keiner der beiden ist, oder zeigt es neutral an – das entscheidet die App).
+
+#### B – Nur ansehen / Steuern / Steuerung anfordern
+
+**Feature** in `GET /app/api/desk/info`: **`"viewmode"`** (`DeskApi.FeatureViewMode`). Ein Server ohne das Feature kennt keine Modi (Betrachter blendet die Moduswahl aus und verbindet wie bisher = Steuern).
+
+**Modi** (`DeskModes`): `"view"` (nur ansehen) und `"control"` (steuern, **Standard**; alles, was nicht `"view"` ist, gilt als `control`). In `view` kommen Bild und Ton zum Betrachter, und **nichts, was der Betrachter schickt, erreicht den PC**:
+keine Maus, keine Tastatur, kein Strg+Alt+Entf (`screen.sas`), keine Zwischenablage zum Host (`screen.clip.set/begin/chunk/end`, auch keine Dateien in den Downloads-Ordner), kein `screen.window`, kein Controller, kein Mikrofon, und **keine Änderung der Auflösung des PCs**
+(`resolution`, `fitWidth`, `fitHeight` werden aus `screen.config` entfernt, `screen.open` bekommt `resolution: "native"`, `fitWidth/fitHeight: 0`). Was durchgeht: `screen.ack`, `screen.key` (Schlüsselbild), `screen.config` (Qualität, Größe des Bildes), `screen.audio`, `screen.windows` (Liste).
+Die Liste steht in `Mat.Remote.Contracts/Desk/ViewOnly.cs` (eine Stelle für Host und Agent; der Server filtert über `ScreenOps` dasselbe). Die Zwischenablage **vom** Host zum Betrachter bleibt eine Entscheidung der Richtlinie des Hosts (`DeskPolicy`), nicht des Modus.
+
+**Wer erzwingt – an drei Stellen, jede für sich:**
+1. **Host** (`DeskGate` in `Mat.Agent/Desk`, hinter dem Handshake): hält jede angenommene Sitzung an ihren Modus, unabhängig vom Server; beim Entzug der Steuerung lässt er alles Gehaltene los (`screen.input { t: "r" }`) und verwirft laufende Uploads.
+2. **Server** (`DeskRelay`): verwirft Eingaben einer Sitzung im Modus `view` (auch bei Geräten, deren Rechte nur „Ansehen“ erlauben – dort ist der Modus immer `view`), entfernt die Auflösungs-Felder und öffnet den Bildschirm als `screen.open { viewOnly: true, resolution: "native", fitWidth: 0, fitHeight: 0 }`.
+3. **Agent eines installierten Geräts** (`ScreenPlugin` in `Mat.Agent`, ab Agent 0.19.0): nimmt `viewOnly` aus `screen.open` und `screen.mode { session, viewOnly }` (`ViewOnly.ModeEvent`) an und hält sich selbst daran. Ältere Agenten ignorieren beides; der Server filtert trotzdem. Läuft der Agent über den Helfer (Windows-Dienst als LocalSystem, Linux, macOS), hält **nur der Dienst** den Modus: er filtert vor dem Weiterreichen und gibt `viewOnly` **nicht** an den Helfer weiter (`ScreenPlugin.HelperOpenData`) – sonst käme eine gewährte Steuerung nie beim Helfer an, und ein Wiederöffnen nach Sitzungswechsel (Sperrbildschirm, UAC) öffnete wieder im Ansehen-Modus.
+
+**Nachrichten** (alle sind Ereignisse der Bildschirm-Leitung = AgentWire-Frame, `evt`, mit `session`; der Server reicht sie durch oder bildet sie selbst):
+
+| Op | Richtung | Inhalt |
+|---|---|---|
+| `desk.hello` | Betrachter → Server → Host | `{ session?, mode?: "view"\|"control" }`; der Server ergänzt `viewer`, `server`, `inviteOwner`, `picture`, `quality` und **`mode`**. `mode` gilt aus dem Hello, sonst aus `?mode=` an der Adresse des Screen-Sockets, sonst `control`. |
+| `desk.accepted` | Host → Server → Betrachter | `{ session, mode }`. Der Host nennt den Modus, in dem er den Betrachter einlässt (ein Host mit dem Feature immer). **Der Server sagt dem Betrachter den Modus, der zählt**: höchstens das, was er verlangt hat – der Host darf weniger geben (`view` statt `control`), nie mehr; ein Gerät, das der Betrachter nur ansehen darf, gibt immer `view`. |
+| `desk.mode` | Server → Betrachter (nach `desk.accepted`, **nur** wenn der Betrachter einen Modus genannt hat; ein Betrachter von vor Schritt 10 bekommt exakt, was er immer bekam) | `{ session, mode, reason: "start" }` – der Modus, in dem die Sitzung beginnt. Gedacht für eine Seite, die nur sieht, was nach der Annahme kommt (Matgates Browser-Seite). |
+| `desk.requestControl` | Betrachter → Server → Host | `{}` / `{ session }`. Im laufenden Modus `view`: „Steuerung anfordern“. In einer Sitzung, die schon `control` hat, wird sie nicht weitergereicht. |
+| `desk.mode` | Host → Server → Betrachter, oder Server → Betrachter | `{ session, mode, reason }` – der Modus hat sich geändert oder eine Anfrage wurde beantwortet. `reason`: `start`, `granted` (Steuern erlaubt: `mode: "control"`), `revoked` (Person am PC hat die Steuerung zurückgenommen: `view`), `declined` (Nein: `view`), `timeout` (keine Antwort in der Frist: `view`), `unsupported` (Host kann nicht gefragt werden: `view`), `notallowed` (der Betrachter darf dieses Gerät nur ansehen: `view`). Der Server übernimmt `mode` des Hosts in seinen Filter, **bevor** er die Nachricht weitergibt; unbekannte Gründe ersetzt er durch `granted`/`revoked`. |
+| `desk.denied` | Host/Server → Betrachter | wie bisher (`password`, `declined`, `busy`, `gone`, `timeout`) **plus `view_unsupported`** (`DeskDeniedReasons.ViewUnsupported`): der Host kann „Nur ansehen“ nicht (älteres Programm) – der Server fragt ihn gar nicht erst, weil er einen Zuschauer steuern ließe. Der Betrachter sagt es in Worten und bietet „Steuern“ an. |
+| `screen.mode` | Server → Agent eines Geräts | `{ session, viewOnly }` – die Steuerung wurde gewährt (`viewOnly: false`). |
+
+**Ob ein Host „Nur ansehen“ kann**: sein `hello` (AgentWire) trägt `deskFeatures: ["viewmode"]` (`DeskApi.HostFeatureViewMode`; setzt `DeskGate.Describe`). `GET /app/api/desk/sessions` nennt es je Eintrag: **`viewMode: true`** (Geräte immer, QuickDesk-Hosts mit dem Feature; das Feld fehlt im JSON, wenn es `false` ist) und **`activeMode`**
+(`"view"`/`"control"`, solange jemand verbunden ist; sonst fehlt es). Die Moduswahl „Nur ansehen“ zeigt der Betrachter für Einträge mit `viewMode: true`; bei Eingabe einer ID ohne Eintrag schickt er den Wunsch und behandelt `view_unsupported`.
+
+**Ablauf am Host (`DeskHandshake`, `DeskHost`):**
+- Die Nachfrage nennt den Modus: `DeskRequest.Mode` (`"view"`/`"control"`) und `DeskRequest.Kind` (`Access` = erste Frage der Sitzung, `ControlRequest` = der Betrachter will im laufenden Ansehen steuern). Der Rückruf bleibt `Func<DeskRequest, Task<bool>>`; die App zeigt den Text:
+  `<Name> möchte Ihren Bildschirm **ansehen**` (`view`), `<Name> möchte Ihren PC **steuern**` (`control`), `<Name> möchte jetzt **steuern** – Zulassen / Ablehnen` (`ControlRequest`; **Standard Ablehnen**). `DeskRequest.Cancelled` schließt die Frage (Betrachter weg, Frist um, Verbindung weg).
+- Steuerung anfordern: Der Host fragt erneut (ein Fragefenster gleichzeitig; eine zweite Anfrage währenddessen wird nicht erneut gefragt). Frist `DeskHandshake.ControlRequestTimeout` (**60 s**; `DeskHostOptions.ControlRequestTimeout`) → `desk.mode view timeout`. Nach „Nein“ oder Frist **10 s Pause** (`ControlRefusedPause`):
+  weitere Anfragen werden ohne Frage mit `declined` beantwortet, damit niemand die Person mit Fragen überhäuft. Bei „Ja“: `desk.mode control granted`.
+- Entziehen: `DeskHost.RevokeControlAsync()` (Knopf „Nur noch ansehen lassen“) → Modus `view`, `desk.mode view revoked` an den Betrachter, **die Sitzung bleibt**, Gehaltenes wird losgelassen; Rückgabe `false`, wenn die Sitzung nicht in `control` war. Der Betrachter kann danach wieder anfordern (die Person entscheidet jedes Mal).
+- Zustand für die Oberfläche: `DeskHost.ViewerMode` (`"view"`/`"control"`/`null`), `DeskHost.HasSession`, `DeskHost.ControlRequested`, Ereignis `Changed`. Leiste/Rahmen am Host: **„<Name> sieht Ihren Bildschirm“** bei `view`, **„<Name> steuert Ihren PC“** bei `control` (und „Steuerung angefragt“, solange `ControlRequested`).
+- **Unbeaufsichtigte Geräte** (installierter Agent, ThixDesk „Unbeaufsichtigter Zugriff“): keine Nachfrage. Der gewählte Modus gilt sofort (`desk.accepted` kommt vom Server, mit `mode`); `desk.requestControl` gewährt der Server **ohne Nachfrage**, wenn die Rechte der Person das Steuern erlauben (`desk.mode control granted`, dazu `screen.mode viewOnly:false` an den Agenten), sonst `notallowed`.
+- **Alte Hosts** (kein `deskFeatures` im Hello): `view` wird mit `view_unsupported` abgewiesen, `control` geht wie bisher (kein Modus im `desk.hello`, der Host ignoriert das Feld).
+
+**Matgate-App (diese PR):** Die Browser-Seite `AgentScreenPage` zeigt bei `desk.mode` eine **Plakette** („Nur ansehen“ amber / „Steuern“ grün) und bei `view` den Knopf **„Steuerung anfordern“** (sendet `desk.requestControl`, wartet, meldet Ablehnung/Frist/„nicht erlaubt“ in Worten; sendet im Modus `view` nichts, was den PC erreichen würde). **Moduswahl:** die Seite nimmt `?mode=view|control` an ihrer Adresse und gibt es als `mode` an den Screen-Socket weiter (MatDesk: Link `/viewer/{id}?mode=view`; sein Socket-Endpunkt gibt `mode` als `DeskScreenRequest.Mode`/`ModeGiven` an den Relay – oder `handshake.js` schickt es im `desk.hello`). Auch Matgates eigener Agent-Bildschirm
+(`/agent/{id}/screen`) bekommt für Personen, die eine Verbindung nur ansehen dürfen, `desk.mode view start` und beantwortet `desk.requestControl` mit `notallowed`. **MatDesk** bindet die Seite ein (`DeskViewerPage` + `handshake.js`): `handshake.js` muss `mode` im `desk.hello` schicken, `desk.accepted.mode` auswerten und **`desk.mode`-Frames an die Seite weitergeben**
+(sie ignoriert sie sonst; `desk.requestControl` der Seite geht durch den Socket nach der Annahme ohnehin durch). Verwaltung → Fernwartung zeigt **laufende Sitzungen** (wer, welcher Host, sieht/steuert) und im Protokoll eine Spalte **Modus** (`DeskLogEntry.Mode`, `ControlGranted`; Beginnmodus, ob Steuern während der Sitzung erlaubt wurde).
+
+#### C – Feste Desk-ID pro PC, vom Server vergeben
+
+**Feature** `"pcid"` (`DeskApi.FeaturePcId`). **Der Client wählt nie eine ID** – nur über den PC-Schlüssel; eine mitgeschickte ID wird nicht gelesen.
+
+**PC-Schlüssel** (`Mat.Remote.Contracts/Desk/PcKey.cs`; **derselbe Code** in QuickDesk, ThixDesk „Diesen PC freigeben“ und dem Agenten – `DeskHost` schickt ihn von selbst mit):
+
+```
+pcKey = base64url( HMAC-SHA256( key = Maschinen-ID (UTF-8), msg = "matdesk-pc-v1|" + Server-Origin (UTF-8) ) )       43 Zeichen, ohne "="
+Server-Origin = scheme://host[:port]   (klein, Punycode für internationale Namen, Standard-Port weg, kein Pfad, kein Schrägstrich)
+Maschinen-ID  = Windows HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid (64-Bit-Ansicht) | macOS IOPlatformUUID (ioreg -rd1 -c IOPlatformExpertDevice) | Linux /etc/machine-id
+```
+
+Es wird **nichts auf die Platte geschrieben**. Fehlt die Maschinen-ID (leer, kürzer als 8 Zeichen, nur Nullen): **kein** pcKey, dann wie bisher eine zufällige, flüchtige ID. Testvektor: Maschinen-ID `01234567-89ab-cdef-0123-456789abcdef`, Origin `https://desk.example.com` → `YxQl0nWRHFXK85dVTytvOQLQofwSAh8bvRlTvabMmiE`;
+`http://localhost:7093` → `ihzLaXm0sPydMlw0dxLl3JEVuN3RA-TYbBIjSJPnYbw`. Für Skripte und Tests mit mehreren Hosts auf einem PC: Umgebungsvariable `MATDESK_MACHINE_ID` ersetzt die Maschinen-ID, `MATDESK_NO_PCKEY=1` schaltet den Schlüssel aus.
+
+**Wege:**
+- `POST /api/desk/quick` – `QuickRequest` hat **`PcKey`**; die Antwort `QuickResponse` hat **`PcId`** (bool; die ID ist die feste des PCs; fehlt im JSON, wenn `false`) und **`KeptDays`** (90). Fehler: **`400 {"error":"bad_pckey"}`** (kein Schlüssel), **`409 {"error":"id_in_use"}`** (siehe unten).
+- `POST /app/api/desk/devices` – `DeviceRequest` hat **`PcKey`**: das Gerät bekommt die ID des PCs (neu angelegt oder mit `ReplaceDeskId`, wenn die ID des PCs frei ist). Hält schon ein **anderes** Gerät die ID (die Person eines anderen Kontos auf demselben PC), bekommt dieses Gerät eine zufällige. Ungültiger Schlüssel: `400 bad_request`.
+- `DeskHost`: `UsePcKey` (Standard an), `PcKeyProvider` (Standard `PcKey.Compute(Server)`), `IdIsFixed`, `IdKeptDays`.
+
+**Speicher** (Bibliothek, `IDeskStore`; neue Mitglieder mit Standard „leer/nichts tun“ – ein Host-Programm, das sie nicht implementiert, vergibt die IDs nur im Speicher):
+- `LoadPcIds()/SavePcIds(IReadOnlyList<DeskPcId>)`: je PC `{ keyHash, deskId, created, lastUsed, proven }` (`proven`: eine Person hat den PC angesehen und sein Host hat zugestimmt – siehe Grenzen; fehlt es in einer älteren Datei, gilt `false`). **`keyHash` = SHA-256 (hex, klein, 64 Zeichen) über die UTF-8-Bytes des pcKey** (`PcKey.Hash`) – der Schlüssel selbst wird nie gespeichert.
+- `LoadRetiredIds()/SaveRetiredIds(IReadOnlyList<DeskRetiredId>)`: je abgelaufener ID `{ idHash, retired }`, `idHash` = SHA-256 (hex) über `"matdesk-id-v1|" + ID` (`PcKey.HashId`) – die **Sperrliste**.
+- **Matgate:** `desk-pcids.json` und `desk-retired.json` im Datenordner (kleine JSON-Dateien wie die übrigen `desk-*.json`; fehlen sie, ist es leer). **MatDesk:** PostgreSQL, zwei Tabellen mit denselben Feldern (Migration). Die Bibliothek ruft `SavePcIds`/`SaveRetiredIds` mit einer **Kopie** auf und seit der Nachbesserung 2 **außerhalb ihrer Sperre** (`DeskRegistry.Flush` kopiert unter der Sperre und schreibt danach; jede der beiden Listen wird nie gleichzeitig mit sich selbst geschrieben, wohl aber gleichzeitig mit `SaveInvites`/`SaveDeviceIds`): ein Speicher darf sich Zeit lassen. Ein Speicher, der `proven` nicht ablegt (MatDesk: Spalte `Proven`, bool, Standard `false`, Migration), verliert nur den Schutz vor dem Verdrängen.
+- `IDeskDirectory.IsDeviceOnline(Guid deviceKey)` (Standard `false`): ob der installierte Agent verbunden ist (Matgate: `AgentClientPool.IsAttached`).
+- `DeskLogEntry` bekommt `Mode` (null in alten Zeilen; wird nicht geschrieben, wenn leer) und `ControlGranted` (bool; wird nicht geschrieben, wenn `false`) – MatDesk bildet beides ab (nullable Spalte, bool).
+
+**Regeln (`DeskRegistry`):**
+- **Registrierung mit bekanntem Schlüssel, letzte Nutzung < 90 Tage → dieselbe ID.** Sonst (unbekannt oder abgelaufen) eine neue zufällige 9-stellige ID (erste Ziffer ≠ 0; nicht belegt, nicht eines Geräts, nicht eines anderen PCs, nicht gesperrt); die alte ID kommt auf die Sperrliste. Eine abgelaufene ID bekommt auch ihr eigener PC nicht zurück. **Die Registrierung allein legt keinen Eintrag an** (sie ist anonym erreichbar): die ID wird nur reserviert; den dauerhaften Eintrag macht erst die **erste Verbindung des Hosts** (`Attach`). Ein Host, der nie verbindet, hinterlässt nichts; dieselbe Anfrage vor der Verbindung bekommt dieselbe ID. Geräte (angemeldete Personen) legen den Eintrag sofort an; legt ein Gerät den Eintrag an, solange derselbe PC eine offene Reservierung hat, übernimmt es deren ID (der wartende Host behält die ID, die ihm genannt wurde). Ein Host, den eine neuere Registrierung desselben PCs ersetzt hat (oder dessen zwei Minuten um sind), macht keinen Eintrag und bekommt keinen Socket: `DeskRegistry.Attach` gibt dann `false` zurück, `DeskRelay` schließt die Verbindung.
+- **Jede Nutzung zählt:** Registrierung, Verbindung des Hosts (Anmelden und Trennen), ein Betrachter, der sich verbindet, eine Geräte-ID, die gelistet oder geöffnet wird. Eine bloße Wiederholung wird je Eintrag höchstens einmal je Stunde fällig; **geschrieben wird die ganze Tabelle gebündelt, nie je Eintrag**: der Dienst `DeskIdCleanup` schreibt alle **5 Minuten** (`FlushInterval`) und beim Beenden des Servers über `DeskRegistry.Flush` – unter der Sperre wird nur kopiert, das Schreiben geschieht außerhalb (bei 200 000 Einträgen etwa 36 MB und 100–200 ms, die so keinen Host und keinen Betrachter aufhalten). Fehlt der Dienst, schreibt die Registrierung selbst, aber höchstens alle 10 Minuten (`PcSaveGap`); ein Speicher, der dabei wirft, lässt die Anfrage nicht scheitern (die Daten bleiben fällig; der Dienst versucht es erneut und protokolliert). **Neue, verdrängte und abgelaufene Einträge werden also nicht mehr sofort geschrieben**: ein Absturz verliert höchstens die letzten Minuten – eine ID, die nur im Speicher war, bekommt der Host beim nächsten Start neu.
+- **Täglicher Aufräumlauf** (`DeskRegistry.Cleanup`, dazu der Hintergrunddienst `DeskIdCleanup`, auch bei jedem Zugriff, wenn ein Tag um ist): Einträge mit letzter Nutzung ≥ 90 Tage werden gelöscht und ihre ID gesperrt – **außer** der PC ist gerade verbunden oder ein installiertes Gerät hält die ID (sie bleibt, bis die Person das Gerät entfernt). Gesperrte IDs werden nach **1 Jahr** vergessen und können wieder vergeben werden.
+- **Grenzen gegen Massenanfragen** (die Registrierung ist anonym erreichbar): Je Absender (IPv4-Adresse, IPv6 je /64; `DeskRegistry.AddressGroup`) entstehen höchstens **50 neue Einträge je Tag** (`MaxNewPcIdsPerAddressPerDay`); offene Reservierungen des Absenders zählen mit, damit eine Welle von Registrierungen vor der ersten Verbindung nicht mehr Einträge macht (danach ID ohne `PcId`, am nächsten Tag wieder offen). Geräte von Personen zählen **nicht** dagegen. Eine Grenze für alle Absender zusammen gibt es **bewusst nicht** (sie ließe einen Absender mit vielen Adressen jeden echten neuen PC des Tages aussperren). Höchstens 200 000 PCs (`DeskRegistry.MaxPcIds`): ist die Tabelle voll, **verdrängt ein neuer PC den am längsten ungenutzten Eintrag, der sich nie bewährt hat** – **bewährt (`proven`) = eine angemeldete Person hat sich mit dem PC verbunden und sein Host hat zugestimmt** (`DeskRegistry.SetSessionMode`); eine Registrierung oder die Verbindung eines Hosts bewährt **nicht** (beides kann jeder anonym wiederholen und seine Einträge so dauerhaft machen; das war der Fehler der ersten Fassung „an einem anderen Tag genutzt“). Nicht verdrängt werden bewährte Einträge, Einträge, die ein installiertes Gerät hält, und PCs mit lebendem Host (verbunden oder in den zwei Minuten danach). Die verdrängte ID kommt **nicht** auf die Sperrliste (ihr PC war nie angesehen: keine Notiz und kein Favorit kann auf sie zeigen; so wächst die Liste nicht mit jeder Verdrängung). Die unbewährten Einträge liegen nach letzter Nutzung geordnet (`SortedSet`), die Suche kostet O(log n) statt eines Durchlaufs unter der Sperre. Eine Registrierung antwortet nur dann `PcId: true`, wenn für sie ein Platz bleibt: **offene Reservierungen anderer Hosts zählen gegen die verdrängbaren Plätze** (`MakeRoom(reserved)`), sonst stützten sich zwei Zusagen auf denselben Eintrag und eine platzte beim Verbinden. Sind alle Einträge bewährt, bekommt ein Host eine ID, die nicht gemerkt wird (`PcId: false`). **Bewusst akzeptierte Grenzen:** (a) wer viele Absender-Gruppen hat, kann je Gruppe 50 unbewährte Einträge am Tag anlegen (jeder braucht eine echte Verbindung des Hosts) und damit echte, noch nicht angesehene neue PCs nach Wochen verdrängen (sie bekommen dann beim nächsten Start eine neue ID); bewährte PCs trifft das nie, und die Tabelle bleibt für neue PCs offen, weil die Einträge des Angreifers verdrängbar bleiben, egal wie oft er sie erneuert. (b) Wer ein Konto hat und einen eigenen Host dafür zustimmen lässt, kann Einträge einzeln bewähren – das kostet je Eintrag eine ganze Sitzung. (c) Einen globalen Deckel für Verdrängungen je Tag gibt es weiterhin **nicht**: er ließe den Angreifer das Verdrängen für alle anderen sperren. Die Anfragen an `POST /api/desk/quick` zählt der Begrenzer (10 je Minute) **je Absender** – IPv4-Adresse oder IPv6 je /64 –, nicht je voller Adresse; `X-Forwarded-For` nimmt Matgate von jedem Absender an: den Port darf nur der Edge-Proxy erreichen. Geht ein Gerät von seiner zufälligen ID auf die ID des PCs über, kommt die alte Geräte-ID auf die Sperrliste (Favoriten sollen nie auf einen fremden Rechner zeigen).
+
+**Zweiter Host mit derselben ID** (z. B. der unbeaufsichtigte Agent läuft und „Diesen PC freigeben“ wird eingeschaltet; zwei QuickDesk-Programme):
+- **Server:** eine Registrierung mit demselben Schlüssel ersetzt einen alten QuickDesk-Host **nur, wenn der alte nicht mehr lebt** (kein offener Socket; er verliert die Registrierung, sein Token gilt nicht mehr). Lebt er (oder der installierte Agent des PCs ist online, `IsDeviceOnline`), antwortet der Server **`409 {"error":"id_in_use"}`**. Ist der Agent des Geräts offline, darf der Host mit derselben ID kommen; kommt der Agent später online, während der Host lebt, zeigt die Liste den PC einmal – als Host (der fragt die Person am PC).
+- **Host (`DeskHost`):** bei 409 wartet er **nicht** (ein zweiter Windows-Benutzer, ein Terminalserver, der installierte Agent eines Geräts, auf das die Person kein Recht hat, hätten sonst nie eine ID): er fragt sofort **ohne Schlüssel** noch einmal an, ist online mit einer **zufälligen, flüchtigen ID** (`IdIsFixed` = false) und setzt **`FixedIdBusy` = true**; `Problem` bleibt `null`. Die nächste Registrierung (neues Token) fragt wieder mit dem Schlüssel. **Grenze:** die flüchtige ID bleibt bis dahin, also praktisch bis zum Neustart des Programms oder bis der Server das Token vergisst; die zweite Anfrage zählt noch einmal gegen die 10 Anfragen je Minute und Adresse (hinter einem NAT teilen sich alle Hosts das Budget). Die App sagt es in Worten: „Die feste ID dieses PCs ist gerade belegt (anderes Programm, anderer Benutzer oder der installierte Agent) – diese ID gilt nur für diesen Start.“
+- **Empfehlung für ThixDesk:** „Diesen PC freigeben“ erkennt den **eigenen laufenden Agenten** (Geräteliste `GET /app/api/desk/devices`: Eintrag mit passender `installId` und `online: true`) und zeigt dessen ID und Status, statt einen zweiten Host anzumelden; ist der Agent aus, meldet es sich mit derselben ID an. Beim Einrichten des unbeaufsichtigten Zugriffs schickt ThixDesk `PcKey` im `DeviceRequest` mit, damit das Gerät die ID des PCs trägt.
+
+**Bekannte Grenzen:** Wer die Maschinen-ID eines PCs kennt, kann dessen Schlüssel für jeden Server berechnen und die ID dieses PCs **belegen, solange der PC offline ist** (Kennwort und Nachfrage am PC schützen die Sitzung weiter; ist der PC online, bekommt der andere `409`). Abbilder und Klone eines Systems teilen die Maschinen-ID (und damit die ID), bis sie neu erzeugt wird.
+QuickDesk und ThixDesk zeigen bei jedem Start **dieselbe ID**; das **Kennwort bleibt pro Start neu**.
+
+#### D – ThixDesk-Startseite (Vorgabe für die App, nicht für den Server)
+
+„Ihre ID“ (diesen PC freigeben, **eingehend**) und „Verbinden“ (anderen PC steuern, **ausgehend**) stehen **immer beide sichtbar nebeneinander** (schmale Fenster: untereinander), deutlich nach Richtung getrennt:
+- eigene Überschriften: **„Zugriff auf diesen PC erlauben“** (links) / **„Anderen PC fernsteuern“** (rechts); Richtungs-Symbole (Pfeil herein / Pfeil hinaus); verschiedene Akzentflächen (MatDesign-konform, hell und dunkel);
+- links: große ID + Kennwort (neu würfeln, kopieren), Server-Auswahl, „Unbeaufsichtigter Zugriff“; rechts: ID-Eingabe, Moduswahl **„Steuern | Nur ansehen“**, „Verbinden“; darunter auf der Verbinden-Seite Favoriten und Wartende Sitzungen (mit `viewMode`/`activeMode`);
+- Sitzungs-Tabs und -Fenster zeigen die Richtung (ausgehend: „Sie steuern / sehen <Name>“) und den Modus (Plakette, „Steuerung anfordern“, Meldung bei Ablehnung in Worten);
+- läuft eine eingehende Sitzung, zeigt die linke Seite es deutlich: wer, welcher Modus, „Nur noch ansehen lassen“ (entziehen), Beenden;
+- QuickDesk analog: Nachfrage und Leiste nennen den Modus, die „Steuerung anfordern“-Nachfrage (Standard Ablehnen, Frist), „Nur noch ansehen lassen“.
+
+**Tests (dieser Schritt, Matgate):** `DeskServer.Tests` (Modus-Durchsetzung im Relay einschließlich Auflösung und Reihenfolge, Moduswahl per Hello und Adresse, `view_unsupported`, Host gibt weniger/mehr, Anfordern/Gewähren/Ablehnen/Entziehen, Geräte mit und ohne Recht, `ActiveMode`;
+PC-Schlüssel mit Testvektor und Normalisierung, gleiche ID für gleichen Schlüssel auch nach Neustart, Ablauf nach 90 Tagen mit gefälschter Uhr, Nutzung verlängert, Sperrliste ein Jahr, Aufräumlauf, nur Hashes gespeichert, Ersetzen/409, Gerät und Host derselben ID, keine freie ID-Wahl, `bad_pckey`),
+`Desk.Tests` (Matgate-Speicher: `desk-pcids.json`/`desk-retired.json`, altes Datenformat unverändert), `DeskHost.Tests` (`DeskModeTests`: Nachfrage mit Modus, Durchsetzung, Anfordern, Frist, Pause, Entziehen; Ende zu Ende gegen den echten Relay: Ansehen → Anfordern → Steuern → Entziehen, feste ID, 409). Die Browser-Seite wurde mit Headless-Shell und einem Fake-Socket geprüft
+(Plakette, Knopf, keine Eingaben im Modus `view`).
+**Nachbesserung (8.12.2026, nach unabhängiger Prüfung):** ein Ereignis eines Betrachters mit einem Feld vom falschen Typ (`screen.ack {seq:"abc"}`, `screen.window {id:1}`) beendete bisher den Host oder die ganze Verbindung eines installierten Agenten. Jetzt liest `AgentFrame.Text/Long/Int/Bool` ein Feld vom falschen Typ wie ein fehlendes (wirft nie), `DeskGate` und `Connection.RunAsync` verwerfen ein Ereignis, das trotzdem eine Ausnahme wirft (`InvalidOperationException`, `FormatException`, `JsonException`, `InvalidCastException`, `ArgumentException`, `OverflowException`), und die Verbindung bleibt. Der Filter des Servers für Zuschauer (`ScreenOps`) lässt `screen.windows` durch wie `ViewOnly`. Der Agent eines Geräts lässt bei `screen.mode {viewOnly:true}` gehaltene Tasten los (`screen.input {t:"r"}`). Verwaltung → Fernwartung zeigt Geräte-Ereignisse („Gerät eingerichtet/erneuert/entfernt“) nicht mehr als Sitzung ohne Antwort.
+**Nachbesserung 2 (8.12.2026, zweite unabhängige Prüfung):** (1) „bewährt“ ist ein eigenes Feld `DeskPcId.Proven` und nur durch eine angenommene Betrachter-Sitzung zu erreichen (siehe Regeln oben); (2) die Tabelle wird nicht mehr je neuem Eintrag, je Verdrängung oder je Aufräumen unter der Sperre geschrieben, sondern gebündelt und außerhalb der Sperre (`Flush`), die Suche nach einem Opfer ist geordnet statt linear, Geräte-IDs liegen in einem `HashSet`; Messung (Debug-Build, pc-terminal, 200 000 Einträge): 2000 Registrieren+Verbinden mit Verdrängung zusammen 0,25 s, ein Flush 100 ms außerhalb der Sperre; (3) verdrängte, nie bewährte IDs werden nicht gesperrt; (4) offene Reservierungen zählen gegen die verdrängbaren Plätze, ein Eintrag mit lebendem Host wird nicht verdrängt; (5) `DeskIdCleanup` fängt jede Ausnahme je Tick (Protokoll, weiter), der Flush beim Stoppen steht in try/finally; (6) der Begrenzer der Registrierung zählt je Absender (IPv6 je /64); (7) **Größe von Betrachter-Frames:** `AgentLink.SendAsync` misst jede Nachricht, wie sie hinausgeht (nach dem Escapen, mit `session`), und wirft `InvalidOperationException` über `AgentWire.MaxMessageBytes` – nur die Sitzung dieses Betrachters endet (`screen.error`), nicht die Verbindung des Hosts oder Agenten (vorher: 1,3 MB `<` in einem erlaubten Ereignis wurden 7,8 MB, und der Host brach die Verbindung ab; Matgates eigener Browser-Bildschirm war genauso betroffen); außerdem lässt `ScreenOps.SizeAllowed` nur Zwischenablage (`screen.clip.set/chunk`) und Mikrofon über 64 KB, jedes andere Betrachter-Ereignis darüber wird verworfen (DeskRelay und Matgates `/api/agent/{id}/screen-socket`); (8) `Connection` und `DeskGate` schreiben ein verworfenes Ereignis ins Agent-Protokoll (`AgentLog.WriteLimited`, je Op und Ausnahme höchstens alle 10 s).
+**Nicht geprüft:** die Seiten Verwaltung → Fernwartung im Browser (nur gebaut; die Zeilen der Geräte-Ereignisse nur im Code), macOS (`ioreg`-Weg gebaut, nicht gelaufen), die echte Dienst-Installation, der Docker-Build. Der Test `A_host_without_an_H264_encoder_…` in `DeskHost.Tests` scheiterte im Gesamtlauf (nicht einzeln): `screen.monitor` des Hosts kam vor dem `screen.ready` des Servers an und ging im Test verloren, sobald der Code warm war – der Test wartet jetzt nicht mehr vorher auf `screen.ready`. Die Matgate-CI führt `DeskHost.Tests` nicht aus.
+
 ---
 
 ## Entscheidungen (festgelegt am 7.12.2026)
@@ -571,9 +679,11 @@ MatDesk ist als **öffentlicher Server** (`https://desk.thixapps.de`, jeder Supp
 | QuickDesk ohne Einladung erlauben? | Ja, pro Server abschaltbar; MatDesk-Standard „nur mit Einladung“. |
 | Bildformat v1 | `tiles` (fertiger Code aus ThixGate), `h264` in Schritt 9. |
 | QuickDesk mit Admin-Rechten? | Nein in v1. Für UAC/Sperrbildschirm: „Unbeaufsichtigter Zugriff“ (Dienst). |
-| MatRemote eigenes Produkt oder Matgate-Bereich? | Matgate-Bereich; `kind` in `/app/api/desk/info` meldet es. |
 | Akzentfarbe ThixDesk | **`#9333EA` Lila** – der Vorschlag `#0E7C86` lag zu nah an ThixDock, ThixInstall und ThixSpace (alle Petrol). Kleinster OKLab-Abstand×10 zu allen Thix-/Mat-Akzenten 1,05, Kontrast zu Weiß 5,4:1. |
 | MatDesk-Port | **7093** – nächster nach den letzten Projekten (MatRoom 7081/7082/7092, MatVote 7083/7090/7091, MatGit/MatContactHub 7084–7089); 7093 ist in keinem Projekt belegt. Braucht MatDesk später eine Datenbank, nimmt sie die nächsten freien Ports. |
+| Name des Servers | **Matgate und MatDesk** – ein Server namens MatRemote entfällt (Schritt 10 A). |
+| Modi einer Sitzung | **Steuern** (Standard) oder **Nur ansehen**; die Person am PC wird nach dem Modus gefragt, kann Steuerung später anfordern lassen und wieder entziehen (Schritt 10 B). |
+| Desk-ID | **pro PC fest**, vom Server vergeben, 90 Tage ohne Nutzung, danach ein Jahr gesperrt; der Server kennt nur Hashes (Schritt 10 C). |
 
 ## Risiken
 
@@ -581,3 +691,4 @@ MatDesk ist als **öffentlicher Server** (`https://desk.thixapps.de`, jeder Supp
 - **macOS-Host** (Bildschirmaufnahme, Bedienungshilfen, Signatur nach Umbenennen) ist nur auf dem CI-Runner prüfbar.
 - **Missbrauch** von QuickDesk für Betrug: siehe Gegenmaßnahmen; Protokoll und „nur mit Einladung“ als Standard. **Ohne Signatur** (Schritt 6, offen) kann jeder die veröffentlichte Datei patchen und weitergeben.
 - Schritt 2 und 7 sind Umbauten in Matgate: ohne Verhaltensänderung, Matgates Daten bleiben lesbar.
+- **Feste Desk-ID** hängt an der Maschinen-ID des PCs: wer sie kennt, kann die ID eines ausgeschalteten PCs belegen; Klone teilen sie (Schritt 10 C, Grenzen).

@@ -21,11 +21,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Mat.Desk.Server</RootNamespace>
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.2.0</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- The tests that run the registry without a socket (DeskRegistry.Claim). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeskServer.Tests" />
+    <InternalsVisibleTo Include="Desk.Tests" />
   </ItemGroup>
 
   <ItemGroup>

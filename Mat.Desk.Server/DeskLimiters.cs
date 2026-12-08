@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace Mat.Desk.Server;
 
-// POST /api/desk/quick is open to everybody, so it is slowed: ten a minute for an address (the plan's number). A sliding window per address,
+// POST /api/desk/quick is open to everybody, so it is slowed: ten a minute for a sender (the key is what the caller makes of the address: DeskService passes an IPv4 address or an IPv6 /64). A sliding window per address,
 // forgotten when it has gone quiet.
 public sealed class DeskQuickLimiter
 {

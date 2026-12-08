@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -90,6 +91,11 @@ public static partial class EndpointMapping
                 ["fitHeight"] = int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
             }, cancellationToken: context.RequestAborted);
             browser.Post(new AgentFrame { Kind = "evt", Op = "screen.ready", Data = opened.Data });
+            if (watchOnly)
+            {
+                // Somebody who may only watch this connection: the page says so (the pill "Nur ansehen") - the same mode a desk session knows.
+                browser.Post(DeskMode(session, DeskModeReasons.Start));
+            }
 
             var buffer = new byte[64 * 1024];
             using var message = new MemoryStream();
@@ -114,7 +120,18 @@ public static partial class EndpointMapping
 
                 var frame = AgentWire.Decode(message.ToArray());
                 message.SetLength(0);
-                if (frame.Kind != "evt" || !ScreenOpAllowed(frame.Op, watchOnly))
+                if (frame.Kind == "evt" && frame.Op == DeskOps.RequestControl)
+                {
+                    // Asking for control: this person's rights decide, nobody sits at an agent to ask (a connection of Matgate is not a desk host).
+                    if (watchOnly)
+                    {
+                        browser.Post(DeskMode(session, DeskModeReasons.NotAllowed));
+                    }
+
+                    continue;
+                }
+
+                if (frame.Kind != "evt" || !ScreenOpAllowed(frame.Op, watchOnly) || !ScreenOps.SizeAllowed(frame))
                 {
                     continue;
                 }
@@ -122,6 +139,12 @@ public static partial class EndpointMapping
                 // Whatever the browser says, it speaks for its own session only.
                 var data = frame.Data ?? [];
                 data["session"] = session;
+                if (watchOnly)
+                {
+                    // Whoever may only watch does not change the machine's resolution either.
+                    ViewOnly.Tame(data);
+                }
+
                 await link.SendEventAsync(frame.Op, data, frame.Payload);
             }
         }
@@ -147,6 +170,14 @@ public static partial class EndpointMapping
             }
         }
     }
+
+    // The mode of a connection somebody may only watch, as the page's pill and button know it (desk.mode, docs/thixdesk-plan.md step 10).
+    private static AgentFrame DeskMode(string session, string reason) => new()
+    {
+        Kind = "evt",
+        Op = DeskOps.Mode,
+        Data = new JsonObject { ["session"] = session, ["mode"] = DeskModes.View, ["reason"] = reason },
+    };
 
     // A file copied on the machine, streamed in pieces as a download.
     private static async Task AgentScreenClipAsync(Guid id, HttpContext context, JsonDataStore store, AgentClientPool agents)
@@ -237,6 +268,17 @@ public static partial class EndpointMapping
             .Replace("__KEYS__", System.Net.WebUtility.HtmlEncode(KeyBar.ScreenJson(user, de)))
             .Replace("__TEXT__", System.Net.WebUtility.HtmlEncode(JsonSerializer.Serialize(new
             {
+                // The mode of a desk session (docs/thixdesk-plan.md, step 10): the pill, the button and what the other PC answered.
+                deskView = de ? "Nur ansehen" : "View only",
+                deskControl = de ? "Steuern" : "Controlling",
+                deskRequest = de ? "Steuerung anfordern" : "Request control",
+                deskWaiting = de ? "Warte auf den anderen PC ..." : "Waiting for the other PC ...",
+                deskGranted = de ? "Sie steuern den PC jetzt." : "You control the PC now.",
+                deskRevoked = de ? "Die Person am PC hat die Steuerung zurückgenommen – Sie sehen jetzt nur zu." : "The person at the PC took control back - you only watch now.",
+                deskDeclined = de ? "Die Person am PC hat die Steuerung abgelehnt." : "The person at the PC declined control.",
+                deskTimeout = de ? "Am PC hat niemand auf die Anfrage geantwortet." : "Nobody at the PC answered the request for control.",
+                deskUnsupported = de ? "Dieser PC kann nicht gefragt werden (ältere Version)." : "This PC cannot be asked for control (an older program).",
+                deskNotAllowed = de ? "Sie dürfen diese Verbindung nur ansehen." : "You may only watch this connection.",
                 authTitle = de ? "Anmelden" : "Sign in",
                 authFailed = de ? "Benutzername oder Passwort waren falsch." : "User name or password was wrong.",
                 username = de ? "Benutzer" : "User name",

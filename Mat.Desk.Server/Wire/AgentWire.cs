@@ -34,25 +34,14 @@ public sealed class AgentFrame
     [System.Text.Json.Serialization.JsonIgnore]
     public ReadOnlyMemory<byte> Payload { get; set; }
 
-    public string? Text(string name) => Data?[name]?.GetValue<string>();
+    // A field of the wrong type (a number where text belongs) reads as if it were not there: whatever the other side sends, reading it never throws.
+    public string? Text(string name) => Data?[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-    public long Long(string name, long fallback = 0)
-    {
-        var node = Data?[name];
-        return node is null ? fallback : node.GetValue<long>();
-    }
+    public long Long(string name, long fallback = 0) => Data?[name] is JsonValue value && value.TryGetValue<long>(out var number) ? number : fallback;
 
-    public int Int(string name, int fallback = 0)
-    {
-        var node = Data?[name];
-        return node is null ? fallback : node.GetValue<int>();
-    }
+    public int Int(string name, int fallback = 0) => Data?[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : fallback;
 
-    public bool Bool(string name, bool fallback = false)
-    {
-        var node = Data?[name];
-        return node is null ? fallback : node.GetValue<bool>();
-    }
+    public bool Bool(string name, bool fallback = false) => Data?[name] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : fallback;
 }
 
 public static class AgentWire

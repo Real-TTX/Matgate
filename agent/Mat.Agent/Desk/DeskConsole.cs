@@ -4,14 +4,14 @@ namespace Matgate.Agent.Desk;
 
 // A desk host on the console, to try it out: `matgate-agent desk --server https://desk.example.com [--invite K7Q2] [--name PC]`. It shows the ID and
 // the password, asks "Allow?" on the console when somebody wants to see the screen (y or n), and understands "new" (a new password) and
-// "quit". QuickDesk's window (step 6) does the same with buttons; this is the same DeskHost.
+// "revoke" (take control back: the viewer only watches from then on) and "quit". QuickDesk's window (step 6) does the same with buttons; this is the same DeskHost.
 public sealed class DeskConsole(TextReader input, TextWriter output)
 {
     private readonly object _gate = new();
     private TaskCompletionSource<bool>? _question;
 
     // Returns when cancelled (0), or when the server turns the host away (1).
-    public async Task<int> RunAsync(Uri server, string? invite, string name, string version, CancellationToken cancellationToken, Func<string>? newPassword = null)
+    public async Task<int> RunAsync(Uri server, string? invite, string name, string version, CancellationToken cancellationToken, Func<string>? newPassword = null, Func<Uri, string?>? pcKey = null)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var options = new DeskHostOptions
@@ -23,6 +23,7 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             Confirm = AskAsync,
             Log = text => WriteLine("  (" + text + ")"),
             NewPassword = newPassword,
+            PcKeyProvider = pcKey,
         };
         var host = new DeskHost(options);
         host.Notice += notice => WriteLine("  " + Describe(notice));
@@ -43,7 +44,7 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             WriteLine(text);
         };
 
-        WriteLine($"Desk host for {server.Host}. Type \"new\" for a new password, \"quit\" to stop; answer a question with y or n.");
+        WriteLine($"Desk host for {server.Host}. Type \"new\" for a new password, \"revoke\" to take control back, \"quit\" to stop; answer a question with y or n.");
         var reading = Task.Run(() => ReadAsync(host, stop), CancellationToken.None);
         await host.RunAsync(stop.Token);
         stop.Cancel();
@@ -54,7 +55,7 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
     private static string Describe(DeskHost host) => host.State switch
     {
         DeskState.Online => host.DeskId is { } id
-            ? $"Online.  ID: {DeskApi.FormatId(id)}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({viewer} is asking or watching)" : "")
+            ? $"Online.  ID: {DeskApi.FormatId(id)}{(host.IdIsFixed ? $" (this PC's ID, kept {host.IdKeptDays} days without use)" : host.FixedIdBusy ? " (this PC's fixed ID is busy - this ID is good for this start only)" : "")}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({viewer} {ModeVerb(host.ViewerMode, host.HasSession)})" : "")
             : "Online.",
         DeskState.Reconnecting => "Connection lost - trying again (the ID stays for two minutes).",
         DeskState.Failed => "The server will not have this host: " + Reason(host.Problem),
@@ -75,6 +76,14 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
         _ => notice.Kind.ToString(),
     };
 
+    private static string ModeVerb(string? mode, bool watching) => (mode, watching) switch
+    {
+        (DeskModes.View, true) => "is watching",
+        (DeskModes.View, false) => "asks to watch",
+        (_, true) => "is controlling",
+        _ => "asks to control",
+    };
+
     private static string Reason(string? problem) => problem switch
     {
         "quickdesk_off" => "QuickDesk is switched off on this server.",
@@ -92,7 +101,10 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             _question = question;
         }
 
-        WriteLine($"{request.Viewer} from {request.Server} wants to see this screen" + (request.Invited ? " (with the invitation of this program)" : "") + ". Allow? [y/N]");
+        var wants = request.Kind == DeskRequestKind.ControlRequest
+            ? "wants to control this PC now (so far only watching)"
+            : request.Mode == DeskModes.View ? "wants to look at this screen (watch only)" : "wants to control this PC";
+        WriteLine($"{request.Viewer} from {request.Server} {wants}" + (request.Invited ? " (with the invitation of this program)" : "") + ". Allow? [y/N]");
         using var withdrawn = request.Cancelled.Register(() =>
         {
             WriteLine("  The question is withdrawn.");
@@ -153,6 +165,10 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             else if (word == "new")
             {
                 host.NewPassword();
+            }
+            else if (word == "revoke")
+            {
+                _ = host.RevokeControlAsync();
             }
             else if (word is "quit" or "q" or "exit")
             {

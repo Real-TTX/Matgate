@@ -19,6 +19,12 @@ public static class AgentScreenPage
             .bar strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .status { color: #8fa39a; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .status.bad { color: #f0a92b; }
+            /* The mode of a desk session (docs/thixdesk-plan.md, step 10): a pill that says it - watching is amber, controlling green. */
+            .desk-mode { border: 1px solid #5b6b63; border-radius: 999px; flex: 0 0 auto; font-size: 12px; font-weight: 600; padding: 2px 10px; white-space: nowrap; }
+            .desk-mode[data-mode="view"] { background: rgba(240, 169, 43, .14); border-color: #f0a92b; color: #f6c36a; }
+            .desk-mode[data-mode="control"] { background: rgba(79, 138, 108, .18); border-color: #4f8a6c; color: #9fe0bd; }
+            button.desk-request { border-color: #f0a92b; color: #f6c36a; flex: 0 0 auto; }
+            button.desk-request[disabled] { cursor: default; opacity: .7; }
             .stats { color: #8fa39a; flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
             button, select { background: #1b2420; border: 1px solid #33413a; border-radius: 6px; color: inherit; cursor: pointer; font: inherit; min-height: 28px; padding: 2px 8px; }
             button:hover, select:hover { background: #24302a; }
@@ -134,6 +140,8 @@ public static class AgentScreenPage
         <div class="bar">
             <button id="home" type="button" class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
             <strong>__TITLE__</strong>
+            <span id="desk-mode" class="desk-mode hidden" role="status" data-mode=""></span>
+            <button id="desk-request" type="button" class="desk-request hidden"></button>
             <span id="status" class="status"></span>
             <span id="stats" class="stats wide"></span>
             <select id="monitor" class="hidden"></select>
@@ -303,7 +311,17 @@ public static class AgentScreenPage
             // Files picked while the connection was away (on a phone the file picker puts the page in the
             // background, and the connection may not survive that): they go in once the session is back.
             let waitingFiles = null;
+            // The mode of a desk session (desk.mode from the server): "view" lets only what leaves the machine as it is go out - the host and the server drop the rest as well, this is
+            // only so that nothing is sent for nothing. "" = a connection without modes.
+            const wantedMode = params.get('mode') === 'view' ? 'view' : params.get('mode') === 'control' ? 'control' : '';
+            let deskMode = '';
+            let deskAsking = false;
+            let deskMessageTimer = 0;
+            const viewSends = new Set(['screen.ack', 'screen.key', 'screen.config', 'screen.audio', 'screen.windows', 'desk.requestControl']);
             const send = (op, data, payload) => {
+                if (deskMode === 'view' && !viewSends.has(op)) {
+                    return;
+                }
                 if (socket && socket.readyState === WebSocket.OPEN) {
                     socket.send(encodeFrame(op, data || {}, payload));
                 }
@@ -843,6 +861,10 @@ public static class AgentScreenPage
                     fitWidth: String(sentFit.fitWidth),
                     fitHeight: String(sentFit.fitHeight),
                 });
+                // The mode the page was opened with (/viewer/123456789?mode=view): a desk server takes it from the address of the socket ("view" = only watch, "control" = the default).
+                if (wantedMode) {
+                    query.set('mode', wantedMode);
+                }
                 socket = new WebSocket(`${scheme}//${location.host}${base}/screen-socket?${query}`);
                 socket.binaryType = 'arraybuffer';
                 socket.onmessage = event => {
@@ -866,8 +888,56 @@ public static class AgentScreenPage
                 };
             };
 
+            const deskText = (key, fallback) => text[key] || fallback;
+            const showDeskMode = (mode, reason) => {
+                const badge = $('desk-mode');
+                const request = $('desk-request');
+                deskMode = mode === 'view' ? 'view' : mode === 'control' ? 'control' : '';
+                badge.dataset.mode = deskMode;
+                badge.textContent = deskMode === 'view' ? deskText('deskView', 'View only') : deskText('deskControl', 'Controlling');
+                badge.classList.toggle('hidden', deskMode === '');
+                if (deskMode !== 'view') {
+                    deskAsking = false;
+                }
+                else if (reason && reason !== 'start') {
+                    // An answer to the request (or the host taking control back): the viewer asks again.
+                    deskAsking = false;
+                }
+                request.classList.toggle('hidden', deskMode !== 'view');
+                request.disabled = deskAsking;
+                request.textContent = deskAsking ? deskText('deskWaiting', 'Waiting for the other PC ...') : deskText('deskRequest', 'Request control');
+                const words = {
+                    granted: deskText('deskGranted', 'You control the PC now.'),
+                    revoked: deskText('deskRevoked', 'The person at the PC took control back - you only watch now.'),
+                    declined: deskText('deskDeclined', 'The person at the PC declined control.'),
+                    timeout: deskText('deskTimeout', 'Nobody at the PC answered the request for control.'),
+                    unsupported: deskText('deskUnsupported', 'This PC cannot be asked for control (an older program).'),
+                    notallowed: deskText('deskNotAllowed', 'You may only watch this device.'),
+                };
+                if (reason && words[reason]) {
+                    setStatus(words[reason], reason !== 'granted');
+                    window.clearTimeout(deskMessageTimer);
+                    deskMessageTimer = window.setTimeout(() => setStatus(''), 8000);
+                }
+                window.__screen.deskMode = deskMode;
+                window.__screen.deskReason = reason || '';
+            };
+
+            // "Request control": the host asks the person at the machine (they may say no, or not answer: the answer comes as desk.mode).
+            $('desk-request').addEventListener('click', () => {
+                if (deskMode !== 'view' || deskAsking) {
+                    return;
+                }
+                deskAsking = true;
+                showDeskMode('view', '');
+                send('desk.requestControl', {});
+            });
+
             const handle = (op, data, payload) => {
                 switch (op) {
+                    case 'desk.mode':
+                        showDeskMode(data.mode, data.reason);
+                        break;
                     case 'screen.auth':
                         askCredentials(data);
                         break;
