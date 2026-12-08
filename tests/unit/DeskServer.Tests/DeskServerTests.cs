@@ -19,7 +19,9 @@ namespace Mat.Desk.Server.Tests;
 public sealed class DeskServerTests : IAsyncLifetime
 {
     private const string Redirect = "http://127.0.0.1:50123/callback";
+    private const string DeviceToken = "device-token-of-the-host-program";
     private readonly MemoryDesk _memory = new();
+    private readonly MemoryDirectory _directory = new();
     private WebApplication _app = null!;
     private HttpClient _http = null!;
     private Uri _base = null!;
@@ -33,22 +35,38 @@ public sealed class DeskServerTests : IAsyncLifetime
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton<IDeskStore>(_memory);
         builder.Services.AddSingleton<IDeskAudit>(_memory);
-        builder.Services.AddSingleton<IDeskDirectory, MemoryDirectory>();
+        builder.Services.AddSingleton<IDeskDirectory>(_directory);
         builder.Services.AddDeskServer(options =>
         {
             options.Kind = DeskApi.KindMatDesk;
             options.DefaultName = "MatDesk";
             options.Version = () => "9.9.9";
-            options.AttachAgent = context =>
+            options.AttachAgent = async context =>
             {
                 Interlocked.Increment(ref _attachCalls);
-                context.Response.StatusCode = StatusCodes.Status418ImATeapot;
-                return Task.CompletedTask;
+                if (context.Request.Headers.Authorization.ToString() != "Bearer " + DeviceToken || !context.WebSockets.IsWebSocketRequest)
+                {
+                    context.Response.StatusCode = StatusCodes.Status418ImATeapot;
+                    return;
+                }
+
+                // An installed device, the way a host program takes it in: its connection is the directory's from then on, until it ends.
+                using var socket = await context.WebSockets.AcceptWebSocketAsync();
+                var link = await AgentLink.AttachAsync(socket, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, context.RequestAborted);
+                _directory.Device = link;
+                try
+                {
+                    await link.Completion.WaitAsync(context.RequestAborted);
+                }
+                catch (OperationCanceledException)
+                {
+                }
             };
         });
         _app = builder.Build();
         _app.UseWebSockets();
         _app.MapDeskApi();
+        _app.MapDeskAppSignIn();
         await _app.StartAsync();
         _base = new Uri(_app.Urls.First());
         _http = new HttpClient { BaseAddress = _base };
@@ -293,5 +311,152 @@ public sealed class DeskServerTests : IAsyncLifetime
         Assert.Equal(device, new DeskRegistry(_memory).DeviceOf(deviceId));
         Assert.Contains(_memory.Invites, stored => stored.Code == invite.Code);
         Assert.True(new DeskRegistry(_memory).IsInviteValid(invite.Code.ToLowerInvariant()));
+    }
+
+    // ---- sign-in of the apps (MapDeskAppSignIn)
+
+    private (string Code, string Verifier) Code(DeskPerson person, string app = DeskService.App)
+    {
+        var devices = _app.Services.GetRequiredService<AppDeviceStore>();
+        var verifier = AppDeviceStore.Base64Url(RandomNumberGenerator.GetBytes(32));
+        var challenge = AppDeviceStore.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        return (devices.CreateCode(person.Id, app, "TEST-PC", Redirect, challenge, DateTimeOffset.UtcNow), verifier);
+    }
+
+    [Fact]
+    public async Task An_app_trades_its_code_for_a_token_in_the_format_the_apps_read_and_signs_itself_out()
+    {
+        var (code, verifier) = Code(MemoryDirectory.Boss);
+        var response = await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, verifier, Redirect)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // The format of the JSON, as ThixDesk and ThixGate read it (not only as the library's own type reads it back).
+        var json = (await response.Content.ReadFromJsonAsync<JsonObject>())!;
+        var token = json["token"]!.GetValue<string>();
+        Assert.StartsWith(AppDeviceStore.TokenPrefix, token);
+        Assert.Equal(_memory.AppDevices.Single().Id, json["deviceId"]!.GetValue<Guid>());
+        Assert.Equal((MemoryDirectory.Boss.Id, "boss", "boss"), (json["user"]!["id"]!.GetValue<Guid>(), json["user"]!["userName"]!.GetValue<string>(), json["user"]!["displayName"]!.GetValue<string>()));
+
+        // The token works for the Desk-API ...
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Request(HttpMethod.Get, DeskApi.SessionsPath, token))).StatusCode);
+        // ... the code does not work twice ...
+        var again = await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, verifier, Redirect)));
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid_grant"), (again.StatusCode, (await again.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>()));
+
+        // ... and signing out takes the device and its token away.
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.LogoutPath, token))).StatusCode);
+        Assert.Empty(_memory.AppDevices);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Request(HttpMethod.Get, DeskApi.SessionsPath, token))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.LogoutPath, token))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.LogoutPath))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_wrong_code_a_wrong_verifier_another_address_or_a_person_who_is_switched_off_get_no_token_and_any_app_can_sign_out()
+    {
+        var (code, verifier) = Code(MemoryDirectory.Supporter);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, "wrong-verifier", Redirect)))).StatusCode);
+        // The code is used up by a wrong try, as it is in the host program.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, verifier, Redirect)))).StatusCode);
+
+        (code, verifier) = Code(MemoryDirectory.Supporter);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, verifier, "http://127.0.0.1:1/other")))).StatusCode);
+        (code, verifier) = Code(MemoryDirectory.Gone);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath, null, new AppTokenRequest(code, verifier, Redirect)))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.TokenPath))).StatusCode);
+        Assert.Empty(_memory.AppDevices);
+
+        // A token of another app (ThixGate's) signs itself out too: logout is for every app.
+        var gate = Token(MemoryDirectory.Supporter, app: "thixgate");
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.LogoutPath, gate))).StatusCode);
+        Assert.Empty(_memory.AppDevices);
+    }
+
+    // ---- the way from a viewer to a host
+
+    private static async Task<AgentFrame> NextAsync(ClientWebSocket socket)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        return await AgentWire.ReceiveAsync(socket, timeout.Token) ?? throw new InvalidOperationException("The socket was closed.");
+    }
+
+    private static async Task<AgentFrame> ExpectAsync(ClientWebSocket socket, string op)
+    {
+        var frame = await NextAsync(socket);
+        Assert.Equal(op, frame.Op);
+        return frame;
+    }
+
+    private static Task SendAsync(ClientWebSocket socket, string op, JsonObject? data = null, string kind = "evt", long id = 0) =>
+        AgentWire.SendAsync(socket, new AgentFrame { Kind = kind, Op = op, Id = id, Data = data }, CancellationToken.None);
+
+    private async Task<ClientWebSocket> ConnectViewerAsync(string token, string deskId, string session)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", "Bearer " + token);
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{_base.Port}{DeskApi.ScreenPath(deskId)}?session={session}"), CancellationToken.None);
+        return socket;
+    }
+
+    [Fact]
+    public async Task A_viewer_reaches_a_QuickDesk_host_through_the_handshake_and_the_session_is_in_the_journal()
+    {
+        var sue = Token(MemoryDirectory.Supporter);
+        var registered = await RegisterAsync();
+        using var host = await ConnectHostAsync(registered.AttachToken);
+        await EventuallyAsync(() => SessionsAsync(sue), list => list.Count > 0);
+        using var viewer = await ConnectViewerAsync(sue, registered.DeskId, "session-1");
+
+        // The viewer greets; the host hears it with what only the server can say.
+        await SendAsync(viewer, DeskOps.Hello);
+        var hello = await ExpectAsync(host, DeskOps.Hello);
+        Assert.Equal(("session-1", "Sue Support"), (hello.Data!["session"]!.GetValue<string>(), hello.Data["viewer"]!.GetValue<string>()));
+        Assert.Equal("MatDesk", hello.Data["server"]!.GetValue<string>());
+
+        // The host's answer reaches the viewer, and only then does the screen open.
+        await SendAsync(host, DeskOps.Accepted, new JsonObject { ["session"] = "session-1" });
+        await ExpectAsync(viewer, DeskOps.Accepted);
+        var open = await ExpectAsync(host, "screen.open");
+        Assert.Equal("req", open.Kind);
+        await SendAsync(host, "screen.open", new JsonObject { ["width"] = 1280, ["height"] = 720 }, kind: "res", id: open.Id);
+        Assert.Equal(1280, (await ExpectAsync(viewer, "screen.ready")).Data!["width"]!.GetValue<int>());
+
+        await viewer.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+        await ExpectAsync(host, "screen.close");
+        var log = await EventuallyAsync(() => Task.FromResult(_memory.Recent(5)), entries => entries.Any(item => item.Ended is not null));
+        var entry = Assert.Single(log);
+        Assert.Equal(("accepted", registered.DeskId, "sue", "quick"), (entry.Outcome, entry.DeskId, entry.UserName, entry.HostKind));
+    }
+
+    [Fact]
+    public async Task An_installed_device_the_host_program_took_in_is_listed_and_opened_for_the_person_with_the_rights_the_directory_gave()
+    {
+        var sue = Token(MemoryDirectory.Supporter);
+        var pat = Token(MemoryDirectory.Pat);
+        using var device = await ConnectHostAsync(DeviceToken);
+        var offered = await EventuallyAsync(() => SessionsAsync(sue), list => list.Count > 0);
+        var entry = Assert.Single(offered);
+        Assert.Equal(("device", "Buchhaltung", DeskApi.IdLength), (entry.Kind, entry.Name, entry.DeskId.Length));
+        Assert.Equal(entry.DeskId, Assert.Single(await SessionsAsync(pat)).DeskId);
+        Assert.Equal(1, _attachCalls);
+
+        // No question to anybody at the machine: the server answers for it, and the screen opens at once.
+        using var viewer = await ConnectViewerAsync(pat, entry.DeskId, "session-2");
+        await SendAsync(viewer, DeskOps.Hello);
+        await ExpectAsync(viewer, DeskOps.Accepted);
+        var open = await ExpectAsync(device, "screen.open");
+        await SendAsync(device, "screen.open", new JsonObject { ["width"] = 800 }, kind: "res", id: open.Id);
+        await ExpectAsync(viewer, "screen.ready");
+
+        // The directory said Pat may only watch: the input does not reach the device, the acknowledgement of the picture does.
+        await SendAsync(viewer, "screen.input", new JsonObject { ["session"] = "session-2", ["x"] = 1 });
+        await SendAsync(viewer, "screen.ack", new JsonObject { ["session"] = "session-2", ["seq"] = 7 });
+        Assert.Equal(7, (await ExpectAsync(device, "screen.ack")).Data!["seq"]!.GetValue<int>());
+
+        // A device that is not there is not found.
+        using var unknown = new ClientWebSocket();
+        unknown.Options.SetRequestHeader("Authorization", "Bearer " + pat);
+        var refused = await Assert.ThrowsAsync<WebSocketException>(() => unknown.ConnectAsync(new Uri($"ws://127.0.0.1:{_base.Port}{DeskApi.ScreenPath("999999999")}"), CancellationToken.None));
+        Assert.Contains("404", refused.Message + refused.InnerException?.Message);
     }
 }

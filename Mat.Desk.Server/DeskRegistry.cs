@@ -421,7 +421,7 @@ public sealed class DeskRegistry
         return text.Length == 0 ? fallback : text;
     }
 
-    private void SaveInvites() => _store.SaveInvites(_invites);
+    private void SaveInvites() => _store.SaveInvites([.. _invites]);
 
-    private void SaveDevices() => _store.SaveDeviceIds(_devices);
+    private void SaveDevices() => _store.SaveDeviceIds(new Dictionary<Guid, string>(_devices));
 }

@@ -29,6 +29,7 @@ on:
     paths:
       - "agent/**"
       - "Mat.Remote.Contracts/**"
+      - "Mat.Desk.Server/Wire/AgentWire.cs"
   workflow_dispatch:
 
 permissions:

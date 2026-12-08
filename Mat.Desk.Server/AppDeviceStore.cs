@@ -204,5 +204,5 @@ public sealed class AppDeviceStore
 
     private static bool IsUnreserved(char character) => char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '~';
 
-    private void Save() => _store.SaveAppDevices(_devices);
+    private void Save() => _store.SaveAppDevices([.. _devices]);
 }

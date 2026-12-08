@@ -1,0 +1,35 @@
+name: Desk tests
+
+# The unit tests of the desk side (docs/thixdesk-plan.md): the library Mat.Desk.Server on its own (DeskServer.Tests: sign-in of the apps, handshake, devices) and Matgate's
+# use of it (Desk.Tests: data in the old format, relay, QuickDesk files). They need no Docker and no screen.
+on:
+  pull_request:
+    paths:
+      - "Mat.Desk.Server/**"
+      - "Mat.Remote.Contracts/**"
+      - "Matgate/**"
+      - "tests/unit/Desk.Tests/**"
+      - "tests/unit/DeskServer.Tests/**"
+      - ".github/workflows/desk-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: DeskServer.Tests
+        run: dotnet test tests/unit/DeskServer.Tests/DeskServer.Tests.csproj --nologo
+
+      - name: Desk.Tests
+        run: dotnet test tests/unit/Desk.Tests/Desk.Tests.csproj --nologo

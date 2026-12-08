@@ -1,3 +1,5 @@
+using Matgate.Agent;
+
 namespace Mat.Desk.Server.Tests;
 
 // What a host program other than Matgate gives the library: its store and its journal (here in memory), and its people.
@@ -72,7 +74,8 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
     }
 }
 
-// Three supporters (one of them with the right to see all sessions), a person who is switched off, and no installed devices.
+// Three supporters (one of them with the right to see all sessions), a person who is switched off, and - once an agent has attached itself (DeskServerTests) - one installed device
+// that everybody but Pat may see and that Pat may only watch.
 internal sealed class MemoryDirectory : IDeskDirectory
 {
     public static readonly DeskPerson Supporter = new(Guid.Parse("00000000-0000-0000-0000-000000000001"), "sue", "Sue Support", true, SeesAllSessions: false);
@@ -83,14 +86,21 @@ internal sealed class MemoryDirectory : IDeskDirectory
 
     public static readonly DeskPerson Gone = new(Guid.Parse("00000000-0000-0000-0000-000000000003"), "gone", "Gone", false, SeesAllSessions: false);
 
+    public static readonly Guid DeviceKey = Guid.Parse("00000000-0000-0000-0000-0000000000d1");
+
     private static readonly DeskPerson[] People = [Supporter, Boss, Pat, Gone];
+
+    // The connection of the installed device, while it is attached.
+    public AgentLink? Device { get; set; }
 
     public Task<DeskPerson?> FindPersonAsync(Guid userId, CancellationToken cancellationToken) =>
         Task.FromResult(People.FirstOrDefault(person => person.Id == userId));
 
     public Task<IReadOnlyList<DeskDeviceOffer>> OnlineDevicesAsync(DeskPerson person, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<DeskDeviceOffer>>([]);
+        Task.FromResult<IReadOnlyList<DeskDeviceOffer>>(Device is { IsOpen: true } link ? [new DeskDeviceOffer(DeviceKey, "Buchhaltung", link)] : []);
 
     public Task<DeskDeviceAccess> OpenDeviceAsync(DeskPerson person, Guid deviceKey, CancellationToken cancellationToken) =>
-        Task.FromResult(new DeskDeviceAccess(DeskDeviceProblem.NotFound));
+        Task.FromResult(deviceKey == DeviceKey && Device is { IsOpen: true } link
+            ? new DeskDeviceAccess(DeskDeviceProblem.None, "Buchhaltung", link, WatchOnly: person == Pat)
+            : new DeskDeviceAccess(DeskDeviceProblem.NotFound));
 }

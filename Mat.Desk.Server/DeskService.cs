@@ -78,7 +78,8 @@ public sealed class DeskService(
 
     // The person of a request's "Authorization: Bearer mgd_..." and the device - nothing for no token, a wrong one, or a person who is gone or
     // switched off. The same sign-in the host program's app API uses (AppDeviceStore).
-    public async Task<(DeskPerson? Person, AppDevice? Device)> ViewerAsync(string? authorization, string address, CancellationToken cancellationToken)
+    // anyApp: a token of any app counts (signing out), not only ThixDesk's.
+    public async Task<(DeskPerson? Person, AppDevice? Device)> ViewerAsync(string? authorization, string address, CancellationToken cancellationToken, bool anyApp = false)
     {
         const string scheme = "Bearer ";
         if (authorization is null || !authorization.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
@@ -88,7 +89,7 @@ public sealed class DeskService(
 
         var device = devices.FindByToken(authorization[scheme.Length..].Trim());
         // Only a ThixDesk device: a ThixGate token is not for this (its sign-in question did not say so).
-        if (device is null || device.App != App)
+        if (device is null || (!anyApp && device.App != App))
         {
             return (null, null);
         }
@@ -106,6 +107,33 @@ public sealed class DeskService(
         }
 
         devices.Touch(device, address, DateTimeOffset.UtcNow);
+        return (person, device);
+    }
+
+    // POST /app/api/token: the app trades its code for its token. Nothing when the code is wrong or the person is gone or switched off.
+    public async Task<(DeskPerson Person, AppDeviceStore.IssuedToken Issued)?> SignInAsync(AppTokenRequest? request, string address, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var pending = devices.RedeemCode(request?.Code, request?.CodeVerifier, request?.RedirectUri, now);
+        var person = pending is null ? null : await directory.FindPersonAsync(pending.UserId, cancellationToken);
+        if (pending is null || person is not { IsEnabled: true })
+        {
+            return null;
+        }
+
+        return (person, devices.AddDevice(pending, address, now));
+    }
+
+    // POST /app/api/logout: the device of the token goes, its token with it.
+    public async Task<(DeskPerson Person, AppDevice Device)?> SignOutAsync(string? authorization, string address, CancellationToken cancellationToken)
+    {
+        var (person, device) = await ViewerAsync(authorization, address, cancellationToken, anyApp: true);
+        if (person is null || device is null)
+        {
+            return null;
+        }
+
+        devices.Remove(person.Id, device.Id);
         return (person, device);
     }
 

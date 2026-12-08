@@ -30,6 +30,21 @@ public static class MatgateDesk
             options.Kind = Mat.Remote.Contracts.Desk.DeskApi.KindMatgate;
             options.DefaultName = "Matgate";
             options.Version = Web.HtmlViews.ApplicationVersion;
+            // Where QuickDesk comes from and is kept: Matgate's settings as they always were (the release of this repository unless MATGATE_QUICKDESK_URL says another feed,
+            // the files in the data folder so that a restart of the container keeps them).
+            if (Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_URL") is { Length: > 0 } feed)
+            {
+                options.QuickDeskFeed = feed;
+            }
+
+            if (int.TryParse(Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_CACHE_SECONDS"), out var cacheSeconds))
+            {
+                options.QuickDeskCacheSeconds = cacheSeconds;
+            }
+
+            options.QuickDeskCacheFolder = Path.Combine(
+                Environment.GetEnvironmentVariable("MATGATE_DATA_DIR") is { Length: > 0 } data ? data : Path.GetTempPath(), "quickdesk");
+            options.QuickDeskNeedsHttpsMessage = "QuickDesk needs the https address of this server (MAT_PUBLIC_URL).";
             // MAT_PUBLIC_URL where it is set (behind a proxy, in MatOS), else the address of the request: the address goes into the name of the QuickDesk file, so
             // it has to be the one the other computer can use.
             options.PublicAddress = context =>

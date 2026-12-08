@@ -20,6 +20,8 @@ public static class DeskApi
     public const string AttachPath = "/api/desk/attach";
     public const string SessionsPath = "/app/api/desk/sessions";
     public const string InvitesPath = "/app/api/desk/invites";
+    public const string TokenPath = "/app/api/token";
+    public const string LogoutPath = "/app/api/logout";
 
     // The viewer's screen: "/app/api/desk/{deskId}/screen".
     public static string ScreenPath(string deskId) => $"/app/api/desk/{deskId}/screen";

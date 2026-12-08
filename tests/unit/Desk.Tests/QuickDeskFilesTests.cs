@@ -161,7 +161,10 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         return devices.AddDevice(pending, "127.0.0.1", now).Token;
     }
 
-    private static QuickDeskFiles Files() => new(new SingleClientFactory(), Microsoft.Extensions.Logging.Abstractions.NullLogger<QuickDeskFiles>.Instance);
+    private QuickDeskFiles Files() => new(
+        new SingleClientFactory(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<QuickDeskFiles>.Instance,
+        new DeskServerOptions { QuickDeskFeed = _release, QuickDeskCacheSeconds = 0, QuickDeskCacheFolder = Path.Combine(_folder, "cache") });
 
     private sealed class SingleClientFactory : IHttpClientFactory
     {

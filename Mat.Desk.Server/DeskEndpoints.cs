@@ -2,6 +2,7 @@ using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -25,6 +26,10 @@ namespace Mat.Desk.Server;
 //   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
+//
+//   app.MapDeskAppSignIn("login")               the end of the app sign-in (the page that asks the person, /app/authorize, is the host program's):
+//   POST /app/api/token                  anonymous    the app trades its one-time code for its token (AppTokenResponse; 400 invalid_grant); the host's rate limit policy goes on it
+//   POST /app/api/logout                 Bearer mgd_  any app's token: the device and the token go (204)
 public static class DeskEndpoints
 {
     // The services of the desk side. The host program registers IDeskStore, IDeskAudit and IDeskDirectory itself; anything it registered for one of the
@@ -57,6 +62,54 @@ public static class DeskEndpoints
         app.Map("/app/api/desk/{deskId}/screen", ScreenAsync).AllowAnonymous();
         app.MapGet("/desk/quick/{invite}/{system}", QuickDownloadAsync).AllowAnonymous();
         return app;
+    }
+
+    // The part of the app sign-in that is the same in every host program: the app trades its code for its token (POST /app/api/token) and signs itself out
+    // (POST /app/api/logout), in the format ThixDesk and ThixGate read (AppTokenResponse). What stays the host's own is the page in the browser where the person
+    // signs in and allows the app (/app/authorize) - it hands out the code with AppDeviceStore.CreateCode. rateLimitPolicy: the host's policy against guessing
+    // codes, put on the token way (Matgate: "login"); null for none.
+    public static IEndpointRouteBuilder MapDeskAppSignIn(this IEndpointRouteBuilder app, string? rateLimitPolicy = null)
+    {
+        var token = app.MapPost(DeskApi.TokenPath, AppTokenAsync).AllowAnonymous();
+        if (rateLimitPolicy is not null)
+        {
+            token.RequireRateLimiting(rateLimitPolicy);
+        }
+
+        app.MapPost(DeskApi.LogoutPath, AppLogoutAsync).AllowAnonymous();
+        return app;
+    }
+
+    private static async Task<IResult> AppTokenAsync(HttpContext context, DeskService desk, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        AppTokenRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<AppTokenRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        if (await desk.SignInAsync(body, options.ClientAddress(context), context.RequestAborted) is not var (person, issued))
+        {
+            return Results.Json(new { error = "invalid_grant" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        loggers.CreateLogger("Matgate.App").LogInformation("App sign-in: {App} on {Device} signed in for {User}.", issued.Device.App, issued.Device.Name, person.UserName);
+        return Results.Json(new AppTokenResponse(issued.Token, issued.Device.Id, new AppUserInfo(person.Id, person.UserName, person.ShownName)), DeskApi.Json);
+    }
+
+    private static async Task<IResult> AppLogoutAsync(HttpContext context, DeskService desk, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        if (await desk.SignOutAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted) is not var (person, device))
+        {
+            return Results.Unauthorized();
+        }
+
+        loggers.CreateLogger("Matgate.App").LogInformation("App sign-in: {App} on {Device} signed out for {User}.", device.App, device.Name, person.UserName);
+        return Results.NoContent();
     }
 
     // The QuickDesk program, renamed for this server and the invitation (QuickDeskFiles). Anonymous: the person who is to be supported has no account - the invitation's
@@ -95,9 +148,9 @@ public static class DeskEndpoints
             case QuickDeskFiles.Problem.NameTooLong:
                 return Results.Text("This server's address is too long for the name of a QuickDesk file.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
             case QuickDeskFiles.Problem.NotHttps:
-                return Results.Text("QuickDesk needs the https address of this server (MAT_PUBLIC_URL).", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+                return Results.Text(options.QuickDeskNeedsHttpsMessage, "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
             case QuickDeskFiles.Problem.NotAvailable:
-                log.LogWarning("QuickDesk for {System} was asked for, but the release is not available (feed {Feed}).", system, QuickDeskFiles.Feed);
+                log.LogWarning("QuickDesk for {System} was asked for, but the release is not available (feed {Feed}).", system, files.Feed);
                 return Results.Text("QuickDesk is not available on this server right now.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
         }
 

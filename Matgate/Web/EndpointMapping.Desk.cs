@@ -20,6 +20,8 @@ public static partial class EndpointMapping
     public static void MapDeskEndpoints(this WebApplication app)
     {
         app.MapDeskApi();
+        // POST /app/api/token and /app/api/logout: the end of the app sign-in is the library's; the page that asks the person (/app/authorize) is in EndpointMapping.App.cs.
+        app.MapDeskAppSignIn("login");
         app.MapPost("/admin/desk/settings", DeskSettingsSaveAsync).RequireAuthorization();
         app.MapGet("/desk/quick", DeskQuickPageAsync).RequireAuthorization();
         app.MapPost("/desk/quick", DeskQuickCreateAsync).RequireAuthorization();

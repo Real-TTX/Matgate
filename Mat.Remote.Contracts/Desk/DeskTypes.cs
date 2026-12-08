@@ -28,6 +28,17 @@ public sealed record InviteRequest(string? Note);
 // The answer: the code, until when it counts, and where the renamed host program comes from (GET /desk/quick/{code}/{os}, step 6).
 public sealed record InviteResponse(string Code, string? Note, DateTimeOffset Expires, IReadOnlyDictionary<string, string> Downloads);
 
+// POST /app/api/token (anonymous, the end of the app's sign-in in the browser): the app trades the one-time code it got at its own address for its token. The
+// code verifier is the secret only the app knows (PKCE), the redirect address the one it gave when it asked. 400 {"error":"invalid_grant"} when the code is wrong,
+// used, run out, or for another verifier or address.
+public sealed record AppTokenRequest(string? Code, string? CodeVerifier, string? RedirectUri);
+
+// The person an app signed in as.
+public sealed record AppUserInfo(Guid Id, string UserName, string DisplayName);
+
+// The answer: the device's token (shown once, "Authorization: Bearer ..." from then on), the id of the device and the person.
+public sealed record AppTokenResponse(string Token, Guid DeviceId, AppUserInfo User);
+
 // The messages of the handshake between a viewer and a QuickDesk host; the server only passes them on (the host checks the
 // password and asks the person at the machine). Every one is an event of the screen wire (the AgentWire frame's Data) and carries
 // "session". The viewer starts, the host answers; the pictures (screen.*) begin after DeskAccepted.

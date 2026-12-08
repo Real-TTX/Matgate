@@ -15,8 +15,8 @@ namespace Mat.Desk.Server;
 //
 // Where the program comes from is the rolling release "quickdesk-latest" of THIS (public) repository, as the agent comes from "agent-latest" (ThixDesk's CI puts it there; the ThixDesk repository is private): a manifest (quickdesk.json: version and, per
 // system, file, sha256 and size) and the files. The files are checked against the manifest, kept in the data folder (quickdesk/) and handed out from there.
-// MATGATE_QUICKDESK_URL names another feed - an address or a folder on this machine (the release's files in it).
-public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFiles> logger)
+// DeskServerOptions.QuickDeskFeed names another feed - an address or a folder on this machine (the release's files in it); Matgate fills it from MATGATE_QUICKDESK_URL.
+public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFiles> logger, DeskServerOptions options)
 {
     public const string Windows = "windows";
     public const string MacArm = "macos";
@@ -32,8 +32,7 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
 
     private const string ManifestName = "quickdesk.json";
 
-    private static readonly TimeSpan ManifestLifetime = TimeSpan.FromSeconds(
-        int.TryParse(Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_CACHE_SECONDS"), out var seconds) ? seconds : 1800);
+    private TimeSpan ManifestLifetime => TimeSpan.FromSeconds(options.QuickDeskCacheSeconds);
 
     private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -41,12 +40,10 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
     private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
     private (JsonObject? Manifest, DateTimeOffset CheckedAt)? _manifest;
 
-    // The release's feed - GitHub's rolling release unless configured (an address, or a folder on this machine).
-    public static string Feed => Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_URL") is { Length: > 0 } url
-        ? url
-        : "https://github.com/Real-TTX/Matgate/releases/download/quickdesk-latest/";
+    // Where the release comes from and where its files are kept (DeskServerOptions: the host program says; Matgate: its data folder).
+    public string Feed => options.QuickDeskFeed;
 
-    private static string CacheFolder => Path.Combine(Environment.GetEnvironmentVariable("MATGATE_DATA_DIR") is { Length: > 0 } data ? data : Path.GetTempPath(), "quickdesk");
+    private string CacheFolder => options.QuickDeskCacheFolder;
 
     // What a download is: its name and the file it comes from (in the data folder). A Windows file goes out as it is; for the Mac the zip is written with the app folder
     // renamed (Rename), straight to the response - nothing is held in memory.
