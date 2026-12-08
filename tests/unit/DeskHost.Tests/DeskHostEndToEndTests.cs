@@ -23,7 +23,7 @@ using ServerWeb = MatgateServer::Matgate.Web;
 namespace Matgate.DeskHost.Tests;
 
 // A desk host (the agent's code) against Matgate's own server side - DeskRelay and the endpoints on a real listener - with a fake viewer.
-public sealed class DeskHostEndToEndTests : IAsyncLifetime
+public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
 {
     private const string Redirect = "http://127.0.0.1:50123/callback";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
@@ -106,7 +106,7 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
 
     private sealed record Running(Matgate.Agent.Desk.DeskHost Host, Task Task, Questions Questions);
 
-    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null)
+    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null, string? pcKey = null, TimeSpan? controlTimeout = null)
     {
         var questions = new Questions();
         var host = new Matgate.Agent.Desk.DeskHost(new DeskHostOptions
@@ -120,6 +120,8 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
             Clock = clock,
             NewPassword = () => "Abc234",
             DownloadsFolder = downloads is null ? null : () => downloads,
+            PcKeyProvider = pcKey is null ? null : _ => pcKey,
+            ControlRequestTimeout = controlTimeout ?? TimeSpan.FromSeconds(60),
         });
         var stop = new CancellationTokenSource();
         _stops.Add(stop);
@@ -736,7 +738,7 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         var viewer = await OpenViewerAsync(id);
         await viewer.SendAsync(DeskOps.Hello);
         await Until(() => output.Text.Contains("Allow? [y/N]"));
-        Assert.Contains("Anna Meier from Matgate wants to see this screen (with the invitation of this program)", output.Text);
+        Assert.Contains("Anna Meier from Matgate wants to control this PC (with the invitation of this program)", output.Text);
 
         input.Type("y");
         await viewer.ExpectAsync(DeskOps.Accepted);

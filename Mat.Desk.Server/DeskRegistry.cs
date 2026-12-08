@@ -50,13 +50,27 @@ public sealed class QuickHost
     public DateTimeOffset? Connected { get; internal set; }
 
     public bool IsConnected => Link is { IsOpen: true };
+
+    // The hash of the PC's key when the host registered with one (its id is then the PC's fixed id), else null.
+    public string? PcKeyHash { get; internal set; }
+
+    // The program says in its hello that it knows the modes (DeskApi.HostFeatureViewMode): it can be asked for "view".
+    public bool SupportsViewMode => Link is { IsOpen: true } link && link.Hello.DeskFeatures.Contains(DeskApi.HostFeatureViewMode);
 }
 
 // The desk side of a server: the ids of hosts, the invitations, who may see what. In memory for hosts (they come and go), in the IDeskStore for what
-// has to outlive a restart: the invitations (seven days) and the fixed ids of installed devices. Time and the source of the ids are parameters so
-// that a test sets them.
+// has to outlive a restart: the invitations (seven days), the fixed ids of installed devices and the fixed ids of PCs (step 10: the hash of the PC's key, the id, the last use - 90 days
+// without use and the id expires; an expired id is not given to another PC for a year). Time and the source of the ids are parameters so that a test sets them.
 public sealed class DeskRegistry
 {
+    // The most PCs whose id is kept (an anonymous way makes entries; beyond this a host still gets an id, but not one that is kept).
+    public const int MaxPcIds = 200_000;
+
+    // A use that only repeats is written to the store at most this often (a registration always is).
+    private static readonly TimeSpan UseSaveInterval = TimeSpan.FromHours(1);
+
+    private static readonly TimeSpan CleanupInterval = TimeSpan.FromDays(1);
+
     // An id without a socket lives this long (a host that reconnects keeps its id).
     public static readonly TimeSpan IdleLifetime = TimeSpan.FromMinutes(2);
 
@@ -73,9 +87,13 @@ public sealed class DeskRegistry
     private readonly Func<string> _newId;
     private readonly Dictionary<string, QuickHost> _hosts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, QuickHost> _byToken = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _watched = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DeskActiveSession> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DeskPcId> _pcByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DeskPcId> _pcById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DeskRetiredId> _retired = new(StringComparer.Ordinal);
     private List<DeskInvite> _invites;
     private Dictionary<Guid, string> _devices;
+    private DateTimeOffset _nextCleanup;
 
     // The clock and the source of the ids are parameters so that a test sets them.
     public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null)
@@ -85,6 +103,19 @@ public sealed class DeskRegistry
         _newId = newId ?? RandomId;
         _invites = [.. store.LoadInvites()];
         _devices = new Dictionary<Guid, string>(store.LoadDeviceIds());
+        foreach (var pc in store.LoadPcIds().Where(pc => pc.KeyHash.Length > 0 && pc.DeskId.Length > 0))
+        {
+            pc.Saved = pc.LastUsed;
+            _pcByKey[pc.KeyHash] = pc;
+            _pcById[pc.DeskId] = pc;
+        }
+
+        foreach (var retired in store.LoadRetiredIds().Where(retired => retired.IdHash.Length > 0))
+        {
+            _retired[retired.IdHash] = retired;
+        }
+
+        _nextCleanup = _clock();
     }
 
     // Why a host got no id.
@@ -95,16 +126,39 @@ public sealed class DeskRegistry
         InviteRequired,
         InviteUnknown,
         Full,
+
+        // The PcKey is not a key.
+        BadPcKey,
+
+        // This PC's id is connected right now (a live host, or the PC's installed agent): 409 id_in_use.
+        IdInUse,
     }
 
-    public sealed record Registration(QuickHost? Host, string? Token, RegisterProblem Problem);
+    public sealed record Registration(QuickHost? Host, string? Token, RegisterProblem Problem)
+    {
+        // The id is the PC's fixed one (the request carried a PcKey and the entry is kept).
+        public bool PcId { get; init; }
+    }
 
-    // A host asks for an id. "mode" is the server's setting; an invitation must be one of a supporter and still count.
-    public Registration Register(QuickRequest request, string mode, string address)
+    // A host asks for an id. "mode" is the server's setting; an invitation must be one of a supporter and still count. With a PcKey the id is the PC's fixed one: the same as the last time
+    // while the last use is under 90 days ago (every registration is a use), else a new random one - and the old one is not given again for a year. Nobody picks an id: it comes from
+    // the key or from the random source, never from the request. deviceOnline tells whether the installed agent of a device is connected (the PC's installed agent holds the same id).
+    public Registration Register(QuickRequest request, string mode, string address, Func<Guid, bool>? deviceOnline = null)
     {
         if (mode == DeskApi.QuickOff)
         {
             return new Registration(null, null, RegisterProblem.Off);
+        }
+
+        string? keyHash = null;
+        if (request.PcKey is not null)
+        {
+            if (!PcKey.IsValid(request.PcKey))
+            {
+                return new Registration(null, null, RegisterProblem.BadPcKey);
+            }
+
+            keyHash = PcKey.Hash(request.PcKey);
         }
 
         var code = NormalizeInvite(request.Invite);
@@ -112,11 +166,6 @@ public sealed class DeskRegistry
         {
             var now = _clock();
             Sweep(now);
-            if (_hosts.Count >= MaxHosts)
-            {
-                return new Registration(null, null, RegisterProblem.Full);
-            }
-
             DeskInvite? invite = null;
             if (code.Length > 0)
             {
@@ -131,20 +180,68 @@ public sealed class DeskRegistry
                 return new Registration(null, null, RegisterProblem.InviteRequired);
             }
 
+            string id;
+            var kept = false;
+            if (keyHash is not null)
+            {
+                // A host of this PC that is still there (not connected, in its two minutes) is replaced; one that lives is not.
+                if (_pcByKey.TryGetValue(keyHash, out var known) && !IsExpired(known, now))
+                {
+                    if (_hosts.TryGetValue(known.DeskId, out var held) && held.IsConnected)
+                    {
+                        return new Registration(null, null, RegisterProblem.IdInUse);
+                    }
+
+                    if (deviceOnline is not null && _devices.Any(pair => pair.Value == known.DeskId && deviceOnline(pair.Key)))
+                    {
+                        return new Registration(null, null, RegisterProblem.IdInUse);
+                    }
+
+                    if (held is not null)
+                    {
+                        RemoveHost(held);
+                    }
+                }
+            }
+
+            if (_hosts.Count >= MaxHosts)
+            {
+                return new Registration(null, null, RegisterProblem.Full);
+            }
+
+            if (keyHash is not null)
+            {
+                (id, kept) = PcIdFor(keyHash, now);
+            }
+            else
+            {
+                id = UniqueId();
+            }
+
             var token = DeskApi.QuickTokenPrefix + AppDeviceStore.Base64Url(RandomNumberGenerator.GetBytes(32));
             var host = new QuickHost(
-                UniqueId(),
+                id,
                 AppDeviceStore.Hash(token),
                 CleanText(request.Name, 60, "?"),
                 CleanText(request.Os, 20, "?").ToLowerInvariant(),
                 CleanText(request.Version, 30, ""),
                 address,
                 invite,
-                now);
+                now)
+            {
+                PcKeyHash = kept ? keyHash : null,
+            };
             _hosts[host.DeskId] = host;
             _byToken[host.TokenHash] = host;
-            return new Registration(host, token, RegisterProblem.None);
+            return new Registration(host, token, RegisterProblem.None) { PcId = kept };
         }
+    }
+
+    private void RemoveHost(QuickHost host)
+    {
+        _hosts.Remove(host.DeskId);
+        _byToken.Remove(host.TokenHash);
+        _sessions.Remove(host.DeskId);
     }
 
     // The host a quick token belongs to (null: no such token, or its id has run out).
@@ -186,6 +283,7 @@ public sealed class DeskRegistry
             host.Link = link;
             host.Connected = _clock();
             host.LastSeen = host.Connected.Value;
+            Touch(host.DeskId, host.LastSeen);
         }
 
         if (before is not null && !ReferenceEquals(before, link))
@@ -206,22 +304,184 @@ public sealed class DeskRegistry
 
             host.Link = null;
             host.LastSeen = _clock();
+            Touch(host.DeskId, host.LastSeen);
         }
     }
 
-    // Drops what has run out. Run whenever the registry is asked, so nothing needs a timer.
+    // Drops what has run out. Run whenever the registry is asked, so nothing needs a timer (the ids of PCs: once a day, see Cleanup).
     private void Sweep(DateTimeOffset now)
     {
         foreach (var host in _hosts.Values.Where(host => !host.IsConnected && now - host.LastSeen >= IdleLifetime).ToList())
         {
-            _hosts.Remove(host.DeskId);
-            _byToken.Remove(host.TokenHash);
-            _watched.Remove(host.DeskId);
+            RemoveHost(host);
         }
 
         if (_invites.RemoveAll(invite => invite.Expires <= now) > 0)
         {
             SaveInvites();
+        }
+
+        if (now >= _nextCleanup)
+        {
+            CleanupIds(now);
+        }
+    }
+
+    // ---- the fixed ids of PCs (step 10)
+
+    // The id of the PC with this key hash and whether it is kept: its entry when it is under 90 days old - the id then stays, the use is now -, else (no entry, or one that expired: its id
+    // is retired) a new random id with a new entry. Beyond MaxPcIds the id is new and not kept.
+    private (string Id, bool Kept) PcIdFor(string keyHash, DateTimeOffset now, Guid? forDevice = null)
+    {
+        if (_pcByKey.TryGetValue(keyHash, out var entry))
+        {
+            if (!IsExpired(entry, now))
+            {
+                // Another installed device holds this id (a device of somebody else on the same PC): this one does not take it from it.
+                if (forDevice is { } device && _devices.Any(pair => pair.Value == entry.DeskId && pair.Key != device))
+                {
+                    return (UniqueId(), false);
+                }
+
+                entry.LastUsed = now;
+                entry.Saved = now;
+                SavePcIds();
+                return (entry.DeskId, true);
+            }
+
+            Retire(entry, now);
+        }
+
+        if (_pcByKey.Count >= MaxPcIds)
+        {
+            return (UniqueId(), false);
+        }
+
+        var id = UniqueId();
+        var created = new DeskPcId { KeyHash = keyHash, DeskId = id, Created = now, LastUsed = now, Saved = now };
+        _pcByKey[keyHash] = created;
+        _pcById[id] = created;
+        SavePcIds();
+        return (id, true);
+    }
+
+    // 90 days without use - unless an installed device holds the id (it is the person's until they take the device away).
+    private bool IsExpired(DeskPcId entry, DateTimeOffset now) => now - entry.LastUsed >= DeskApi.IdKeepTime && !_devices.ContainsValue(entry.DeskId);
+
+    // The id of a PC that expired (or was replaced) is not given again for a year.
+    private void Retire(DeskPcId entry, DateTimeOffset now)
+    {
+        _pcByKey.Remove(entry.KeyHash);
+        _pcById.Remove(entry.DeskId);
+        _retired[PcKey.HashId(entry.DeskId)] = new DeskRetiredId { IdHash = PcKey.HashId(entry.DeskId), Retired = now };
+        SavePcIds();
+        SaveRetired();
+    }
+
+    // The id was used (a host connected or left, a viewer connected, an installed device listed): the last use of the PC is now. Written to the store when it is an hour more than what is stored.
+    private void Touch(string deskId, DateTimeOffset now)
+    {
+        if (_pcById.TryGetValue(deskId, out var entry))
+        {
+            entry.LastUsed = now;
+            if (now - entry.Saved >= UseSaveInterval)
+            {
+                entry.Saved = now;
+                SavePcIds();
+            }
+        }
+    }
+
+    // The daily clean-up: the ids that nobody used for 90 days expire (the PC gets a new one when it comes back), the retired ones are forgotten after a year. An id that is in use
+    // right now (a connected host, an installed device that has it) does not expire. Returns how many ids expired.
+    public int Cleanup()
+    {
+        lock (_gate)
+        {
+            return CleanupIds(_clock());
+        }
+    }
+
+    private int CleanupIds(DateTimeOffset now)
+    {
+        _nextCleanup = now + CleanupInterval;
+        var expired = _pcByKey.Values.Where(entry => IsExpired(entry, now) && !(_hosts.TryGetValue(entry.DeskId, out var host) && host.IsConnected)).ToList();
+        foreach (var entry in expired)
+        {
+            Retire(entry, now);
+        }
+
+        var forgotten = _retired.Values.Where(retired => now - retired.Retired >= DeskApi.IdBarTime).Select(retired => retired.IdHash).ToList();
+        foreach (var hash in forgotten)
+        {
+            _retired.Remove(hash);
+        }
+
+        if (forgotten.Count > 0)
+        {
+            SaveRetired();
+        }
+
+        return expired.Count;
+    }
+
+    // How many PCs have a fixed id, and how many ids are barred (for the pages and the tests).
+    public (int Pcs, int Barred) IdCounts()
+    {
+        lock (_gate)
+        {
+            return (_pcByKey.Count, _retired.Count);
+        }
+    }
+
+    // The id a PC has, by its key, when it counts (a test, a page); null when none.
+    public string? PcIdOf(string pcKey)
+    {
+        lock (_gate)
+        {
+            return _pcByKey.TryGetValue(PcKey.Hash(pcKey), out var entry) && !IsExpired(entry, _clock()) ? entry.DeskId : null;
+        }
+    }
+
+    // ---- running sessions (for the pages of the host program and the journal)
+
+    // A viewer takes the host and a session starts (waiting for the answer of the host: Mode is null). Null when somebody else has it. It gives it back with EndViewer.
+    public DeskActiveSession? BeginSession(string deskId, string hostName, string viewer)
+    {
+        lock (_gate)
+        {
+            if (_sessions.ContainsKey(deskId))
+            {
+                return null;
+            }
+
+            var session = new DeskActiveSession { DeskId = deskId, HostName = hostName, Viewer = viewer, Started = _clock() };
+            _sessions[deskId] = session;
+            Touch(deskId, session.Started);
+            return session;
+        }
+    }
+
+    // The mode the session runs in now (the host said yes; or it changed: control granted or taken back).
+    public void SetSessionMode(string deskId, string mode)
+    {
+        lock (_gate)
+        {
+            if (_sessions.TryGetValue(deskId, out var session))
+            {
+                session.StartMode ??= mode;
+                session.Mode = mode;
+                session.ControlGranted |= mode == DeskModes.Control && session.StartMode == DeskModes.View;
+            }
+        }
+    }
+
+    // The sessions that run or wait right now, the oldest first.
+    public IReadOnlyList<DeskActiveSession> ActiveSessions()
+    {
+        lock (_gate)
+        {
+            return [.. _sessions.Values.OrderBy(session => session.Started)];
         }
     }
 
@@ -281,18 +541,43 @@ public sealed class DeskRegistry
 
     // ---- ids of installed devices
 
-    // The fixed id of an installed device (an agent the host program knows as a connection): made when first asked, kept in the store.
-    public string DeviceId(Guid serverId)
+    // The fixed id of an installed device (an agent the host program knows as a connection): made when first asked, kept in the store. With the key of the PC (step 10) the id is the
+    // PC's fixed one - the same QuickDesk and ThixDesk show for it: for a new device, and for one that has a random id (the app registers it again with the key) when the PC's id is free.
+    // Another device that holds the PC's id keeps it; this one then has a random id as before. A use of the id counts for the PC.
+    public string DeviceId(Guid serverId, string? pcKey = null)
     {
         lock (_gate)
         {
+            var now = _clock();
+            string? keyHash = PcKey.IsValid(pcKey) ? PcKey.Hash(pcKey!) : null;
             if (_devices.TryGetValue(serverId, out var id))
             {
+                if (keyHash is not null && !(_pcByKey.TryGetValue(keyHash, out var current) && current.DeskId == id))
+                {
+                    var (pcId, kept) = PcIdFor(keyHash, now, serverId);
+                    if (kept && pcId != id)
+                    {
+                        id = _devices[serverId] = pcId;
+                        SaveDevices();
+                    }
+                }
+
+                Touch(id, now);
                 return id;
             }
 
-            Sweep(_clock());
-            id = UniqueId();
+            Sweep(now);
+            if (keyHash is not null)
+            {
+                var (pcId, kept) = PcIdFor(keyHash, now, serverId);
+                id = pcId;
+                _ = kept;
+            }
+            else
+            {
+                id = UniqueId();
+            }
+
             _devices[serverId] = id;
             SaveDevices();
             return id;
@@ -329,6 +614,7 @@ public sealed class DeskRegistry
 
     // The hosts this person may see in their list: QuickDesk hosts with one of their own invitations (everybody's with the right to see all
     // sessions - admins have it) and the installed devices passed in: the ones they may connect to that are online right now (IDeskDirectory.OnlineDevicesAsync).
+    // A PC whose installed agent and whose QuickDesk host are both connected (same id) shows once, as the host: that is the one that asks the person at the PC.
     public IReadOnlyList<DeskSessionEntry> SessionsFor(DeskPerson person, IEnumerable<DeskDeviceOffer> devices)
     {
         var entries = new List<DeskSessionEntry>();
@@ -339,7 +625,11 @@ public sealed class DeskRegistry
             {
                 if (person.SeesAllSessions || (host.InviteOwnerId == person.Id))
                 {
-                    entries.Add(new DeskSessionEntry(host.DeskId, host.Name, host.Os, "quick", host.Connected ?? host.Created, host.Invite, _watched.Contains(host.DeskId)));
+                    entries.Add(new DeskSessionEntry(host.DeskId, host.Name, host.Os, "quick", host.Connected ?? host.Created, host.Invite, _sessions.ContainsKey(host.DeskId))
+                    {
+                        ViewMode = host.SupportsViewMode,
+                        ActiveMode = _sessions.GetValueOrDefault(host.DeskId)?.Mode,
+                    });
                 }
             }
         }
@@ -349,7 +639,16 @@ public sealed class DeskRegistry
             var id = DeviceId(device.Key);
             lock (_gate)
             {
-                entries.Add(new DeskSessionEntry(id, device.Name, OsOf(device.Link.Hello), "device", device.Link.Since, null, _watched.Contains(id)));
+                if (_hosts.TryGetValue(id, out var host) && host.IsConnected)
+                {
+                    continue;
+                }
+
+                entries.Add(new DeskSessionEntry(id, device.Name, OsOf(device.Link.Hello), "device", device.Link.Since, null, _sessions.ContainsKey(id))
+                {
+                    ViewMode = true,
+                    ActiveMode = _sessions.GetValueOrDefault(id)?.Mode,
+                });
             }
         }
 
@@ -367,31 +666,25 @@ public sealed class DeskRegistry
     // ---- one viewer at a time
 
     // A viewer takes the host; false when somebody else has it. It gives it back with EndViewer.
-    public bool TryBeginViewer(string deskId)
-    {
-        lock (_gate)
-        {
-            return _watched.Add(deskId);
-        }
-    }
+    public bool TryBeginViewer(string deskId) => BeginSession(deskId, "", "") is not null;
 
     public void EndViewer(string deskId)
     {
         lock (_gate)
         {
-            _watched.Remove(deskId);
+            _sessions.Remove(deskId);
         }
     }
 
     // ---- ids
 
-    // Nine digits, random, the first not 0 (so that nothing shortens them), used by no live host and no device.
+    // Nine digits, random, the first not 0 (so that nothing shortens them), used by no live host, no device and no PC, and not one that expired less than a year ago.
     private string UniqueId()
     {
         while (true)
         {
             var id = _newId();
-            if (!_hosts.ContainsKey(id) && !_devices.ContainsValue(id))
+            if (!_hosts.ContainsKey(id) && !_devices.ContainsValue(id) && !_pcById.ContainsKey(id) && !_retired.ContainsKey(PcKey.HashId(id)))
             {
                 return id;
             }
@@ -424,4 +717,8 @@ public sealed class DeskRegistry
     private void SaveInvites() => _store.SaveInvites([.. _invites]);
 
     private void SaveDevices() => _store.SaveDeviceIds(new Dictionary<Guid, string>(_devices));
+
+    private void SavePcIds() => _store.SavePcIds([.. _pcByKey.Values]);
+
+    private void SaveRetired() => _store.SaveRetiredIds([.. _retired.Values]);
 }

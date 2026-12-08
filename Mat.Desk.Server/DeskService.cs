@@ -24,6 +24,10 @@ public sealed class DeskService(
         InviteRequired,
         InviteUnknown,
         Full,
+        BadPcKey,
+
+        // This PC's id is connected right now (409 id_in_use).
+        IdInUse,
     }
 
     public sealed record QuickResult(QuickOutcome Outcome, QuickResponse? Response);
@@ -61,16 +65,22 @@ public sealed class DeskService(
             return new QuickResult(QuickOutcome.TooManyRequests, null);
         }
 
-        var registration = registry.Register(request, settings.Current.QuickDesk, address);
+        var registration = registry.Register(request, settings.Current.QuickDesk, address, directory.IsDeviceOnline);
         return registration.Problem switch
         {
             DeskRegistry.RegisterProblem.Off => new QuickResult(QuickOutcome.Off, null),
             DeskRegistry.RegisterProblem.InviteRequired => new QuickResult(QuickOutcome.InviteRequired, null),
             DeskRegistry.RegisterProblem.InviteUnknown => new QuickResult(QuickOutcome.InviteUnknown, null),
             DeskRegistry.RegisterProblem.Full => new QuickResult(QuickOutcome.Full, null),
+            DeskRegistry.RegisterProblem.BadPcKey => new QuickResult(QuickOutcome.BadPcKey, null),
+            DeskRegistry.RegisterProblem.IdInUse => new QuickResult(QuickOutcome.IdInUse, null),
             _ => new QuickResult(
                 QuickOutcome.Registered,
-                new QuickResponse(registration.Host!.DeskId, registration.Token!, (int)DeskRegistry.IdleLifetime.TotalSeconds)),
+                new QuickResponse(registration.Host!.DeskId, registration.Token!, (int)DeskRegistry.IdleLifetime.TotalSeconds)
+                {
+                    PcId = registration.PcId,
+                    KeptDays = registration.PcId ? (int)DeskApi.IdKeepTime.TotalDays : null,
+                }),
         };
     }
 
@@ -203,6 +213,11 @@ public sealed class DeskService(
             replace = key;
         }
 
+        if (request.PcKey is not null && !PcKey.IsValid(request.PcKey))
+        {
+            return new DeviceResult(DeviceOutcome.BadRequest);
+        }
+
         var os = new string((request.Os ?? "").Where(char.IsAsciiLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
         var installId = new string((request.InstallId ?? "").Where(char.IsAsciiLetterOrDigit).Take(64).ToArray()).ToLowerInvariant();
         var registration = await directory.RegisterDeviceAsync(person, new DeskDeviceRequest(name, os, request.GroupId, replace, installId), cancellationToken);
@@ -218,7 +233,7 @@ public sealed class DeskService(
                 return new DeviceResult(DeviceOutcome.NotAllowed);
         }
 
-        var id = registry.DeviceId(registration.Key);
+        var id = registry.DeviceId(registration.Key, request.PcKey);
         var now = DateTimeOffset.UtcNow;
         audit.Record(new DeskLogEntry
         {
@@ -288,6 +303,9 @@ public sealed class DeskService(
 
     public bool IsInviteValid(string? code) => registry.IsInviteValid(code);
 
+    // The sessions that run or wait for the host's answer right now (the pages of the host program show them with their mode).
+    public IReadOnlyList<DeskActiveSession> ActiveSessions() => registry.ActiveSessions();
+
     // The setting of the server: whether QuickDesk may be used at all.
     public bool QuickDeskAllowed => settings.Current.QuickDesk != DeskApi.QuickOff;
 
@@ -302,7 +320,7 @@ public sealed class DeskService(
 
         if (registry.Find(id) is { IsConnected: true, Link: { } hostLink } host)
         {
-            return new Resolution(new DeskTarget(host.DeskId, host.Name, "quick", hostLink, host.InviteOwnerId, WatchOnly: false), ResolveProblem.None);
+            return new Resolution(new DeskTarget(host.DeskId, host.Name, "quick", hostLink, host.InviteOwnerId, WatchOnly: false, SupportsViewMode: host.SupportsViewMode), ResolveProblem.None);
         }
 
         if (registry.DeviceOf(id) is not { } deviceKey)

@@ -153,7 +153,7 @@ public sealed partial class DeskEndpointTests : IAsyncLifetime
 
         Assert.NotNull(info);
         Assert.Equal((1, "matgate", "Matgate", true, DeskApi.QuickOn), (info.Api, info.Kind, info.Name, info.QuickDesk, info.QuickDeskMode));
-        Assert.Equal(["screen", "clipboard", "audio", "files", "h264", "unattended"], info.Features);
+        Assert.Equal(["screen", "clipboard", "audio", "files", "h264", "viewmode", "pcid", "unattended"], info.Features);
         Assert.False(string.IsNullOrEmpty(info.Version));
 
         _settings.Save(DeskApi.QuickOff, "Support Schmoldt IT");
@@ -356,6 +356,8 @@ public sealed partial class DeskEndpointTests : IAsyncLifetime
 
         var quick = JsonSerializer.Serialize(new QuickResponse("123456789", "mdq_x", 120), DeskApi.Json);
         Assert.Equal("{\"deskId\":\"123456789\",\"attachToken\":\"mdq_x\",\"expiresIfIdle\":120}", quick);
+        // The fixed id of a PC adds two fields, and only then.
+        Assert.Equal("{\"deskId\":\"123456789\",\"attachToken\":\"mdq_x\",\"expiresIfIdle\":120,\"pcId\":true,\"keptDays\":90}", JsonSerializer.Serialize(new QuickResponse("123456789", "mdq_x", 120) { PcId = true, KeptDays = 90 }, DeskApi.Json));
 
         var entry = JsonSerializer.Serialize(new DeskSessionEntry("1", "n", "windows", "quick", DateTimeOffset.UnixEpoch, null, false), DeskApi.Json);
         Assert.Contains("\"deskId\":\"1\"", entry);

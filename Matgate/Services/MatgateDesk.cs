@@ -143,6 +143,9 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
 
     public bool SupportsDevices => true;
 
+    // Whether the agent of a device is connected (the PC's QuickDesk host with the same id is then turned away: 409 id_in_use).
+    public bool IsDeviceOnline(Guid deviceKey) => agents.IsAttached(deviceKey);
+
     public async Task<IReadOnlyList<DeskGroup>> GroupsOfAsync(DeskPerson person, CancellationToken cancellationToken) =>
         (await store.GetGroupsAsync(cancellationToken))
             .Where(group => group.MemberIds.Contains(person.Id))

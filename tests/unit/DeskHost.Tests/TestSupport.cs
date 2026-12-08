@@ -9,6 +9,11 @@ internal static class Setup
     // The agent's screen in test mode: a generated picture, and input reported instead of done - no test moves anyone's mouse.
     [ModuleInitializer]
     public static void ScreenInTestMode() => Environment.SetEnvironmentVariable("MATGATE_AGENT_SCREEN_TEST", "1");
+
+    // Hosts of the tests ask for random ids: this computer's own key (the real machine id) would be the same for all of them, and a second host of a test would be turned away. The tests of the
+    // fixed id give their hosts a key of their own (DeskHostOptions.PcKeyProvider).
+    [ModuleInitializer]
+    public static void NoPcKey() => Environment.SetEnvironmentVariable(Mat.Remote.Contracts.Desk.PcKey.NoKeyVariable, "1");
 }
 
 // What a host sent, in order, for a test to wait for.

@@ -30,4 +30,22 @@ public interface IDeskStore
     IReadOnlyList<AppDevice> LoadAppDevices();
 
     void SaveAppDevices(IReadOnlyList<AppDevice> devices);
+
+    // ---- The fixed Desk-ID of a PC (step 10, feature "pcid") ----
+    // A host that sends its PcKey gets the same id every time, as long as the PC is used at least every 90 days. The library keeps, per PC, the hash of its key (never the key), the id
+    // and the last use; and the hashes of the ids that expired, which are not given again for a year. Both are read once at the start and written as a whole when they change (the same
+    // rules as the rest; the entries are the library's objects, copy them if you keep them). The defaults are for a host program that has not (yet) implemented them: the ids then live
+    // in memory only and are new after a restart - a host program that wants the fixed ids stores both lists.
+
+    IReadOnlyList<DeskPcId> LoadPcIds() => [];
+
+    void SavePcIds(IReadOnlyList<DeskPcId> ids)
+    {
+    }
+
+    IReadOnlyList<DeskRetiredId> LoadRetiredIds() => [];
+
+    void SaveRetiredIds(IReadOnlyList<DeskRetiredId> ids)
+    {
+    }
 }

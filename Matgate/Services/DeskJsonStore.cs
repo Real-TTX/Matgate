@@ -9,6 +9,8 @@ namespace Matgate.Services;
 //   desk-invites.json    the invitations
 //   desk-devices.json    the fixed ids of installed devices
 //   desk-settings.json   QuickDesk on/off/only with an invitation, the name the apps show
+//   desk-pcids.json      the fixed Desk-ID of each PC (step 10): the hash of its key, the id, the last use - never the key itself
+//   desk-retired.json    the hashes of the ids that expired (not given to another PC for a year)
 //   desk-log.json        the journal of desk sessions (the last 500)
 //   app-devices.json     the devices apps were allowed on (only the hash of a token)
 //
@@ -26,6 +28,8 @@ public sealed class DeskJsonStore : IDeskStore, IDeskAudit
     private readonly string _invitesPath;
     private readonly string _devicesPath;
     private readonly string _settingsPath;
+    private readonly string _pcIdsPath;
+    private readonly string _retiredPath;
     private readonly string _logPath;
     private readonly string _appDevicesPath;
     private List<DeskLogEntry>? _log;
@@ -41,6 +45,8 @@ public sealed class DeskJsonStore : IDeskStore, IDeskAudit
         _devicesPath = Path.Combine(dataDirectory, "desk-devices.json");
         _settingsPath = Path.Combine(dataDirectory, "desk-settings.json");
         _logPath = Path.Combine(dataDirectory, "desk-log.json");
+        _pcIdsPath = Path.Combine(dataDirectory, "desk-pcids.json");
+        _retiredPath = Path.Combine(dataDirectory, "desk-retired.json");
         _appDevicesPath = Path.Combine(dataDirectory, "app-devices.json");
     }
 
@@ -55,6 +61,14 @@ public sealed class DeskJsonStore : IDeskStore, IDeskAudit
     public DeskSettings LoadSettings() => Read<DeskSettings>(_settingsPath) ?? new DeskSettings();
 
     public void SaveSettings(DeskSettings settings) => Write(_settingsPath, settings, swallowFailure: true);
+
+    public IReadOnlyList<DeskPcId> LoadPcIds() => Read<List<DeskPcId>>(_pcIdsPath) ?? [];
+
+    public void SavePcIds(IReadOnlyList<DeskPcId> ids) => Write(_pcIdsPath, ids, swallowFailure: true);
+
+    public IReadOnlyList<DeskRetiredId> LoadRetiredIds() => Read<List<DeskRetiredId>>(_retiredPath) ?? [];
+
+    public void SaveRetiredIds(IReadOnlyList<DeskRetiredId> ids) => Write(_retiredPath, ids, swallowFailure: true);
 
     public IReadOnlyList<AppDevice> LoadAppDevices() =>
         File.Exists(_appDevicesPath)

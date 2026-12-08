@@ -64,6 +64,18 @@ public sealed class DeskHostOptions
 
     // Where received files go; by default the person's Downloads folder (DeskFiles.DownloadsFolder). Tests give a folder of their own.
     public Func<string>? DownloadsFolder { get; init; }
+
+    // The fixed Desk-ID of this PC (step 10, docs/thixdesk-plan.md): the host sends the key of this PC for this server (PcKey.Compute) with its registration, and a server with the feature
+    // "pcid" gives it the same id every time (kept 90 days without use) - no file is written for that. Off: a random id that is gone with the connection, as before.
+    public bool UsePcKey { get; init; } = true;
+
+    // Where the key comes from; by default PcKey.Compute(server) (the machine id of this PC). Tests give their own; null from it = no key.
+    public Func<Uri, string?>? PcKeyProvider { get; init; }
+
+    // How long the person has to answer a request for control, and how long a no silences the next one (DeskHandshake).
+    public TimeSpan ControlRequestTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    public TimeSpan ControlRefusedPause { get; init; } = TimeSpan.FromSeconds(10);
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
@@ -87,7 +99,7 @@ public sealed class DeskHost
         CheckServer(options.Server);
         _options = options;
         _clock = options.Clock ?? (() => DateTimeOffset.UtcNow);
-        _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword);
+        _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword) { ControlRequestTimeout = options.ControlRequestTimeout, ControlRefusedPause = options.ControlRefusedPause };
         _handshake.Changed += () => Changed?.Invoke();
         var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
         Policy = new DeskPolicy(options.AllowClipboard, options.AllowFiles, options.AllowAudio);
@@ -113,11 +125,29 @@ public sealed class DeskHost
     // Who is asking or watching, or null.
     public string? Viewer => _handshake.Viewer;
 
+    // What the viewer who is asking or watching wants / has: DeskModes.View (it only looks) or DeskModes.Control; null when nobody. During a session this is the mode that counts right now.
+    public string? ViewerMode => _handshake.ViewerMode;
+
+    // Whether the viewer has been let in (the screen is shared).
+    public bool HasSession => _handshake.HasSession;
+
+    // The viewer has asked for control and the person at the machine is being asked (a window shows the question; see DeskRequest.Kind).
+    public bool ControlRequested => _handshake.ControlRequested;
+
+    // The id is this PC's fixed one (the server gave it for the key; it stays for the next start while the PC is used at least every KeptDays days). False: a random id.
+    public bool IdIsFixed { get; private set; }
+
+    public int? IdKeptDays { get; private set; }
+
     // Why the state is Failed: the server's own word - "quickdesk_off", "invite_required", "invite_unknown" - or a sentence.
     public string? Problem { get; private set; }
 
     // A new password; the one before opens nothing any more.
     public string NewPassword() => _handshake.NewPassword();
+
+    // The person at the machine takes control back ("Nur noch ansehen lassen"): the viewer's input is dropped from now on, what it held down is released, it is told "revoked"; the session stays.
+    // False when the session was not in control.
+    public Task<bool> RevokeControlAsync() => _handshake.RevokeControlAsync();
 
     // The person at the machine ends the session that is open (the red bar's "Beenden"): the screen stops, the viewer hears screen.ended, and this host stays online, free for the next one.
     public Task EndSessionAsync() => _handshake.AbortAsync();
@@ -204,7 +234,7 @@ public sealed class DeskHost
     {
         try
         {
-            var request = new QuickRequest(_options.Name, OsName(), _options.Version, _options.Invite);
+            var request = new QuickRequest(_options.Name, OsName(), _options.Version, _options.Invite, PcKeyForServer());
             using var response = await http.PostAsJsonAsync(Url(DeskApi.QuickPath, https: true), request, DeskApi.Json, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
@@ -214,6 +244,8 @@ public sealed class DeskHost
                 _idleLifetime = TimeSpan.FromSeconds(Math.Clamp(quick.ExpiresIfIdle, 10, 3600));
                 _lastOnline = _clock();
                 DeskId = quick.DeskId;
+                IdIsFixed = quick.PcId;
+                IdKeptDays = quick.KeptDays;
                 Problem = null;
                 Changed?.Invoke();
                 return Registration.Done;
@@ -227,6 +259,8 @@ public sealed class DeskHost
                 return Registration.Refused;
             }
 
+            // 409 id_in_use: this PC's id is connected right now - another program of the same PC (QuickDesk and ThixDesk at once, the installed agent) or a connection the server has not yet
+            // noticed to be dead: Problem says so and the host tries again (the UI says it in words).
             Problem = error;
             return Registration.Retry;
         }
@@ -280,6 +314,16 @@ public sealed class DeskHost
         }
 
         return true;
+    }
+
+    private string? PcKeyForServer()
+    {
+        if (!_options.UsePcKey)
+        {
+            return null;
+        }
+
+        return _options.PcKeyProvider is { } provider ? provider(_options.Server) : PcKey.Compute(_options.Server);
     }
 
     private void Forget()

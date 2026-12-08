@@ -16,7 +16,7 @@ using Xunit;
 namespace Mat.Desk.Server.Tests;
 
 // The library alone, as a server that is not Matgate would use it: AddDeskServer with its own store, journal and people, and MapDeskApi.
-public sealed class DeskServerTests : IAsyncLifetime
+public sealed partial class DeskServerTests : IAsyncLifetime
 {
     private const string Redirect = "http://127.0.0.1:50123/callback";
     private const string DeviceToken = "device-token-of-the-host-program";
@@ -114,7 +114,7 @@ public sealed class DeskServerTests : IAsyncLifetime
     }
 
     // A host on the wire: connected with its quick token, saying hello the way an agent does.
-    private async Task<ClientWebSocket> ConnectHostAsync(string token)
+    private async Task<ClientWebSocket> ConnectHostAsync(string token, bool knowsModes = false)
     {
         var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + token);
@@ -131,6 +131,8 @@ public sealed class DeskServerTests : IAsyncLifetime
                 ["user"] = "kunde",
                 ["os"] = "windows",
                 ["plugins"] = new JsonArray(new JsonObject { ["id"] = "screen", ["kind"] = "screen", ["title"] = "Screen" }),
+                // A program from this version says it knows the modes; an older one says nothing.
+                ["deskFeatures"] = knowsModes ? new JsonArray(DeskApi.HostFeatureViewMode) : null,
             },
         }, CancellationToken.None);
         return socket;
@@ -411,11 +413,11 @@ public sealed class DeskServerTests : IAsyncLifetime
     private static Task SendAsync(ClientWebSocket socket, string op, JsonObject? data = null, string kind = "evt", long id = 0) =>
         AgentWire.SendAsync(socket, new AgentFrame { Kind = kind, Op = op, Id = id, Data = data }, CancellationToken.None);
 
-    private async Task<ClientWebSocket> ConnectViewerAsync(string token, string deskId, string session)
+    private async Task<ClientWebSocket> ConnectViewerAsync(string token, string deskId, string session, string extraQuery = "")
     {
         var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + token);
-        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{_base.Port}{DeskApi.ScreenPath(deskId)}?session={session}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{_base.Port}{DeskApi.ScreenPath(deskId)}?session={session}{extraQuery}"), CancellationToken.None);
         return socket;
     }
 

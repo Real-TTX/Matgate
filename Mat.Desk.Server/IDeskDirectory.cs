@@ -23,6 +23,10 @@ public interface IDeskDirectory
 
     bool SupportsDevices => false;
 
+    // Whether the agent of this installed device (its key, see DeskDeviceOffer.Key) is connected right now. The library asks when a QuickDesk host registers with the fixed id of a
+    // PC (step 10): while the PC's installed agent is connected, a second host with the same id is refused (409 id_in_use).
+    bool IsDeviceOnline(Guid deviceKey) => false;
+
     // The groups this person belongs to.
     Task<IReadOnlyList<DeskGroup>> GroupsOfAsync(DeskPerson person, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DeskGroup>>([]);
 

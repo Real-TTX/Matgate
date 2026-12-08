@@ -6,7 +6,7 @@ namespace Mat.Desk.Server;
 // What the host program (Matgate, MatDesk) tells the library about itself. Set in AddDeskServer.
 public sealed class DeskServerOptions
 {
-    // What the server calls itself in GET /app/api/desk/info: DeskApi.KindMatgate, KindMatDesk or KindMatRemote.
+    // What the server calls itself in GET /app/api/desk/info: DeskApi.KindMatgate or DeskApi.KindMatDesk.
     public string Kind { get; set; } = DeskApi.KindMatgate;
 
     // The name an app shows for this server when the administrator has not set one ("Matgate", "MatDesk").

@@ -57,6 +57,60 @@ public sealed class DeskLogEntry
     // "quick" | "device"
     public string HostKind { get; set; } = "quick";
 
-    // "accepted" | "declined" | "password" | "busy" | "timeout" | "gone" | "none" (no answer: the viewer left first)
+    // "accepted" | "declined" | "password" | "busy" | "timeout" | "gone" | "view_unsupported" | "none" (no answer: the viewer left first)
     public string Outcome { get; set; } = "none";
+
+    // The mode the session started in (DeskModes.View / DeskModes.Control); null in a line from before the modes existed. Neither this nor ControlGranted is written when it is the default,
+    // so that a line written before and a line written now look the same unless a mode was involved.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; set; }
+
+    // The viewer got control during a session that started in "view" (and may have lost it again).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ControlGranted { get; set; }
+}
+
+// The fixed Desk-ID of a PC (step 10), as the server keeps it: only the hash of the PC's key (PcKey.Hash), never the key. "LastUsed": the last time a host of this PC registered or
+// connected or a viewer connected to it - 90 days after that without any, the id expires (DeskRegistry.Cleanup).
+public sealed class DeskPcId
+{
+    public string KeyHash { get; set; } = "";
+
+    public string DeskId { get; set; } = "";
+
+    public DateTimeOffset Created { get; set; }
+
+    public DateTimeOffset LastUsed { get; set; }
+
+    // The last use that was written to the store (writing at most once an hour for a use that only repeats).
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal DateTimeOffset Saved { get; set; }
+}
+
+// An id that expired (step 10): the hash of it (PcKey.HashId) and when - it is not given to another PC for a year (DeskApi.IdBarTime).
+public sealed class DeskRetiredId
+{
+    public string IdHash { get; set; } = "";
+
+    public DateTimeOffset Retired { get; set; }
+}
+
+// A session that is running (or waiting for the answer of the host) right now, for the pages of the host program. Mode is null until the host said yes.
+public sealed class DeskActiveSession
+{
+    public string DeskId { get; internal set; } = "";
+
+    public string HostName { get; internal set; } = "";
+
+    public string Viewer { get; internal set; } = "";
+
+    public DateTimeOffset Started { get; internal set; }
+
+    public string? Mode { get; internal set; }
+
+    // The mode the session was let in with (the first one set).
+    public string? StartMode { get; internal set; }
+
+    // Control was granted during a session that began in "view".
+    public bool ControlGranted { get; internal set; }
 }

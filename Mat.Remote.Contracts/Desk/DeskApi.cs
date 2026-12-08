@@ -3,17 +3,16 @@ using System.Text.Json.Serialization;
 
 namespace Mat.Remote.Contracts.Desk;
 
-// The Desk-API v1: what a server must offer to be a desk server (Matgate, MatDesk, MatRemote), and what ThixDesk, QuickDesk and
+// The Desk-API v1: what a server must offer to be a desk server (Matgate, MatDesk), and what ThixDesk, QuickDesk and
 // the browser speak to it. The paths, the names and the tokens' prefixes are fixed here; the shapes are the records of this folder.
 public static class DeskApi
 {
     // GET /app/api/desk/info says it: an app refuses a server that says less than this.
     public const int Version = 1;
 
-    // What the server is. MatRemote is the remote-maintenance part of Matgate (docs/thixdesk-plan.md).
+    // What the server is: only these two exist (docs/thixdesk-plan.md).
     public const string KindMatgate = "matgate";
     public const string KindMatDesk = "matdesk";
-    public const string KindMatRemote = "matremote";
 
     public const string InfoPath = "/app/api/desk/info";
     public const string QuickPath = "/api/desk/quick";
@@ -57,7 +56,25 @@ public static class DeskApi
     // service only when its directory supports devices; an app offers "Unbeaufsichtigter Zugriff" only for such a server.
     public const string FeatureUnattended = "unattended";
 
-    public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles, FeatureH264];
+    // "viewmode" (docs/thixdesk-plan.md, step 10): a viewer connects to "view" (watch only) or "control" (the default); the server drops a watching viewer's
+    // input, a viewer in the running session may ask for control (desk.requestControl) and the host may take it back. A viewer offers the choice only when this is
+    // listed, and asks a host for "view" only when that host can do it (DeskSessionEntry.ViewMode, or the answer "view_unsupported").
+    public const string FeatureViewMode = "viewmode";
+
+    // "pcid" (step 10): a host that sends its PcKey with POST /api/desk/quick gets one fixed Desk-ID per PC from the server (kept 90 days without use).
+    public const string FeaturePcId = "pcid";
+
+    public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles, FeatureH264, FeatureViewMode, FeaturePcId];
+
+    // What an agent that is a desk host says about itself in its hello (the key "deskFeatures"): "viewmode" = it knows the modes (desk.hello carries "mode",
+    // the host enforces watching, it takes desk.requestControl). The server asks a host without it for "control" only.
+    public const string HostFeatureViewMode = "viewmode";
+
+    // How long a Desk-ID that nobody used (a host registering or connecting, a viewer connecting) is kept for its PC, and how long an expired one is not given to
+    // another PC.
+    public static readonly TimeSpan IdKeepTime = TimeSpan.FromDays(90);
+
+    public static readonly TimeSpan IdBarTime = TimeSpan.FromDays(365);
 
     // An invitation's code: four characters of the alphabet below (no 0/O/1/I/L - read aloud and typed in by hand).
     public const string InviteAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";

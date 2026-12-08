@@ -14,6 +14,10 @@ namespace Matgate.Agent.Desk;
 //    of the machine's clipboard never go (the desk wire has no way to read them), and a viewer cannot put files on the clipboard either;
 //  - the machine's sound, when the viewer asks for it;
 //  - files the viewer sends: into the Downloads folder (DeskFiles), never anywhere else, never replacing a file.
+// The mode of the session (step 10): in "view" the gate drops everything that would reach the machine - mouse, keys, Ctrl+Alt+Del, clipboard, files, controller, microphone, windows, and
+// the fields of a screen.config that change the machine's resolution (ViewOnly) -, whatever the viewer shows and whatever the server lets through. Picture and sound go. A request for
+// control and taking it back are the handshake's (DeskHandshake); when control is taken back what the viewer held down is released.
+//
 // Each of these is only done when the person at the machine allows it (DeskPolicy, changeable at any time), is shown to that person as a notice
 // (DeskNotice) and is told to the viewer (DeskSessionFeatures), so the viewer's switches follow what the host really does.
 public sealed class DeskGate : IAgentPlugin
@@ -52,11 +56,18 @@ public sealed class DeskGate : IAgentPlugin
             }
         };
         _policy.Changed += () => _ = PolicyChangedAsync();
+        // Control taken back: what the viewer held down (a key, a mouse button) is released, uploads in progress are dropped.
+        _handshake.ControlRevoked = ControlRevokedAsync;
     }
 
     public DeskPolicy Policy => _policy;
 
-    public void Describe(JsonArray plugins, JsonObject hello) => _screen.Describe(plugins, hello);
+    public void Describe(JsonArray plugins, JsonObject hello)
+    {
+        _screen.Describe(plugins, hello);
+        // A server asks this host for the mode "view" only when it says it knows it (an older host would let a watcher steer).
+        hello["deskFeatures"] = new JsonArray(DeskApi.HostFeatureViewMode);
+    }
 
     public bool Answers(string op) => _screen.Answers(op);
 
@@ -69,6 +80,17 @@ public sealed class DeskGate : IAgentPlugin
         }
 
         _send = send;
+        if (request.Op == "screen.open" && request.Data is { } open)
+        {
+            // The gate holds the session to its mode itself; the screen is not told (it would hold it to "view" for good, also after control is granted).
+            if (_handshake.IsViewOnly(session))
+            {
+                ViewOnly.TameOpen(open);
+            }
+
+            open.Remove("viewOnly");
+        }
+
         var answer = await _screen.AnswerAsync(request, Guard(send), cancellationToken);
         if (request.Op == "screen.open" && session is not null)
         {
@@ -95,6 +117,20 @@ public sealed class DeskGate : IAgentPlugin
             return;
         }
 
+        if (_handshake.IsViewOnly(session))
+        {
+            // Watching: only what leaves the machine as it is.
+            if (!ViewOnly.Allows(frame.Op))
+            {
+                return;
+            }
+
+            if (frame.Data is { } config)
+            {
+                ViewOnly.Tame(config);
+            }
+        }
+
         try
         {
             if (!await FromViewerAsync(frame, session!, send))
@@ -117,6 +153,27 @@ public sealed class DeskGate : IAgentPlugin
         _files.DiscardAll();
         StopSound();
         _screen.Detached(Guard(send));
+    }
+
+    // The person took control back: whatever the viewer held down on the machine is let go, what it was sending (files, a picture for the clipboard) is dropped.
+    private async Task ControlRevokedAsync(string session)
+    {
+        _files.DiscardAll();
+        lock (_imageUploads)
+        {
+            _imageUploads.Clear();
+        }
+
+        if (_send is { } send)
+        {
+            try
+            {
+                await _screen.EventAsync(new AgentFrame { Kind = "evt", Op = "screen.input", Data = new JsonObject { ["session"] = session, ["t"] = "r" } }, Guard(send));
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.Net.WebSockets.WebSocketException or ObjectDisposedException)
+            {
+            }
+        }
     }
 
     // ---- what a viewer sends
