@@ -411,7 +411,7 @@ Umgesetzt im Repo [Real-TTX/ThixDesk](https://github.com/Real-TTX/ThixDesk) (Bra
 2. **Zwischenablage** und **Ton** in Desk-Sitzungen (Agent kann es schon; Betrachterseite aus ThixGate).
 3. **Unbeaufsichtigter Zugriff** in ThixDesk: installiert den Matgate-Agent als Dienst mit `MatgateUrl`, Gerät wird
    einem Benutzer/einer Gruppe auf dem Server zugeordnet; feste Desk-ID.
-4. **ThixGate**: Verbindungstyp „Desk“ (Desk-ID @ Konto) mit demselben Betrachter.
+4. **ThixGate**: Verbindungstyp „Desk“ (Desk-ID @ Konto) mit demselben Betrachter. – **erledigt (ThixGate, PR [Real-TTX/ThixGate#3](https://github.com/Real-TTX/ThixGate/pull/3), 8.12.2026)**: Submodul auf main (Mat.Remote.Contracts), die Sitzung ist der Desk-Modus von `MatgateScreen` (gleiche Leitung und Tiles, `ScreenTiles.Unpack`, plus Handshake `desk.hello/auth/password/accepted/denied`), Anmeldung als `client_id=thixdesk` (die Desk-API nimmt kein anderes Token) über die gemeinsame PKCE-Anmeldung, eigene Seite „Desk“ für die Konten; ohne Zwischenablage, Ton und H.264 (Punkte 1 und 2). Ende zu Ende gegen Matgate nativ und echte Agenten im Desk-Modus (Testmodus). Nicht geprüft: macOS (nur CI) und die echte Bildschirmaufnahme des Agenten (in der Sitzung des Testrechners „could not do this“).
 5. **Dateien senden** (Agent-Dateiplugin, nur ein Ziel-Ordner „Downloads“, nur während der Sitzung).
 6. ThixCloud `desk` 1.24.0, ThixLauncher-Katalog (`docs/catalog.json`), Store-Seite, Website-Tab.
 7. Direkte Verbindung im selben Netz (LAN), wenn Host und Betrachter sich sehen – später.
