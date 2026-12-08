@@ -4,7 +4,7 @@
        tries, the lock, the invitation, the question, bye), the gate in front of the screen, the screen in test mode as tiles, and a desk host against
        Matgate's real server side (DeskRelay on a real listener) with a fake viewer.
 
-       The agent and Matgate both carry AgentWire, so Matgate is reached through the extern alias MatgateServer.
+       The agent and Matgate (Mat.Desk.Server) both carry AgentWire, so Matgate is reached through the extern alias MatgateServer.
 
          dotnet test tests/unit/DeskHost.Tests -->
   <PropertyGroup>
@@ -21,6 +21,8 @@
     <ProjectReference Include="..\..\..\agent\Mat.Agent\Mat.Agent.csproj" />
     <ProjectReference Include="..\..\..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
     <ProjectReference Include="..\..\..\Matgate\Matgate.csproj" Aliases="MatgateServer" />
+    <!-- AgentWire is in Mat.Desk.Server (Matgate's side) as well as in Mat.Agent: this one is reached through the alias too. -->
+    <ProjectReference Include="..\..\..\Mat.Desk.Server\Mat.Desk.Server.csproj" Aliases="MatgateServer" />
   </ItemGroup>
 
   <ItemGroup>

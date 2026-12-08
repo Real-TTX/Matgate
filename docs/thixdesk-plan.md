@@ -193,7 +193,7 @@ Docker-Image, MatDock-Katalog, Store. Sie hat **nur**:
 
 **Nicht**: RDP/VNC/SSH, Dateien, Datenbanken, Websites, Guacamole, Browser-Farm, Tunnel.
 
-Technik: Die Server-Teile werden aus Matgate in eine Bibliothek **`Mat.Desk.Server`** gezogen (Schritt 7) –
+Technik: Die Server-Teile sind aus Matgate in eine Bibliothek **`Mat.Desk.Server`** gezogen (Schritt 7, erledigt) –
 ID-Vergabe, Einladungen, Attach-Verwaltung (`AgentClient`), Weiterleitung, App-Geräte-Token, Protokoll –
 und von Matgate **und** MatDesk benutzt. Erst ziehen, wenn Desk in Matgate läuft (Schritte 3–6): dann wird
 funktionierender Code verschoben, kein unfertiger.
@@ -444,12 +444,44 @@ Umgesetzt (Matgate-Branch `feature/quickdesk`, ThixDesk-Branch `feature/quickdes
   (Linux-CI), und prüft die Unix-Rechte) – auch die Freigaben „Bildschirmaufnahme“/„Bedienungshilfen“ und der Rahmen auf dem Mac; die echte Bildschirmaufnahme von QuickDesk (diese Sitzung hat keinen Bildschirm: Ende zu Ende
   mit Testbild); SmartScreen/Gatekeeper (keine Signatur, s. „Offen“); das Herunterladen von GitHub (die Release `quickdesk-latest` gibt es noch nicht).
 
-### Schritt 7 – `Mat.Desk.Server` herauslösen (Matgate, braucht 3, 6)
+### Schritt 7 – `Mat.Desk.Server` herauslösen (Matgate, braucht 3, 6) – **erledigt (Matgate 0.67.1, 8.12.2026)**
 
 - Bibliothek mit `DeskRegistry`, Einladungen, Attach-Verwaltung, Weiterleitung, App-Geräte-Token, Protokoll-Schnittstelle
   (`IDeskAudit`), Speicher-Schnittstelle (`IDeskStore`). Matgate implementiert die Schnittstellen mit seinem JSON-Store.
 - Gespeicherte Daten von Matgate bleiben unverändert lesbar.
 - **Fertig wenn:** alle Matgate-Tests grün, ThixDesk gegen Matgate unverändert.
+
+Umgesetzt als reiner Umbau, ohne Verhaltensänderung (Branch `feature/desk-server`): dieselben Endpunkte an denselben Adressen, dieselben Dateien im selben Format,
+dieselben Meldungen, Zahlen und Ratenbremsen. Nur die Version (0.67.1) ist neu.
+
+- **`Mat.Desk.Server/`** (neues Projekt neben `Mat.Remote.Contracts`, net10.0 mit dem ASP.NET-Framework, verweist nur auf die Verträge; in `Matgate.slnx`, im Dockerfile):
+  - **Namespace `Mat.Desk.Server`:** `DeskRegistry` (+ `QuickHost`: ID-Vergabe, Ablauf nach 2 min, Einladungen, feste IDs der Geräte, wer was sieht, ein Betrachter je Host),
+    `DeskService` (Betrachter-Anmeldung, Listen, Auflösen einer ID, Einladung anlegen, `Info`), `DeskRelay` (die beiden Sockets, Handshake), `AppDeviceStore` + `AppDevice`
+    (App-Geräte-Token `mgd_…`, PKCE, Einmal-Codes), `QuickDeskFiles` + `ZipFolderRename` (die QuickDesk-Datei, umbenannt), `DeskQuickLimiter` + `DeskDownloadLimiter` (Ratenbremsen),
+    `DeskSettingsStore`, die Modelle `DeskInvite`, `DeskSettings`, `DeskLogEntry`.
+  - **Namespace `Matgate.Agent` bleibt** für die Leitung zu den Agenten, weil `AgentWire.cs` auch in den Agenten hineinkompiliert wird (`agent/Mat.Agent` verlinkt jetzt
+    `Mat.Desk.Server/Wire/AgentWire.cs`) und Matgates übriger Agent-Code (Dateien, Terminals, Tunnel) die Typen so nennt: `AgentWire`, `AgentFrame`, `AgentLink` (die Attach-Verwaltung: eine
+    Verbindung, die der Host selbst aufgemacht hat; `ConnectAsync` nimmt jetzt Host, Port, Token statt Matgates `ServerEndpoint`), `AgentHello`, die Listener, `ScreenOps`.
+    `AgentClientPool` (Verbindungen je Matgate-Verbindung) bleibt in Matgate.
+  - **Die drei Schnittstellen, die der Host (Matgate, später MatDesk) beantwortet:** `IDeskStore` (Einladungen, feste IDs der Geräte, Einstellungen, App-Geräte – lesen beim Start, schreiben als Ganzes),
+    `IDeskAudit` (`Record`, `Recent` – das Protokoll; wie viele es behält, entscheidet der Host), `IDeskDirectory` (Personen nach ID, die installierten Geräte, die eine Person sehen/benutzen darf –
+    Matgates Benutzer, Rechte und Agent-Verbindungen; `DeskPerson`, `DeskDeviceOffer`, `DeskDeviceAccess`).
+  - **`DeskEndpoints`:** `services.AddDeskServer(options => …)` (Dienste; `DeskServerOptions`: `Kind`, `DefaultName`, `Version`, `ClientAddress`, `PublicAddress`, `AttachAgent` für das Token eines
+    installierten Agenten an `/api/desk/attach`) und `app.MapDeskApi()` (info, quick, attach, sessions, invites, screen, Download der QuickDesk-Datei). Nicht darin: die Seite „QuickDesk erstellen“,
+    das Einstellungsformular und die App-Anmeldung (`/app/authorize`, `/app/api/token`) – das sind Sache des Hosts (er hat Anmeldung, Aussehen und Sprache).
+- **Matgate:** `Services/DeskJsonStore` (`IDeskStore` + `IDeskAudit`: `desk-invites.json`, `desk-devices.json`, `desk-settings.json`, `desk-log.json` – die letzten 500 –, `app-devices.json`, dasselbe Format und dieselben
+  Regeln wie vorher: eine kaputte Desk-Datei ist leer, eine kaputte `app-devices.json` ein Fehler), `Services/MatgateDesk` (`AddMatgateDesk`, die Liste der zugelassenen Apps `AppClients.Allowed`,
+  `MatgateDeskDirectory`), `Web/EndpointMapping.Desk.cs` ruft `MapDeskApi()` und hat nur noch Einstellungsformular und Seite.
+- **Quelle der QuickDesk-Datei:** `MATGATE_QUICKDESK_URL`, `MATGATE_QUICKDESK_CACHE_SECONDS` und `MATGATE_DATA_DIR` heißen unverändert so (Verhalten gleich); MatDesk braucht dafür später einen eigenen Weg (Einstellung statt Umgebung) –
+  gehört zu Schritt 8.
+- **Tests:** `Desk.Tests` (66: die alten 57 mit angepasstem Aufbau, dazu 9 für die Daten im alten Format – `OldFormat/*.json` wurden von der Version vor dem Umbau geschrieben und werden gelesen, unverändert
+  zurückgeschrieben und weitergeführt), neu `DeskServer.Tests` (9: die Bibliothek allein, ohne Matgate, mit Speicher und Personen im Arbeitsspeicher und `MapDeskApi` auf einem echten Listener – so wird MatDesk sie benutzen),
+  `DeskHost.Tests` (49) und `Access.Tests` (94) unverändert grün.
+- **Ende zu Ende** (Matgate nativ aus diesem Zweig, `matgate-agent desk` im Testmodus als Host, ThixDesk und ThixGate unverändert auf `origin/dev`): ThixDesk (Anmeldung, wartender Host, falsches Kennwort,
+  Nachfrage, Bild, Maus/Taste, ein zweiter Host sagt nein) und **QuickDesk** (das veröffentlichte `QuickDesk.exe` vom Server umbenannt geladen, gestartet, in „Wartende Sitzungen“, Ablehnen, Zulassen, Bild)
+  und ThixGate („Desk“-Verbindung) bestanden; die Anmeldung von ThixGate als `thixgate` ebenfalls (die Bibliothek und die Sitzungen dort brauchen das Testdesktop-Gerüst mit Docker und sind nicht gelaufen).
+- **Nicht geprüft:** der Docker-Build (kein Docker auf diesem Rechner; das Dockerfile kopiert das neue Projekt), die Seiten im Browser (nur gebaut), macOS, `tests/agent-linux.js`; `KeyBar.Tests` baut nicht (es verlinkt
+  `MatgateUser.cs` ohne `Matgate.Services`; weder die Datei noch das Testprojekt noch `AccessResolver.cs` sind in diesem Zweig geändert).
 
 ### Schritt 8 – MatDesk (braucht 7)
 

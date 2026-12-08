@@ -1,49 +1,31 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using Matgate.Models;
 
-namespace Matgate.Services;
+namespace Mat.Desk.Server;
 
-// The devices apps were allowed on (app-devices.json) and the sign-ins under way. An app signs in the way a
+// The devices apps were allowed on (kept in the IDeskStore) and the sign-ins under way. An app signs in the way a
 // desktop app does with OAuth: it opens /app/authorize in the browser, the user signs in as always (password, second
-// factor, MatIdentity, Entra) and allows the device; Matgate sends a one-time code back to the app's own address on
+// factor, MatIdentity, Entra) and allows the device; the server sends a one-time code back to the app's own address on
 // this computer (127.0.0.1), and the app trades it - together with the secret only it knows (PKCE) - for its token.
 // Every request of the app reads the device by the token's hash, so the list is kept in memory.
 public sealed class AppDeviceStore
 {
-    // Apps that may ask: ThixGate (the remote manager) and ThixDesk (remote maintenance, the Desk-API v1).
-    public static readonly IReadOnlyDictionary<string, string> Apps = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["thixgate"] = "ThixGate",
-        ["thixdesk"] = "ThixDesk",
-    };
-
     public const int MaxNameLength = 80;
 
     public const string TokenPrefix = "mgd_";
 
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(2);
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-
     private readonly object _gate = new();
-    private readonly string _path;
+    private readonly IDeskStore _store;
     private readonly ConcurrentDictionary<string, PendingCode> _codes = new(StringComparer.Ordinal);
     private List<AppDevice> _devices;
 
-    public AppDeviceStore(JsonDataStore store)
-        : this(Path.Combine(store.DataDirectory, "app-devices.json"))
+    public AppDeviceStore(IDeskStore store)
     {
-    }
-
-    public AppDeviceStore(string path)
-    {
-        _path = path;
-        _devices = File.Exists(path)
-            ? JsonSerializer.Deserialize<List<AppDevice>>(File.ReadAllText(path), JsonOptions) ?? []
-            : [];
+        _store = store;
+        _devices = [.. store.LoadAppDevices()];
     }
 
     // A sign-in the user allowed, waiting for the app to trade its code.
@@ -222,16 +204,5 @@ public sealed class AppDeviceStore
 
     private static bool IsUnreserved(char character) => char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '~';
 
-    private void Save()
-    {
-        var directory = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var temp = _path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(_devices, JsonOptions));
-        File.Move(temp, _path, overwrite: true);
-    }
+    private void Save() => _store.SaveAppDevices(_devices);
 }

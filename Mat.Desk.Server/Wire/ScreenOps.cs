@@ -1,9 +1,14 @@
+using System.Text.RegularExpressions;
+
 namespace Matgate.Agent;
 
 // Which events of a screen viewer (the browser, ThixDesk) the gateway passes on to the machine, and which it drops. One list for the
 // agent screen in the browser (EndpointMapping.AgentScreen) and for the desk screen (DeskRelay), so they cannot drift apart.
 public static class ScreenOps
 {
+    // What a viewer may call its screen session (the id travels in the address and in every frame).
+    public static readonly Regex SessionIdPattern = new("^[A-Za-z0-9-]{8,64}$", RegexOptions.Compiled);
+
     private static readonly HashSet<string> FromViewer =
     [
         "screen.input", "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.sas", "screen.auth",

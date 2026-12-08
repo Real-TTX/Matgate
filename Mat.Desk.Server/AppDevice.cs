@@ -1,6 +1,6 @@
-namespace Matgate.Models;
+namespace Mat.Desk.Server;
 
-// A device an app (ThixGate) was allowed on: "ThixGate on ANNA-PC" (Account -> Security -> Devices). The app signs
+// A device an app (ThixGate, ThixDesk) was allowed on: "ThixGate on ANNA-PC" (Matgate: Account -> Security -> Devices). The app signs
 // in with a token of its own; Matgate keeps only the token's hash, so a copy of the data directory signs nobody in.
 // Removing the device ends its access at once.
 public sealed class AppDevice

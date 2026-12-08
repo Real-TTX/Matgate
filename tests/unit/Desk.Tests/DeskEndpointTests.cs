@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
+using Mat.Desk.Server;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -43,13 +44,8 @@ public sealed class DeskEndpointTests : IAsyncLifetime
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton<SecretProtector>();
         builder.Services.AddSingleton<JsonDataStore>();
-        builder.Services.AddSingleton<AppDeviceStore>();
-        builder.Services.AddSingleton<DeskRegistry>();
-        builder.Services.AddSingleton<DeskSettingsStore>();
-        builder.Services.AddSingleton<DeskQuickLimiter>();
         builder.Services.AddSingleton<AgentClientPool>();
-        builder.Services.AddSingleton<DeskService>();
-        builder.Services.AddSingleton<DeskRelay>();
+        builder.Services.AddMatgateDesk();
         _app = builder.Build();
         _app.UseWebSockets();
         _app.MapDeskEndpoints();
@@ -344,8 +340,8 @@ public sealed class DeskEndpointTests : IAsyncLifetime
     [Fact]
     public void ThixDesk_is_an_app_that_may_sign_in_and_the_consent_of_the_other_app_is_unchanged()
     {
-        Assert.True(AppDeviceStore.Apps.ContainsKey("thixdesk"));
-        Assert.True(AppDeviceStore.Apps.ContainsKey("thixgate"));
+        Assert.True(AppClients.Allowed.ContainsKey("thixdesk"));
+        Assert.True(AppClients.Allowed.ContainsKey("thixgate"));
         Assert.StartsWith(AppDeviceStore.TokenPrefix, Token(_anna));
     }
 

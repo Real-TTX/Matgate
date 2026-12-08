@@ -1,18 +1,16 @@
 using Mat.Remote.Contracts.Desk;
-using Matgate.Agent;
-using Matgate.Models;
 
-namespace Matgate.Services;
+namespace Mat.Desk.Server;
 
-// The business layer of the Desk-API v1 (docs/thixdesk-plan.md): what the endpoints in Web/EndpointMapping.Desk.cs ask for, so that they
-// only carry requests in and answers out. Who is the viewer, what a host may do, who sees which host, which host a viewer reaches.
+// The business layer of the Desk-API v1 (docs/thixdesk-plan.md): what the ways of DeskEndpoints ask for, so that they only carry requests in and answers out.
+// Who is the viewer, what a host may do, who sees which host, which host a viewer reaches.
 public sealed class DeskService(
-    JsonDataStore store,
     AppDeviceStore devices,
     DeskRegistry registry,
     DeskSettingsStore settings,
     DeskQuickLimiter limiter,
-    AgentClientPool agents)
+    IDeskDirectory directory,
+    DeskServerOptions options)
 {
     // The app that signs in for the Desk-API (client_id of /app/authorize).
     public const string App = "thixdesk";
@@ -44,8 +42,8 @@ public sealed class DeskService(
         var current = settings.Current;
         return new DeskInfo(
             DeskApi.Version,
-            DeskApi.KindMatgate,
-            current.DisplayName.Length > 0 ? current.DisplayName : "Matgate",
+            options.Kind,
+            current.DisplayName.Length > 0 ? current.DisplayName : options.DefaultName,
             version,
             current.QuickDesk != DeskApi.QuickOff,
             DeskApi.Features)
@@ -78,9 +76,9 @@ public sealed class DeskService(
     // The host behind a quick token (the host's socket).
     public QuickHost? HostForToken(string? token) => registry.FindByToken(token);
 
-    // The user and the device of a request's "Authorization: Bearer mgd_..." - nothing for no token, a wrong one, or a user who is gone or
-    // switched off. The same sign-in the app API uses (AppDeviceStore).
-    public async Task<(MatgateUser? User, AppDevice? Device)> ViewerAsync(string? authorization, string address, CancellationToken cancellationToken)
+    // The person of a request's "Authorization: Bearer mgd_..." and the device - nothing for no token, a wrong one, or a person who is gone or
+    // switched off. The same sign-in the host program's app API uses (AppDeviceStore).
+    public async Task<(DeskPerson? Person, AppDevice? Device)> ViewerAsync(string? authorization, string address, CancellationToken cancellationToken)
     {
         const string scheme = "Bearer ";
         if (authorization is null || !authorization.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
@@ -95,37 +93,34 @@ public sealed class DeskService(
             return (null, null);
         }
 
-        var user = await store.FindUserByIdAsync(device.UserId, cancellationToken);
-        if (user is null)
+        var person = await directory.FindPersonAsync(device.UserId, cancellationToken);
+        if (person is null)
         {
             devices.RemoveUser(device.UserId);
             return (null, null);
         }
 
-        if (!user.IsEnabled)
+        if (!person.IsEnabled)
         {
             return (null, null);
         }
 
         devices.Touch(device, address, DateTimeOffset.UtcNow);
-        return (user, device);
+        return (person, device);
     }
 
-    public async Task<IReadOnlyList<DeskSessionEntry>> SessionsAsync(MatgateUser user, CancellationToken cancellationToken)
-    {
-        var servers = await store.GetServersAsync(cancellationToken);
-        return registry.SessionsFor(user, servers, agents);
-    }
+    public async Task<IReadOnlyList<DeskSessionEntry>> SessionsAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        registry.SessionsFor(person, await directory.OnlineDevicesAsync(person, cancellationToken));
 
-    // An invitation of this user, with the downloads that carry it (the server hands the host program out under them: QuickDeskFiles). No invitation (and nothing kept) when the address cannot go into a file name: not https, or too long (the address goes into the name; it is refused here, not when somebody loads it).
-    public (InviteResponse? Invite, QuickDeskFiles.Problem Problem) CreateInvite(MatgateUser user, string? note, Uri publicAddress)
+    // An invitation of this person, with the downloads that carry it (the server hands the host program out under them: QuickDeskFiles). No invitation (and nothing kept) when the address cannot go into a file name: not https, or too long (the address goes into the name; it is refused here, not when somebody loads it).
+    public (InviteResponse? Invite, QuickDeskFiles.Problem Problem) CreateInvite(Guid userId, string? note, Uri publicAddress)
     {
         if (QuickDeskFiles.AddressProblem(publicAddress, new string('A', DeskApi.InviteLength)) is var problem and not QuickDeskFiles.Problem.None)
         {
             return (null, problem);
         }
 
-        var invite = registry.CreateInvite(user.Id, note);
+        var invite = registry.CreateInvite(userId, note);
         return (new InviteResponse(
             invite.Code,
             invite.Note.Length > 0 ? invite.Note : null,
@@ -134,7 +129,7 @@ public sealed class DeskService(
     }
 
     // The invitations of a user that still count, newest first (the page "QuickDesk erstellen").
-    public IReadOnlyList<DeskInvite> InvitesOf(MatgateUser user) => registry.InvitesOf(user.Id);
+    public IReadOnlyList<DeskInvite> InvitesOf(Guid userId) => registry.InvitesOf(userId);
 
     public bool IsInviteValid(string? code) => registry.IsInviteValid(code);
 
@@ -143,7 +138,7 @@ public sealed class DeskService(
 
     // The host a viewer asked for by its id. A QuickDesk host may be reached by anybody signed in who knows its id (the password is the host's to
     // check, and so is the question); a device only by who may connect to it, as in the browser.
-    public async Task<Resolution> ResolveAsync(MatgateUser user, string? deskId, CancellationToken cancellationToken)
+    public async Task<Resolution> ResolveAsync(DeskPerson person, string? deskId, CancellationToken cancellationToken)
     {
         if (DeskApi.ParseId(deskId) is not { } id)
         {
@@ -155,33 +150,18 @@ public sealed class DeskService(
             return new Resolution(new DeskTarget(host.DeskId, host.Name, "quick", hostLink, host.InviteOwnerId, WatchOnly: false), ResolveProblem.None);
         }
 
-        if (registry.DeviceOf(id) is not { } serverId
-            || await store.FindServerByIdAsync(serverId, cancellationToken) is not { Protocol: ServerProtocol.Agent, IsEnabled: true } server)
+        if (registry.DeviceOf(id) is not { } deviceKey)
         {
             return new Resolution(null, ResolveProblem.NotFound);
         }
 
-        var level = AccessResolver.Level(user, server);
-        if (level < AccessLevel.ReadOnly)
+        var access = await directory.OpenDeviceAsync(person, deviceKey, cancellationToken);
+        return access.Problem switch
         {
-            // The same answer as for an id that does not exist: nobody learns which devices there are.
-            return new Resolution(null, ResolveProblem.NotFound);
-        }
-
-        var watchOnly = level == AccessLevel.ReadOnly;
-        if (!watchOnly && !AccessResolver.CanUseAgentTerminal(user, server))
-        {
-            return new Resolution(null, ResolveProblem.Forbidden);
-        }
-
-        try
-        {
-            var link = await agents.GetAsync(server, cancellationToken);
-            return new Resolution(new DeskTarget(id, server.Name.Length > 0 ? server.Name : link.Hello.Name, "device", link, null, watchOnly), ResolveProblem.None);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException)
-        {
-            return new Resolution(null, ResolveProblem.Unreachable, exception.Message);
-        }
+            DeskDeviceProblem.None => new Resolution(new DeskTarget(id, access.Name, "device", access.Link!, null, access.WatchOnly), ResolveProblem.None),
+            DeskDeviceProblem.Forbidden => new Resolution(null, ResolveProblem.Forbidden),
+            DeskDeviceProblem.Unreachable => new Resolution(null, ResolveProblem.Unreachable, access.Message),
+            _ => new Resolution(null, ResolveProblem.NotFound),
+        };
     }
 }

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
+using Mat.Desk.Server;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -179,9 +180,10 @@ internal sealed class Rig : IDisposable
     {
         Folder = Path.Combine(Path.GetTempPath(), "matgate-desk-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Folder);
-        Registry = new DeskRegistry(Folder, () => Now, newId);
-        Settings = new DeskSettingsStore(Folder);
-        Relay = new DeskRelay(Registry, Settings, NullLogger<DeskRelay>.Instance)
+        Store = new DeskJsonStore(Folder);
+        Registry = new DeskRegistry(Store, () => Now, newId);
+        Settings = new DeskSettingsStore(Store);
+        Relay = new DeskRelay(Registry, Settings, Store, new DeskServerOptions(), NullLogger<DeskRelay>.Instance)
         {
             HelloTimeout = helloTimeout ?? TimeSpan.FromSeconds(10),
             AnswerTimeout = answerTimeout ?? TimeSpan.FromSeconds(30),
@@ -192,6 +194,9 @@ internal sealed class Rig : IDisposable
     public string Folder { get; }
 
     public DateTimeOffset Now { get; set; } = Start;
+
+    // Matgate's files for the desk side: the store and the journal are one object.
+    public DeskJsonStore Store { get; }
 
     public DeskRegistry Registry { get; }
 
@@ -234,6 +239,8 @@ internal sealed class Rig : IDisposable
     }
 
     public static DeskViewer Viewer(MatgateUser user) => new(user.Id, user.UserName, user.DisplayName);
+
+    public static DeskPerson Person(MatgateUser user) => MatgateDeskDirectory.PersonOf(user);
 
     public static async Task Until(Func<bool> condition)
     {

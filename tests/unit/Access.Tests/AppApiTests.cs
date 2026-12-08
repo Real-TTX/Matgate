@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
+using Mat.Desk.Server;
 using Matgate.Models;
 using Matgate.Services;
 using Xunit;
@@ -24,7 +25,7 @@ public sealed class AppApiTests : IDisposable
         }
     }
 
-    private AppDeviceStore Store() => new(Path.Combine(_folder, "app-devices.json"));
+    private AppDeviceStore Store() => new(new DeskJsonStore(_folder));
 
     private static (string Verifier, string Challenge) Pkce()
     {

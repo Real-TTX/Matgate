@@ -1,3 +1,4 @@
+using Mat.Desk.Server;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Matgate.Agent;

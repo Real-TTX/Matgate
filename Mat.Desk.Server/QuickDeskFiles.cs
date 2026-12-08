@@ -3,8 +3,9 @@ using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
 
-namespace Matgate.Services;
+namespace Mat.Desk.Server;
 
 // The QuickDesk program and the way it gets to the person who is to be supported (docs/thixdesk-plan.md, step 6).
 //

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
+using Mat.Desk.Server;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -133,19 +134,11 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         }
 
         builder.Services.AddAuthorization();
-        builder.Services.AddHttpClient();
         builder.Services.AddSingleton<SecretProtector>();
         builder.Services.AddSingleton<JsonDataStore>();
-        builder.Services.AddSingleton<AppDeviceStore>();
-        builder.Services.AddSingleton<DeskRegistry>();
-        builder.Services.AddSingleton<DeskSettingsStore>();
-        builder.Services.AddSingleton<DeskQuickLimiter>();
-        builder.Services.AddSingleton<DeskDownloadLimiter>();
         builder.Services.AddSingleton<AgentClientPool>();
-        builder.Services.AddSingleton<QuickDeskFiles>();
         builder.Services.AddSingleton<HtmlViews>();
-        builder.Services.AddSingleton<DeskService>();
-        builder.Services.AddSingleton<DeskRelay>();
+        builder.Services.AddMatgateDesk();
         _app = builder.Build();
         _app.UseWebSockets();
         _app.MapDeskEndpoints();

@@ -1,8 +1,8 @@
 using Mat.Remote.Contracts.Desk;
 
-namespace Matgate.Models;
+namespace Mat.Desk.Server;
 
-// An invitation (desk-invites.json): a supporter makes a short code, and the QuickDesk program that carries it in its name shows up in the
+// An invitation (Matgate: desk-invites.json): a supporter makes a short code, and the QuickDesk program that carries it in its name shows up in the
 // supporter's list at once. It counts seven days.
 public sealed class DeskInvite
 {
@@ -18,7 +18,7 @@ public sealed class DeskInvite
     public DateTimeOffset Expires { get; set; }
 }
 
-// How the server treats QuickDesk and what it calls itself (desk-settings.json): Administration -> Remote maintenance.
+// How the server treats QuickDesk and what it calls itself (Matgate: desk-settings.json): Administration -> Remote maintenance.
 public sealed class DeskSettings
 {
     // DeskApi.QuickOn | QuickInvite | QuickOff. A server that never set it: on.
@@ -37,7 +37,7 @@ public sealed class DeskSettings
     }
 }
 
-// One line of the desk journal (desk-log.json): who watched which host, from when to when, and how the person at the machine answered.
+// One line of the desk journal (Matgate: desk-log.json): who watched which host, from when to when, and how the person at the machine answered.
 public sealed class DeskLogEntry
 {
     public string Kind { get; set; } = "Desk session";
@@ -60,6 +60,3 @@ public sealed class DeskLogEntry
     // "accepted" | "declined" | "password" | "busy" | "timeout" | "gone" | "none" (no answer: the viewer left first)
     public string Outcome { get; set; } = "none";
 }
-
-// What Administration -> Remote maintenance shows: the settings and the last sessions (newest first).
-public sealed record DeskAdminData(DeskSettings Settings, IReadOnlyList<DeskLogEntry> Recent);

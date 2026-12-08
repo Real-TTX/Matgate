@@ -15,6 +15,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Xunit;
 using ServerAgents = MatgateServer::Matgate.Agent;
+using ServerDesk = MatgateServer::Mat.Desk.Server;
 using ServerModels = MatgateServer::Matgate.Models;
 using ServerServices = MatgateServer::Matgate.Services;
 using ServerWeb = MatgateServer::Matgate.Web;
@@ -30,9 +31,10 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
     private readonly List<CancellationTokenSource> _stops = [];
     private WebApplication _app = null!;
     private ServerServices.JsonDataStore _store = null!;
-    private ServerServices.AppDeviceStore _devices = null!;
-    private ServerServices.DeskSettingsStore _settings = null!;
-    private ServerServices.DeskRegistry _registry = null!;
+    private ServerDesk.AppDeviceStore _devices = null!;
+    private ServerDesk.DeskSettingsStore _settings = null!;
+    private ServerDesk.IDeskAudit _journal = null!;
+    private ServerDesk.DeskRegistry _registry = null!;
     private Uri _base = null!;
     private ServerModels.MatgateUser _anna = null!;
     private DateTimeOffset _serverNow = new(2026, 12, 8, 9, 0, 0, TimeSpan.Zero);
@@ -47,22 +49,20 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton<ServerServices.SecretProtector>();
         builder.Services.AddSingleton<ServerServices.JsonDataStore>();
-        builder.Services.AddSingleton<ServerServices.AppDeviceStore>();
-        builder.Services.AddSingleton(_ => new ServerServices.DeskRegistry(_folder, () => _serverNow));
-        builder.Services.AddSingleton<ServerServices.DeskSettingsStore>();
-        builder.Services.AddSingleton<ServerServices.DeskQuickLimiter>();
         builder.Services.AddSingleton<ServerAgents.AgentClientPool>();
-        builder.Services.AddSingleton<ServerServices.DeskService>();
-        builder.Services.AddSingleton<ServerAgents.DeskRelay>();
+        // The registry runs on the clock of the test; the rest of the desk side is Matgate's.
+        builder.Services.AddSingleton(_ => new ServerDesk.DeskRegistry(new ServerServices.DeskJsonStore(_folder), () => _serverNow));
+        ServerServices.MatgateDesk.AddMatgateDesk(builder.Services);
         _app = builder.Build();
         _app.UseWebSockets();
         ServerWeb.EndpointMapping.MapDeskEndpoints(_app);
         await _app.StartAsync();
         _base = new Uri(_app.Urls.First());
         _store = _app.Services.GetRequiredService<ServerServices.JsonDataStore>();
-        _devices = _app.Services.GetRequiredService<ServerServices.AppDeviceStore>();
-        _settings = _app.Services.GetRequiredService<ServerServices.DeskSettingsStore>();
-        _registry = _app.Services.GetRequiredService<ServerServices.DeskRegistry>();
+        _devices = _app.Services.GetRequiredService<ServerDesk.AppDeviceStore>();
+        _settings = _app.Services.GetRequiredService<ServerDesk.DeskSettingsStore>();
+        _journal = _app.Services.GetRequiredService<ServerDesk.IDeskAudit>();
+        _registry = _app.Services.GetRequiredService<ServerDesk.DeskRegistry>();
         _anna = new ServerModels.MatgateUser { UserName = "anna", DisplayName = "Anna Meier" };
         await _store.UpdateUsersAsync(users => users.Add(_anna));
     }
@@ -147,8 +147,8 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
 
     private string Token()
     {
-        var verifier = ServerServices.AppDeviceStore.Base64Url(RandomNumberGenerator.GetBytes(32));
-        var challenge = ServerServices.AppDeviceStore.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        var verifier = ServerDesk.AppDeviceStore.Base64Url(RandomNumberGenerator.GetBytes(32));
+        var challenge = ServerDesk.AppDeviceStore.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var now = DateTimeOffset.UtcNow;
         var code = _devices.CreateCode(_anna.Id, "thixdesk", "TEST-PC", Redirect, challenge, now);
         var pending = _devices.RedeemCode(code, verifier, Redirect, now)!;
@@ -253,7 +253,7 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         // The viewer goes: the host is free again for the next one, and the journal has the session.
         await viewer.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
         await Until(() => host.Viewer is null);
-        await Until(() => _settings.Recent(5).Any(entry => entry.Outcome == "accepted"));
+        await Until(() => _journal.Recent(5).Any(entry => entry.Outcome == "accepted"));
     }
 
     [Fact]
@@ -348,7 +348,9 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         var id = running.Host.DeskId;
 
         _registry.Find(id)!.Link!.Dispose();
-        // Before the host tries again, three minutes pass for the server: the id is gone.
+        // The server has noticed that the socket ended (the id's two minutes start then, by the clock of the server) ...
+        await Until(() => _registry.Find(id)!.Link is null);
+        // ... and before the host tries again, three minutes pass for the server: the id is gone.
         _serverNow = _serverNow.AddMinutes(3);
 
         await Until(() => running.Host.DeskId is { } now && now != id && running.Host.State == DeskState.Online);

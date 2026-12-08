@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 
-namespace Matgate.Services;
+namespace Mat.Desk.Server;
 
 // The Mac zip of QuickDesk with its app folder under another name (docs/thixdesk-plan.md, step 6: QuickDesk.app -> QuickDesk_<code>.app).
 //

@@ -1,0 +1,279 @@
+using Mat.Remote.Contracts.Desk;
+using Matgate.Agent;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+
+namespace Mat.Desk.Server;
+
+// The Desk-API v1 (docs/thixdesk-plan.md) as a host program puts it into its web application - Matgate and MatDesk both:
+//
+//   services.AddDeskServer(options => ...)     the services (needs an IDeskStore, an IDeskAudit and an IDeskDirectory)
+//   app.MapDeskApi()                            the ways below (needs app.UseWebSockets())
+//
+// How ThixDesk, QuickDesk and a browser find a desk server, how a host gets an id and connects, how a supporter sees the waiting hosts and reaches
+// one. These only carry requests in and answers out - who may see what, the ids, the invitations and the handshake are in DeskService, DeskRegistry
+// and DeskRelay. What is the host program's own (the pages, the settings form, the sign-in of the apps) is not here.
+//
+//   GET  /app/api/desk/info              anonymous    what this server is
+//   POST /api/desk/quick                 anonymous    a host asks for an id (ten a minute for an address; a setting of the server)
+//   GET  /api/desk/attach                WebSocket    the host's connection: Bearer mdq_... (QuickDesk), or an agent's token (DeskServerOptions.AttachAgent)
+//   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this person may see
+//   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
+//   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
+//   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
+public static class DeskEndpoints
+{
+    // The services of the desk side. The host program registers IDeskStore, IDeskAudit and IDeskDirectory itself; anything it registered for one of the
+    // services here (a registry with the clock of a test) is kept.
+    public static IServiceCollection AddDeskServer(this IServiceCollection services, Action<DeskServerOptions>? configure = null)
+    {
+        var options = new DeskServerOptions();
+        configure?.Invoke(options);
+        services.AddSingleton(options);
+        services.AddHttpClient();
+        services.TryAddSingleton<AppDeviceStore>();
+        services.TryAddSingleton(provider => new DeskRegistry(provider.GetRequiredService<IDeskStore>()));
+        services.TryAddSingleton<DeskSettingsStore>();
+        services.TryAddSingleton(_ => new DeskQuickLimiter());
+        services.TryAddSingleton(_ => new DeskDownloadLimiter());
+        services.TryAddSingleton<QuickDeskFiles>();
+        services.TryAddSingleton<DeskService>();
+        services.TryAddSingleton<DeskRelay>();
+        return services;
+    }
+
+    // The ways of the Desk-API. Not here: the page "QuickDesk erstellen", the settings form - those are the host program's.
+    public static IEndpointRouteBuilder MapDeskApi(this IEndpointRouteBuilder app)
+    {
+        app.MapGet(DeskApi.InfoPath, Info).AllowAnonymous();
+        app.MapPost(DeskApi.QuickPath, QuickAsync).AllowAnonymous();
+        app.Map(DeskApi.AttachPath, AttachAsync).AllowAnonymous();
+        app.MapGet(DeskApi.SessionsPath, SessionsAsync).AllowAnonymous();
+        app.MapPost(DeskApi.InvitesPath, InviteAsync).AllowAnonymous();
+        app.Map("/app/api/desk/{deskId}/screen", ScreenAsync).AllowAnonymous();
+        app.MapGet("/desk/quick/{invite}/{system}", QuickDownloadAsync).AllowAnonymous();
+        return app;
+    }
+
+    // The QuickDesk program, renamed for this server and the invitation (QuickDeskFiles). Anonymous: the person who is to be supported has no account - the invitation's
+    // code is what lets them have it (the program itself is public anyway).
+    private static async Task<IResult> QuickDownloadAsync(string invite, string system, HttpContext context, DeskService desk, QuickDeskFiles files, DeskDownloadLimiter limiter, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var log = loggers.CreateLogger("Matgate.Desk");
+        var address = options.ClientAddress(context);
+
+        // Every request counts, a good code as much as a wrong one, before anything else: the answer must not tell a known invitation from an unknown one to somebody who is
+        // trying codes (DeskDownloadLimiter).
+        if (!limiter.TryAcquire(address))
+        {
+            log.LogWarning("Too many QuickDesk downloads from {Address}.", address);
+            context.Response.Headers.RetryAfter = "60";
+            return Results.Text("Too many requests. Try again in a minute.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status429TooManyRequests);
+        }
+
+        if (!desk.QuickDeskAllowed)
+        {
+            return Results.Text("QuickDesk is switched off on this server.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status403Forbidden);
+        }
+
+        if (!desk.IsInviteValid(invite))
+        {
+            await Task.Delay(300, context.RequestAborted);
+            return Results.Text("This invitation is unknown or has run out. Ask your support for a new link.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status404NotFound);
+        }
+
+        var result = await files.GetAsync(system.ToLowerInvariant(), options.PublicAddress(context), DeskRegistry.NormalizeInvite(invite), context.RequestAborted);
+        switch (result.Problem)
+        {
+            case QuickDeskFiles.Problem.UnknownSystem:
+                return Results.Text("Unknown system. Use windows, macos or macos-x64.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status404NotFound);
+            case QuickDeskFiles.Problem.NameTooLong:
+                return Results.Text("This server's address is too long for the name of a QuickDesk file.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+            case QuickDeskFiles.Problem.NotHttps:
+                return Results.Text("QuickDesk needs the https address of this server (MAT_PUBLIC_URL).", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+            case QuickDeskFiles.Problem.NotAvailable:
+                log.LogWarning("QuickDesk for {System} was asked for, but the release is not available (feed {Feed}).", system, QuickDeskFiles.Feed);
+                return Results.Text("QuickDesk is not available on this server right now.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var download = result.Download!;
+        log.LogInformation("QuickDesk {Version} for {System} handed out as {File} (invitation {Invite}) to {Address}.", download.Version, system, download.FileName, DeskRegistry.NormalizeInvite(invite), address);
+        // The file goes out from the data folder (a Windows file as it is, the Mac zip written renamed on the way): nothing is held in memory.
+        return download.Rename is null
+            ? Results.File(System.IO.Path.GetFullPath(download.Path), download.ContentType, download.FileName)
+            : Results.Stream(output => download.WriteAsync(output, context.RequestAborted), download.ContentType, download.FileName);
+    }
+
+    private static IResult Info(DeskService desk, DeskServerOptions options) =>
+        Results.Json(desk.Info(options.Version()), DeskApi.Json);
+
+    private static async Task<IResult> QuickAsync(HttpContext context, DeskService desk, DeskServerOptions options)
+    {
+        QuickRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<QuickRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        if (body is null)
+        {
+            return Results.Json(new { error = "bad_request" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var result = desk.RegisterQuick(body, options.ClientAddress(context));
+        return result.Outcome switch
+        {
+            DeskService.QuickOutcome.Registered => Results.Json(result.Response, DeskApi.Json),
+            DeskService.QuickOutcome.TooManyRequests => Results.Json(new { error = "too_many_requests" }, statusCode: StatusCodes.Status429TooManyRequests),
+            DeskService.QuickOutcome.Full => Results.Json(new { error = "too_many_hosts" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+            DeskService.QuickOutcome.Off => Results.Json(new { error = "quickdesk_off" }, statusCode: StatusCodes.Status403Forbidden),
+            DeskService.QuickOutcome.InviteRequired => Results.Json(new { error = "invite_required" }, statusCode: StatusCodes.Status403Forbidden),
+            _ => Results.Json(new { error = "invite_unknown" }, statusCode: StatusCodes.Status403Forbidden),
+        };
+    }
+
+    // The host's socket. A quick token (mdq_...) is the key of a QuickDesk host; anything else is an agent's token - the same connection as
+    // /api/agent/attach, which is what an installed agent with the server's address uses (the host program's AttachAgent).
+    private static async Task AttachAsync(HttpContext context, DeskService desk, DeskRelay relay, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var header = context.Request.Headers.Authorization.ToString();
+        var token = header.StartsWith("Bearer ", StringComparison.Ordinal) ? header[7..].Trim() : "";
+        if (!token.StartsWith(DeskApi.QuickTokenPrefix, StringComparison.Ordinal))
+        {
+            if (options.AttachAgent is { } attachAgent)
+            {
+                await attachAgent(context);
+            }
+            else
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            }
+
+            return;
+        }
+
+        if (desk.HostForToken(token) is not { } host)
+        {
+            loggers.CreateLogger("Matgate.Desk").LogWarning("A desk host with an unknown token tried to connect from {Address}.", options.ClientAddress(context));
+            await Task.Delay(500, context.RequestAborted);
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        await relay.ServeHostAsync(socket, host, context.RequestAborted);
+    }
+
+    private static async Task<IResult> SessionsAsync(HttpContext context, DeskService desk, DeskServerOptions options)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(await desk.SessionsAsync(person, context.RequestAborted), DeskApi.Json);
+    }
+
+    private static async Task<IResult> InviteAsync(HttpContext context, DeskService desk, DeskServerOptions options)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        InviteRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<InviteRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        var (created, problem) = desk.CreateInvite(person.Id, body?.Note, options.PublicAddress(context));
+        return created is null
+            ? Results.Json(new { error = problem == QuickDeskFiles.Problem.NotHttps ? "address_not_https" : "address_too_long" }, statusCode: StatusCodes.Status400BadRequest)
+            : Results.Json(created, DeskApi.Json);
+    }
+
+    // The screen of a host for an app. The sign-in is the app's token alone (no cookie counts here); the handshake with the host - the password
+    // and the question at the machine - passes through as it is (DeskRelay).
+    private static async Task ScreenAsync(string deskId, HttpContext context, DeskService desk, DeskRelay relay, DeskServerOptions options)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var query = context.Request.Query;
+        var session = query["session"].ToString();
+        if (session.Length == 0)
+        {
+            session = "d" + Guid.NewGuid().ToString("N");
+        }
+
+        var picture = query["picture"].ToString();
+        if (picture.Length == 0)
+        {
+            picture = DeskApi.PictureTiles;
+        }
+
+        if (!ScreenOps.SessionIdPattern.IsMatch(session) || picture is not (DeskApi.PictureTiles or DeskApi.PictureH264))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var resolution = await desk.ResolveAsync(person, deskId, context.RequestAborted);
+        if (resolution.Target is not { } target)
+        {
+            context.Response.StatusCode = resolution.Problem switch
+            {
+                DeskService.ResolveProblem.Forbidden => StatusCodes.Status403Forbidden,
+                DeskService.ResolveProblem.Unreachable => StatusCodes.Status502BadGateway,
+                _ => StatusCodes.Status404NotFound,
+            };
+            return;
+        }
+
+        var request = new DeskScreenRequest(
+            session,
+            picture,
+            query["quality"].ToString() is { Length: > 0 and <= 16 } quality ? quality : "auto",
+            query["resolution"].ToString() is { Length: > 0 and <= 16 } resolution2 ? resolution2 : "native",
+            int.TryParse(query["monitor"], out var monitor) ? monitor : 0,
+            int.TryParse(query["maxWidth"], out var maxWidth) ? maxWidth : 2560,
+            int.TryParse(query["fitWidth"], out var fitWidth) ? Math.Clamp(fitWidth, 0, 16384) : 0,
+            int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0);
+        var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName);
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);
+    }
+}

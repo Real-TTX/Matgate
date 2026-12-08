@@ -1,0 +1,12 @@
+[
+  {
+    "id": "2096c037-ec09-4870-aed3-f50c29bbf0f6",
+    "userId": "11111111-2222-3333-4444-555555555555",
+    "app": "thixdesk",
+    "name": "ANNA-PC",
+    "tokenHash": "b52fc7b25d7fec0b40d6f56bd020c9835940fa351c2a12d6146fe63ca02d0929",
+    "createdAt": "2026-12-07T12:00:00+00:00",
+    "lastUsedAt": "2026-12-07T12:00:00+00:00",
+    "lastAddress": "10.0.0.7"
+  }
+]

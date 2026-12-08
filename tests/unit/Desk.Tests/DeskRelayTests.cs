@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
+using Mat.Desk.Server;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -78,7 +79,7 @@ public sealed class DeskRelayTests
         Assert.Equal("screen.close", (await hostPeer.ExpectAsync("screen.close")).Op);
         Assert.Equal(DeskOps.Bye, (await hostPeer.NextAsync())!.Op);
 
-        var entry = Assert.Single(rig.Settings.Recent(10));
+        var entry = Assert.Single(rig.Store.Recent(10));
         Assert.Equal(("accepted", host.DeskId, "anna", "quick"), (entry.Outcome, entry.DeskId, entry.UserName, entry.HostKind));
         Assert.NotNull(entry.Ended);
     }
@@ -122,7 +123,7 @@ public sealed class DeskRelayTests
         // The socket ends, and nothing was opened.
         Assert.True(await viewer.ClosedAsync());
         await serving.WaitAsync(Peer.Wait);
-        Assert.Equal(told, rig.Settings.Recent(1).Single().Outcome);
+        Assert.Equal(told, rig.Store.Recent(1).Single().Outcome);
         Assert.True(rig.Registry.TryBeginViewer(host.DeskId));
     }
 
@@ -145,7 +146,7 @@ public sealed class DeskRelayTests
         // The first one still gets its answer.
         await hostPeer.SendAsync(DeskOps.Auth, Peer.Data(Session, ("passwordRequired", false)));
         await first.ExpectAsync(DeskOps.Auth);
-        Assert.Contains(rig.Registry.SessionsFor(Rig.User("root", admin: true), [], rig.Agents), entry => entry.Busy);
+        Assert.Contains(rig.Registry.SessionsFor(Rig.Person(Rig.User("root", admin: true)), []), entry => entry.Busy);
     }
 
     [Fact]
@@ -161,7 +162,7 @@ public sealed class DeskRelayTests
         Assert.Equal(DeskDeniedReasons.Timeout, denied.Text("reason"));
         Assert.True(await viewer.ClosedAsync());
         await serving.WaitAsync(Peer.Wait);
-        Assert.Equal(DeskDeniedReasons.Timeout, rig.Settings.Recent(1).Single().Outcome);
+        Assert.Equal(DeskDeniedReasons.Timeout, rig.Store.Recent(1).Single().Outcome);
     }
 
     [Fact]
@@ -178,7 +179,7 @@ public sealed class DeskRelayTests
 
         var bye = await hostPeer.ExpectAsync(DeskOps.Bye);
         Assert.Equal(Session, bye.Text("session"));
-        Assert.Equal("none", rig.Settings.Recent(1).Single().Outcome);
+        Assert.Equal("none", rig.Store.Recent(1).Single().Outcome);
         Assert.True(rig.Registry.TryBeginViewer(host.DeskId));
     }
 
@@ -242,7 +243,7 @@ public sealed class DeskRelayTests
         await viewer.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
         await serving.WaitAsync(Peer.Wait);
         await devicePeer.ExpectAsync("screen.close");
-        var entry = rig.Settings.Recent(1).Single();
+        var entry = rig.Store.Recent(1).Single();
         Assert.Equal(("device", "accepted"), (entry.HostKind, entry.Outcome));
     }
 

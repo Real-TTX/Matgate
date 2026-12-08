@@ -1,14 +1,11 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
-using System.Text.Json;
 using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
-using Matgate.Models;
 
-namespace Matgate.Services;
+namespace Mat.Desk.Server;
 
 // A host that registered itself with POST /api/desk/quick: QuickDesk, or ThixDesk sharing "this PC". Lives in memory only - its id
-// is good as long as it is connected and for two minutes after (a restart of Matgate loses it; the host asks for a new one).
+// is good as long as it is connected and for two minutes after (a restart of the server loses it; the host asks for a new one).
 public sealed class QuickHost
 {
     internal QuickHost(string deskId, string tokenHash, string name, string os, string version, string address, DeskInvite? invite, DateTimeOffset now)
@@ -55,9 +52,9 @@ public sealed class QuickHost
     public bool IsConnected => Link is { IsOpen: true };
 }
 
-// The desk side of Matgate: the ids of hosts, the invitations, who may see what. In memory for hosts (they come and go), in files for what
-// has to outlive a restart: the invitations (desk-invites.json, seven days) and the fixed ids of installed devices (desk-devices.json).
-// Time and the source of the ids are parameters so that a test sets them.
+// The desk side of a server: the ids of hosts, the invitations, who may see what. In memory for hosts (they come and go), in the IDeskStore for what
+// has to outlive a restart: the invitations (seven days) and the fixed ids of installed devices. Time and the source of the ids are parameters so
+// that a test sets them.
 public sealed class DeskRegistry
 {
     // An id without a socket lives this long (a host that reconnects keeps its id).
@@ -70,11 +67,8 @@ public sealed class DeskRegistry
     // Hosts that live at once (connected or within their two minutes). Ids are cheap to ask for, so something has to stop a flood from many addresses.
     public const int MaxHosts = 5000;
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-
     private readonly object _gate = new();
-    private readonly string _invitesPath;
-    private readonly string _devicesPath;
+    private readonly IDeskStore _store;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<string> _newId;
     private readonly Dictionary<string, QuickHost> _hosts = new(StringComparer.Ordinal);
@@ -83,19 +77,14 @@ public sealed class DeskRegistry
     private List<DeskInvite> _invites;
     private Dictionary<Guid, string> _devices;
 
-    public DeskRegistry(JsonDataStore store)
-        : this(store.DataDirectory)
+    // The clock and the source of the ids are parameters so that a test sets them.
+    public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null)
     {
-    }
-
-    public DeskRegistry(string dataDirectory, Func<DateTimeOffset>? clock = null, Func<string>? newId = null)
-    {
-        _invitesPath = Path.Combine(dataDirectory, "desk-invites.json");
-        _devicesPath = Path.Combine(dataDirectory, "desk-devices.json");
+        _store = store;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _newId = newId ?? RandomId;
-        _invites = Read<List<DeskInvite>>(_invitesPath) ?? [];
-        _devices = Read<Dictionary<Guid, string>>(_devicesPath) ?? [];
+        _invites = [.. store.LoadInvites()];
+        _devices = new Dictionary<Guid, string>(store.LoadDeviceIds());
     }
 
     // Why a host got no id.
@@ -292,7 +281,7 @@ public sealed class DeskRegistry
 
     // ---- ids of installed devices
 
-    // The fixed id of an installed device (an agent that Matgate knows as a connection): made when first asked, kept in a file.
+    // The fixed id of an installed device (an agent the host program knows as a connection): made when first asked, kept in the store.
     public string DeviceId(Guid serverId)
     {
         lock (_gate)
@@ -338,42 +327,34 @@ public sealed class DeskRegistry
 
     // ---- who may see what
 
-    // The hosts this user may see in their list: QuickDesk hosts with one of their own invitations (everybody's with the right to see all
-    // sessions - admins have it), and installed devices they may connect to that are online right now.
-    public IReadOnlyList<DeskSessionEntry> SessionsFor(MatgateUser user, IEnumerable<ServerEndpoint> servers, AgentClientPool agents)
+    // The hosts this person may see in their list: QuickDesk hosts with one of their own invitations (everybody's with the right to see all
+    // sessions - admins have it) and the installed devices passed in: the ones they may connect to that are online right now (IDeskDirectory.OnlineDevicesAsync).
+    public IReadOnlyList<DeskSessionEntry> SessionsFor(DeskPerson person, IEnumerable<DeskDeviceOffer> devices)
     {
         var entries = new List<DeskSessionEntry>();
-        var seeAll = SeesAll(user);
         lock (_gate)
         {
             Sweep(_clock());
             foreach (var host in _hosts.Values.Where(host => host.IsConnected))
             {
-                if (seeAll || (host.InviteOwnerId == user.Id))
+                if (person.SeesAllSessions || (host.InviteOwnerId == person.Id))
                 {
                     entries.Add(new DeskSessionEntry(host.DeskId, host.Name, host.Os, "quick", host.Connected ?? host.Created, host.Invite, _watched.Contains(host.DeskId)));
                 }
             }
         }
 
-        foreach (var server in servers.Where(server => server.Protocol == ServerProtocol.Agent && server.IsEnabled))
+        foreach (var device in devices)
         {
-            if (AccessResolver.Level(user, server) < AccessLevel.Connect || agents.AttachedLink(server.Id) is not { } link)
-            {
-                continue;
-            }
-
-            var id = DeviceId(server.Id);
+            var id = DeviceId(device.Key);
             lock (_gate)
             {
-                entries.Add(new DeskSessionEntry(id, server.Name.Length > 0 ? server.Name : link.Hello.Name, OsOf(link.Hello), "device", link.Since, null, _watched.Contains(id)));
+                entries.Add(new DeskSessionEntry(id, device.Name, OsOf(device.Link.Hello), "device", device.Link.Since, null, _watched.Contains(id)));
             }
         }
 
         return [.. entries.OrderBy(entry => entry.Kind).ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)];
     }
-
-    public static bool SeesAll(MatgateUser user) => user.IsAdmin || user.CanSeeAllDesk;
 
     private static string OsOf(AgentHello hello) => hello.Platform switch
     {
@@ -440,130 +421,7 @@ public sealed class DeskRegistry
         return text.Length == 0 ? fallback : text;
     }
 
-    // ---- files
+    private void SaveInvites() => _store.SaveInvites(_invites);
 
-    private static T? Read<T>(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), JsonOptions) : default;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // A file that cannot be read holds nothing: invitations are made again, devices get new ids.
-            return default;
-        }
-    }
-
-    private void SaveInvites() => Write(_invitesPath, _invites);
-
-    private void SaveDevices() => Write(_devicesPath, _devices);
-
-    private static void Write<T>(string path, T value)
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            var temporary = path + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(value, JsonOptions));
-            File.Move(temporary, path, overwrite: true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Kept in memory until the next restart.
-        }
-    }
-}
-
-// POST /api/desk/quick is open to everybody, so it is slowed: ten a minute for an address (the plan's number). A sliding window per address,
-// forgotten when it has gone quiet.
-public sealed class DeskQuickLimiter
-{
-    public const int PerMinute = 10;
-
-    private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _recent = new(StringComparer.Ordinal);
-    private readonly Func<DateTimeOffset> _clock;
-    private readonly int _perMinute;
-
-    public DeskQuickLimiter()
-        : this(null)
-    {
-    }
-
-    public DeskQuickLimiter(Func<DateTimeOffset>? clock)
-        : this(clock, PerMinute)
-    {
-    }
-
-    public DeskQuickLimiter(Func<DateTimeOffset>? clock, int perMinute)
-    {
-        _clock = clock ?? (() => DateTimeOffset.UtcNow);
-        _perMinute = perMinute;
-    }
-
-    // True: this one may go on (and counts).
-    public bool TryAcquire(string address)
-    {
-        var now = _clock();
-        var queue = _recent.GetOrAdd(address, _ => new Queue<DateTimeOffset>());
-        lock (queue)
-        {
-            while (queue.Count > 0 && now - queue.Peek() >= TimeSpan.FromMinutes(1))
-            {
-                queue.Dequeue();
-            }
-
-            if (queue.Count >= _perMinute)
-            {
-                return false;
-            }
-
-            queue.Enqueue(now);
-        }
-
-        // Now and then forget the addresses that went quiet.
-        if (_recent.Count > 1000)
-        {
-            foreach (var pair in _recent.ToList())
-            {
-                lock (pair.Value)
-                {
-                    if (pair.Value.Count == 0 || now - pair.Value.Peek() >= TimeSpan.FromMinutes(1))
-                    {
-                        _recent.TryRemove(pair.Key, out _);
-                    }
-                }
-            }
-        }
-
-        return true;
-    }
-}
-
-// GET /desk/quick/{invite}/{system} is open to everybody too, and it tells a known invitation from an unknown one - so every request counts, whatever the code,
-// before anything is looked at: ten a minute for an address (the same number as for POST /api/desk/quick). Without it a stranger could try the four-character
-// codes until one is alive, and with it sign in as that invitation's host (who then shows up for the supporter as the customer).
-public sealed class DeskDownloadLimiter
-{
-    public const int PerMinute = 10;
-
-    private readonly DeskQuickLimiter _limiter;
-
-    public DeskDownloadLimiter()
-        : this(null)
-    {
-    }
-
-    public DeskDownloadLimiter(Func<DateTimeOffset>? clock)
-    {
-        _limiter = new DeskQuickLimiter(clock, PerMinute);
-    }
-
-    // True: this one may go on (and counts).
-    public bool TryAcquire(string address) => _limiter.TryAcquire(address);
+    private void SaveDevices() => _store.SaveDeviceIds(_devices);
 }

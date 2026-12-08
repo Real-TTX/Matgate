@@ -286,7 +286,7 @@ needed). [→ Agent documentation](agent/README.md)
   against the manifest (sha256, size) once when it is kept in the data folder (`quickdesk/`), and is sent from there; the Mac zip gets its app folder renamed on the way, on the zip's bytes (nothing is unpacked or packed again, nothing is held in memory). The server's own address in the name is
   `MAT_PUBLIC_URL` where it is set, else the address of the request – it must be one the other computer can use (https; a name is shorter than 200 characters).
   Endpoints: GET /app/api/desk/info, POST /api/desk/quick (10 a minute per address), /api/desk/attach,
-  GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen, GET /desk/quick/{invitation}/{system}; the types are in Mat.Remote.Contracts/Desk.
+  GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen, GET /desk/quick/{invitation}/{system}; the types are in Mat.Remote.Contracts/Desk, the server side in the library `Mat.Desk.Server` (`AddDeskServer` and `MapDeskApi` put it into a web application; what is kept goes through `IDeskStore`, the journal through `IDeskAudit`, people and installed devices through `IDeskDirectory` - Matgate answers all three with its data folder, its users and its rights, and MatDesk will with its own). The endpoints stay at the addresses they always had.
 
 ### 🔐 Users & operation
 
@@ -639,7 +639,7 @@ connection, on a **folder** or on **all connections**.
 | SSH | in-process with SSH.NET, shown in xterm.js |
 | Guacamole | Matgate mints short-lived, encrypted auth tokens per launch |
 | Files | in-process **SFTP** (SSH.NET), **FTP** (FluentFTP), **SMB** (SMBLibrary) |
-| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Services/DeskService + DeskRegistry (ids, invitations, who sees what), Services/QuickDeskFiles (the QuickDesk program, renamed), Agent/DeskRelay (the handshake between viewer and host), Web/EndpointMapping.Desk.cs |
+| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Mat.Desk.Server (the server side as a library for Matgate and MatDesk: DeskRegistry ids and invitations, DeskService, DeskRelay the handshake between viewer and host, AppDeviceStore the tokens of apps, QuickDeskFiles the QuickDesk program renamed, the throttles, AgentLink the connection of a host, `MapDeskApi` the ways), Services/DeskJsonStore + MatgateDesk (Matgate's files, users and rights for it), Web/EndpointMapping.Desk.cs (Matgate's pages and settings form) |
 | Agent | one Avalonia program for Windows, Linux and macOS ([details](agent/README.md)) |
 | Browser farm | a small Python control API over a pool of `Xvfb + x11vnc + browser` slots, no Docker socket |
 | Storage | JSON files; passwords encrypted with AES-GCM |

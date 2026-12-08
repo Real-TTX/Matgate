@@ -467,5 +467,5 @@ A terminal or the screen can do whatever the agent's user can. So:
 
 One WebSocket (`wss://host:port/matgate`, `Authorization: Bearer <token>`), opened by Matgate.
 Every message is binary: a 4-byte header length, a JSON header (request, response or event) and an
-optional raw payload. The format is `Matgate/Agent/AgentWire.cs`, compiled into both sides (the agent gets it through `Mat.Agent`).
+optional raw payload. The format is `Mat.Desk.Server/Wire/AgentWire.cs`, compiled into both sides (the agent gets it through `Mat.Agent`).
 The desk mode speaks the same wire, opened by the host (see above); its messages are `desk.*` events, defined in `Mat.Remote.Contracts/Desk`.

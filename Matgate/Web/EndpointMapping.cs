@@ -1,3 +1,4 @@
+using Mat.Desk.Server;
 using System.Buffers.Binary;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -5178,7 +5179,8 @@ public static partial class EndpointMapping
         HtmlViews views,
         WorkspaceService workspaceService,
         BrowserFarmSessionManager farmSessions,
-        DeskSettingsStore deskSettings)
+        DeskSettingsStore deskSettings,
+        IDeskAudit deskAudit)
     {
         var user = await RequireServerManagerAsync(context, store);
         if (user is null)
@@ -5234,7 +5236,7 @@ public static partial class EndpointMapping
         }
 
         return Results.Content(views.AdminHome(context, user, servers, users, workspaces, browser, groups, folderObjects, grants, connectionsAccess,
-            user.IsAdmin ? new DeskAdminData(deskSettings.Current, deskSettings.Recent(100)) : null), "text/html");
+            user.IsAdmin ? new DeskAdminData(deskSettings.Current, deskAudit.Recent(100)) : null), "text/html");
     }
 
     private static async Task<IResult> ServersAsync(HttpContext context, JsonDataStore store, HtmlViews views)

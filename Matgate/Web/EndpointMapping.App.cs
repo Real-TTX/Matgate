@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using Mat.Desk.Server;
 using Matgate.Models;
 using Matgate.Services;
 
@@ -53,7 +54,7 @@ public static partial class EndpointMapping
             return Results.Content(views.AppAuthorizeProblem(context, user, problem), "text/html");
         }
 
-        return Results.Content(views.AppAuthorize(context, user, request, AppDeviceStore.Apps[request.Client]), "text/html");
+        return Results.Content(views.AppAuthorize(context, user, request, AppClients.Allowed[request.Client]), "text/html");
     }
 
     // The answer: back to the app with a one-time code (allowed) or with "access_denied".
@@ -107,7 +108,7 @@ public static partial class EndpointMapping
     private static string? AppRequestProblem(HttpContext context, HtmlViews.AppAuthorizeRequest request, string method)
     {
         var de = HtmlViews.Language(context) == "de";
-        if (!AppDeviceStore.Apps.ContainsKey(request.Client))
+        if (!AppClients.Allowed.ContainsKey(request.Client))
         {
             return de ? "Diese App kennt Matgate nicht." : "Matgate does not know this app.";
         }

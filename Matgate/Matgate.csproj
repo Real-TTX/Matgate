@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- The H.264 encoder of Matgate's own display engine is called through function pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <VersionPrefix>0.67.0</VersionPrefix>
+    <VersionPrefix>0.67.1</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,6 +21,8 @@
     <ProjectReference Include="..\Mat.Remote\Mat.Remote.csproj" />
     <!-- The types Matgate, MatDesk and the apps share: the Desk-API v1 (docs/thixdesk-plan.md). -->
     <ProjectReference Include="..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
+    <!-- The server side of the Desk-API (ids, invitations, the passing on between host and viewer, the tokens of apps, QuickDesk) and the wire to the agents (AgentLink): shared with MatDesk. -->
+    <ProjectReference Include="..\Mat.Desk.Server\Mat.Desk.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

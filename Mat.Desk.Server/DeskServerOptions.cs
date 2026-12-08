@@ -1,0 +1,28 @@
+using Mat.Remote.Contracts.Desk;
+using Microsoft.AspNetCore.Http;
+
+namespace Mat.Desk.Server;
+
+// What the host program (Matgate, MatDesk) tells the library about itself. Set in AddDeskServer.
+public sealed class DeskServerOptions
+{
+    // What the server calls itself in GET /app/api/desk/info: DeskApi.KindMatgate, KindMatDesk or KindMatRemote.
+    public string Kind { get; set; } = DeskApi.KindMatgate;
+
+    // The name an app shows for this server when the administrator has not set one ("Matgate", "MatDesk").
+    public string DefaultName { get; set; } = "Matgate";
+
+    // The version the server reports in GET /app/api/desk/info.
+    public Func<string> Version { get; set; } = () => "0";
+
+    // The address a request came from (for the throttles, the journal and the log). A server behind a proxy says here how it finds the real one.
+    public Func<HttpContext, string> ClientAddress { get; set; } = context => context.Connection.RemoteIpAddress?.ToString() ?? "";
+
+    // This server's address as the person who loads QuickDesk will reach it - it goes into the name of the file, so it has to be the one the other
+    // computer can use (a public address that is set, else the address of the request).
+    public Func<HttpContext, Uri> PublicAddress { get; set; } = context => new Uri($"{context.Request.Scheme}://{context.Request.Host}{context.Request.PathBase}");
+
+    // GET /api/desk/attach with a token that is not a QuickDesk token (mdq_...): the connection of an installed agent, which only the host program knows
+    // how to check. It answers the request (accepts the socket, or sets a status). Without it such a token gets 401.
+    public Func<HttpContext, Task>? AttachAgent { get; set; }
+}

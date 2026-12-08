@@ -78,8 +78,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The wire format lives in the gateway project and is compiled into both sides, so the two cannot drift apart. -->
-    <Compile Include="..\..\Matgate\Agent\AgentWire.cs" Link="AgentWire.cs" />
+    <!-- The wire format lives in Mat.Desk.Server (the gateway side) and is compiled into both sides, so the two cannot drift apart. -->
+    <Compile Include="..\..\Mat.Desk.Server\Wire\AgentWire.cs" Link="AgentWire.cs" />
   </ItemGroup>
 
 </Project>

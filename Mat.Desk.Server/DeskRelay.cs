@@ -3,10 +3,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Mat.Remote.Contracts.Desk;
-using Matgate.Models;
-using Matgate.Services;
+using Matgate.Agent;
+using Microsoft.Extensions.Logging;
 
-namespace Matgate.Agent;
+namespace Mat.Desk.Server;
 
 // Who looks (a signed-in user of an app) and at what (a connection to a host: a QuickDesk host that registered, or an installed
 // agent), as the desk endpoint found them.
@@ -21,7 +21,7 @@ public sealed record DeskScreenRequest(string Session, string Picture, string Qu
 // connection like any other (AgentLink); the viewer speaks the screen wire of the browser's agent screen. In between the server passes the
 // handshake on and does not look into it: the password is the host's to check, and so is asking the person at the machine. Only after
 // the host said "desk.accepted" does the server open the screen - until then no input of the viewer reaches the host.
-public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings, ILogger<DeskRelay> logger)
+public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings, IDeskAudit audit, DeskServerOptions options, ILogger<DeskRelay> logger)
 {
     private const string Accepted = "accepted";
 
@@ -125,7 +125,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 {
                     if (target.Kind == "device")
                     {
-                        // An installed agent: Matgate's own rights stand for the password and the question.
+                        // An installed agent: the host program's own rights stand for the password and the question.
                         decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(request.Session)));
                     }
                     else
@@ -133,7 +133,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                         await link.SendEventAsync(DeskOps.Hello, ToData(new DeskHello(
                             request.Session,
                             viewer.DisplayName,
-                            settings.Current.DisplayName is { Length: > 0 } name ? name : "Matgate",
+                            settings.Current.DisplayName is { Length: > 0 } name ? name : options.DefaultName,
                             target.InviteOwnerId == viewer.UserId,
                             request.Picture,
                             request.Quality)));
@@ -209,7 +209,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     private void Finish(DeskLogEntry entry)
     {
         entry.Ended = DateTimeOffset.UtcNow;
-        settings.Record(entry);
+        audit.Record(entry);
         logger.LogInformation("Desk session: {User} on {DeskId} ({Host}, {Kind}) from {Started:u} to {Ended:u}: {Outcome}.",
             entry.UserName, entry.DeskId, entry.HostName, entry.HostKind, entry.Started, entry.Ended, entry.Outcome);
     }

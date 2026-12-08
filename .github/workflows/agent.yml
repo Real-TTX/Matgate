@@ -20,7 +20,7 @@ on:
     paths:
       - "agent/**"
       - "Mat.Remote.Contracts/**"
-      - "Matgate/Agent/AgentWire.cs"
+      - "Mat.Desk.Server/Wire/AgentWire.cs"
       - "Mat.Remote/Video/OpenH264.cs"
       - ".github/workflows/agent.yml"
     tags:
