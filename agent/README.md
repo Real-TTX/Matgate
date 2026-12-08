@@ -375,6 +375,22 @@ that is the **desk mode** below.
   away, 2 for a wrong address. QuickDesk's window (ThixDesk repo, `src/QuickDesk`) does the same with buttons - it is the same `DeskHost`.
 - **`DeskGate`** is the plugin in front of the screen: `screen.open` and every `screen.*` event of the viewer (mouse, keyboard, clipboard)
   get through **only for the session the person said yes to** - the server holds back as well (`DeskRelay`), but the host does not rely on it.
+  It also holds what a session may do with the machine beyond looking and steering (`DeskPolicy`: **clipboard, sound, files** - all on by default, the
+  person can switch each off at any time, also while somebody watches, and what is off stops at once whatever the viewer sends):
+  - **Clipboard** (`screen.clip*`): text and pictures (PNG) both ways - what the machine copies goes to the viewer (`screen.clip`), what the viewer
+    pastes lands on the clipboard (`screen.clip.set`; a picture as `screen.clip.begin/chunk/end` with `kind: "image"`). **Files** on the machine's
+    clipboard never go to the viewer, and a viewer cannot put files on the clipboard.
+  - **Sound** (`screen.audio`): the viewer asks (`on`, `codec` - ThixDesk takes `pcm`, 48 kHz stereo 16 bit), the machine's output goes to it.
+  - **Files** (`DeskFiles`): the viewer sends files with `screen.clip.begin { id, to: "downloads", files: [{ name, size }] }`, `screen.clip.chunk
+    { id, index, offset }` + bytes, `screen.clip.end { id }`; they land **in the person's Downloads folder (FOLDERID_Downloads / `~/Downloads`) and
+    nowhere else** - only a plain file name is taken from the viewer (no path, no reserved names), a file there is never replaced (`name (2).ext`), at most
+    100 files and 2 GB each, and a transfer is **all or nothing** (hidden `*.matgate-part` files, renamed at the end, deleted when the session ends or
+    files are switched off). On Windows a saved file carries the internet zone mark. The host answers `screen.file.done` / `screen.file.failed`.
+  - **Notices:** `DeskHost.Notice` (`DeskNotice`: clipboard from/to the viewer, a file coming, a file saved with its path, a refusal, sound on/off) -
+    QuickDesk shows every one; nothing of this happens unnoticed (and never with the content of a clipboard).
+  - The viewer learns what the host allows with `screen.desk.features` (`DeskSessionFeatures`) when the screen opens and when the person switches
+    something - a viewer that never gets it (an older host) shows no switches. `Matgate`'s `GET /app/api/desk/info` lists `features`:
+    `screen`, `clipboard`, `audio`, `files` (what the server passes on; the server itself only relays these events).
 - **Picture `tiles`** (`"picture": "tiles"` in `screen.open`, the default of the Desk-API): no H.264 and no scaling - the rectangle of the
   screen that changed since the last picture, as BGRX rows in zlib (`Screen/TileEncoder.cs`; the capture says that the screen changed, the
   rectangle is found by comparing with the picture before). The packing is `ScreenTiles` in `Mat.Remote.Contracts`, the class

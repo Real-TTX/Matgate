@@ -106,7 +106,7 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
 
     private sealed record Running(Matgate.Agent.Desk.DeskHost Host, Task Task, Questions Questions);
 
-    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null)
+    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null)
     {
         var questions = new Questions();
         var host = new Matgate.Agent.Desk.DeskHost(new DeskHostOptions
@@ -119,6 +119,7 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
             RetryDelay = retry ?? TimeSpan.FromMilliseconds(100),
             Clock = clock,
             NewPassword = () => "Abc234",
+            DownloadsFolder = downloads is null ? null : () => downloads,
         });
         var stop = new CancellationTokenSource();
         _stops.Add(stop);
@@ -164,8 +165,23 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
 
         public ClientWebSocket Socket { get; } = socket;
 
-        public Task SendAsync(string op, JsonObject? data = null) =>
-            AgentWire.SendAsync(Socket, new AgentFrame { Kind = "evt", Op = op, Data = data }, CancellationToken.None);
+        public Task SendAsync(string op, JsonObject? data = null, byte[]? payload = null) =>
+            AgentWire.SendAsync(Socket, new AgentFrame { Kind = "evt", Op = op, Data = data, Payload = payload ?? [] }, CancellationToken.None);
+
+        // Reads on until the host's frame with this op (whatever else comes before - pictures, sound - is skipped).
+        public async Task<AgentFrame> ExpectAnyAsync(string op)
+        {
+            while (true)
+            {
+                _pending ??= ReadAsync();
+                var frame = await _pending.WaitAsync(Wait) ?? throw new InvalidOperationException($"The socket closed while waiting for {op}.");
+                _pending = null;
+                if (frame.Op == op)
+                {
+                    return frame;
+                }
+            }
+        }
 
         public async Task<AgentFrame> ExpectAsync(string op)
         {
@@ -391,6 +407,88 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         {
             Assert.Throws<ArgumentException>(() => Matgate.Agent.Desk.DeskHost.CheckServer(new Uri(server)));
         }
+    }
+
+    // ---- clipboard, sound and files (step 9.2 and 9.5)
+
+    private async Task<(Running Running, Viewer Viewer)> AcceptedViewerAsync(string? downloads = null)
+    {
+        var running = await StartHostAsync(invite: InviteCode(), downloads: downloads);
+        var viewer = await OpenViewerAsync(running.Host.DeskId!);
+        await viewer.SendAsync(DeskOps.Hello);
+        await Until(() => running.Questions.Asked.Count == 1);
+        running.Questions.Answer.SetResult(true);
+        await viewer.ExpectAsync(DeskOps.Accepted);
+        return (running, viewer);
+    }
+
+    [Fact]
+    public async Task The_viewer_is_told_what_the_host_allows_and_a_file_it_sends_lands_in_the_downloads_folder_through_the_server()
+    {
+        var downloads = Path.Combine(_folder, "Downloads");
+        var (running, viewer) = await AcceptedViewerAsync(downloads);
+        var notices = new List<DeskNotice>();
+        running.Host.Notice += notice =>
+        {
+            lock (notices)
+            {
+                notices.Add(notice);
+            }
+        };
+
+        var features = await viewer.ExpectAnyAsync(DeskSessionOps.Features);
+        Assert.Equal((true, true, true), (features.Bool("clipboard"), features.Bool("files"), features.Bool("audio")));
+
+        var bytes = Encoding.UTF8.GetBytes("Installer from the support.");
+        await viewer.SendAsync("screen.clip.begin", new JsonObject
+        {
+            ["id"] = "t1",
+            ["to"] = DeskSessionOps.ToDownloads,
+            ["files"] = new JsonArray(new JsonObject { ["name"] = "..\\setup.txt", ["size"] = (double)bytes.Length }),
+        });
+        await viewer.SendAsync("screen.clip.chunk", new JsonObject { ["id"] = "t1", ["index"] = 0.0, ["offset"] = 0.0 }, bytes);
+        await viewer.SendAsync("screen.clip.end", new JsonObject { ["id"] = "t1" });
+
+        var done = await viewer.ExpectAnyAsync(DeskSessionOps.FileDone);
+        Assert.Equal("setup.txt", done.Data!["files"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(downloads, "setup.txt")));
+        lock (notices)
+        {
+            Assert.Contains(notices, notice => notice.Kind == DeskNoticeKind.FileReceived && notice.Path == Path.Combine(downloads, "setup.txt"));
+        }
+    }
+
+    [Fact]
+    public async Task A_host_that_does_not_take_files_says_so_and_a_viewer_that_sends_one_anyway_is_refused()
+    {
+        var downloads = Path.Combine(_folder, "Downloads");
+        var (running, viewer) = await AcceptedViewerAsync(downloads);
+        await viewer.ExpectAnyAsync(DeskSessionOps.Features);
+
+        running.Host.Policy.Set(files: false);
+        var changed = await viewer.ExpectAnyAsync(DeskSessionOps.Features);
+        Assert.Equal((true, false, true), (changed.Bool("clipboard"), changed.Bool("files"), changed.Bool("audio")));
+
+        await viewer.SendAsync("screen.clip.begin", new JsonObject { ["id"] = "t1", ["to"] = DeskSessionOps.ToDownloads, ["files"] = new JsonArray(new JsonObject { ["name"] = "x.txt", ["size"] = 1 }) });
+
+        Assert.Equal(DeskFileRefusals.Off, (await viewer.ExpectAnyAsync(DeskSessionOps.FileFailed)).Text("reason"));
+        Assert.False(Directory.Exists(downloads));
+    }
+
+    [Fact]
+    public async Task The_machines_sound_comes_when_asked_for_and_stops_when_the_person_switches_it_off()
+    {
+        var (running, viewer) = await AcceptedViewerAsync();
+        await viewer.ExpectAnyAsync("screen.ready");
+
+        await viewer.SendAsync("screen.audio", new JsonObject { ["on"] = true, ["codec"] = "pcm" });
+        var packet = await viewer.ExpectAnyAsync("screen.audio");
+        Assert.Equal("pcm", packet.Text("codec"));
+        Assert.NotEmpty(packet.Payload.ToArray());
+
+        running.Host.Policy.Set(audio: false);
+        var changed = await viewer.ExpectAnyAsync(DeskSessionOps.Features);
+        Assert.False(changed.Bool("audio"));
     }
 
     // ---- the console ("matgate-agent desk")

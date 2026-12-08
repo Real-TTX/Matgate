@@ -34,8 +34,15 @@ public static class DeskApi
     public const string PictureTiles = "tiles";
     public const string PictureH264 = "h264";
 
-    // What a server can carry (DeskInfo.Features).
-    public static readonly IReadOnlyList<string> Features = ["screen"];
+    // What a server can carry (DeskInfo.Features): the screen, the clipboard (text and pictures, both ways), the host's sound, and files that a
+    // viewer sends to the host's Downloads folder. The server only passes these on (the screen wire of the session); whether a host takes them is
+    // the host's (DeskSessionFeatures, told to the viewer when the session opens), and a viewer shows the switches only when both agree.
+    public const string FeatureScreen = "screen";
+    public const string FeatureClipboard = "clipboard";
+    public const string FeatureAudio = "audio";
+    public const string FeatureFiles = "files";
+
+    public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles];
 
     // An invitation's code: four characters of the alphabet below (no 0/O/1/I/L - read aloud and typed in by hand).
     public const string InviteAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";

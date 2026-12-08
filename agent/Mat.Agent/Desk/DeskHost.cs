@@ -53,6 +53,17 @@ public sealed class DeskHostOptions
     public HttpMessageHandler? HttpHandler { get; init; }
 
     public Action<string>? Log { get; init; }
+
+    // What a viewer may do beyond looking and steering until the person at the machine says otherwise (DeskHost.Policy): the clipboard, the
+    // machine's sound, and receiving files into the Downloads folder. All on by default - every use of them is shown (DeskHost.Notice).
+    public bool AllowClipboard { get; init; } = true;
+
+    public bool AllowFiles { get; init; } = true;
+
+    public bool AllowAudio { get; init; } = true;
+
+    // Where received files go; by default the person's Downloads folder (DeskFiles.DownloadsFolder). Tests give a folder of their own.
+    public Func<string>? DownloadsFolder { get; init; }
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
@@ -79,8 +90,15 @@ public sealed class DeskHost
         _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword);
         _handshake.Changed += () => Changed?.Invoke();
         var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
-        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake);
+        Policy = new DeskPolicy(options.AllowClipboard, options.AllowFiles, options.AllowAudio);
+        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake, Policy, new DeskFiles(options.DownloadsFolder), notice => Notice?.Invoke(notice));
     }
+
+    // What the person at the machine lets a viewer do (the clipboard, the sound, files): changeable at any time, also while somebody watches.
+    public DeskPolicy Policy { get; }
+
+    // A viewer used the clipboard or the sound, or sent a file (any thread). The host shows it to the person; nothing of it happens unnoticed.
+    public event Action<DeskNotice>? Notice;
 
     // The state, the ID or the password changed.
     public event Action? Changed;

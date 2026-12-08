@@ -127,6 +127,18 @@ public sealed class DeskHandshake
         }
     }
 
+    // The session of the viewer who was let in and is watching, or null.
+    public string? AcceptedSession
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current is { Step: Step.Accepted } current ? current.Session : null;
+            }
+        }
+    }
+
     // A new password ("roll the dice"): the one before no longer opens anything. A session that is open stays.
     public string NewPassword()
     {
