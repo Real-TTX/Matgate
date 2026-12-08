@@ -25,6 +25,7 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             NewPassword = newPassword,
         };
         var host = new DeskHost(options);
+        host.Notice += notice => WriteLine("  " + Describe(notice));
         var shown = "";
         host.Changed += () =>
         {
@@ -59,6 +60,19 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
         DeskState.Failed => "The server will not have this host: " + Reason(host.Problem),
         DeskState.Stopped => "Stopped.",
         _ => "Asking the server for an ID ...",
+    };
+
+    // What a viewer did with the clipboard, the sound or files, in a line for the person at the console.
+    private static string Describe(DeskNotice notice) => notice.Kind switch
+    {
+        DeskNoticeKind.ClipboardFromViewer => $"The viewer put {(notice.Detail == "image" ? "a picture" : "text")} on this machine's clipboard.",
+        DeskNoticeKind.ClipboardToViewer => $"This machine's clipboard ({(notice.Detail == "image" ? "a picture" : "text")}) went to the viewer.",
+        DeskNoticeKind.FileIncoming => $"The viewer sends {(notice.Count == 1 ? "the file " + notice.Detail : notice.Count + " files")} ({notice.Size} bytes) to the Downloads folder.",
+        DeskNoticeKind.FileReceived => $"File saved: {notice.Path}",
+        DeskNoticeKind.FileRefused => $"A file transfer did not work ({notice.Detail}).",
+        DeskNoticeKind.SoundStarted => "The viewer listens to this machine's sound.",
+        DeskNoticeKind.SoundStopped => "The viewer stopped listening.",
+        _ => notice.Kind.ToString(),
     };
 
     private static string Reason(string? problem) => problem switch

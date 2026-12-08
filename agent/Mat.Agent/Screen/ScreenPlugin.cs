@@ -538,8 +538,14 @@ internal sealed unsafe class ScreenSession
     private string _encoderName = "";
     private bool _followWarned;
 
-    // The picture as tiles (Desk-API v1, "picture": "tiles") instead of H.264: no encoder, no scaling, no NV12.
-    private readonly bool _tiles;
+    // The picture as tiles (Desk-API v1, "picture": "tiles") instead of H.264: no encoder, no scaling, no NV12. A viewer of the desk mode
+    // (it asked for "tiles" or "h264") takes either, so it gets tiles where the machine has no H.264 encoder, and may change its mind while
+    // the session runs (screen.config { picture }); the browser asks for no picture and only takes video.
+    private volatile bool _tiles;
+    private readonly bool _picturesChoosable;
+
+    // Every change of tiles is a rectangle of pixels, not a few kilobytes of video: fewer pictures a second.
+    private int Fps => _tiles ? Math.Min(_fps, TileFramesPerSecond) : _fps;
 
     public ScreenSession(string id, Func<AgentFrame, Task> send, AgentFrame request, string microphone = "", bool gamepads = true)
     {
@@ -552,12 +558,9 @@ internal sealed unsafe class ScreenSession
         _quality = request.Text("quality") ?? "auto";
         _fpsGiven = request.Data?["fps"] is not null;
         _fps = _fpsGiven ? Math.Clamp(request.Int("fps", 30), 5, 60) : FramesFor(_quality);
-        _tiles = request.Text("picture") == Mat.Remote.Contracts.Desk.DeskApi.PictureTiles;
-        if (_tiles)
-        {
-            // Every change is a rectangle of pixels, not a few kilobytes of video: fewer pictures a second.
-            _fps = Math.Min(_fps, TileFramesPerSecond);
-        }
+        var asked = request.Text("picture");
+        _tiles = asked == Mat.Remote.Contracts.Desk.DeskApi.PictureTiles;
+        _picturesChoosable = asked is Mat.Remote.Contracts.Desk.DeskApi.PictureTiles or Mat.Remote.Contracts.Desk.DeskApi.PictureH264;
         _resolution = request.Text("resolution") ?? "native";
         _fitWidth = request.Int("fitWidth", 0);
         _fitHeight = request.Int("fitHeight", 0);
@@ -657,6 +660,8 @@ internal sealed unsafe class ScreenSession
         var unavailable = false;
         var opened = false;
         var statClock = Stopwatch.StartNew();
+        // The picture format the encoder and the buffer of this round were made for (_tiles may change at any time).
+        var tiles = false;
         try
         {
             while (_running)
@@ -751,15 +756,43 @@ internal sealed unsafe class ScreenSession
                     // halved where it is far larger than the viewer's screen.
                     // One window is shown pixel for pixel.
                     var shown = _crop;
-                    scale = !_tiles && shown is null && _current.Width > (_resolution == "native" ? _maxWidth : Math.Max(_maxWidth, 3840)) ? 2 : 1;
-                    var (width, height) = _tiles
-                        ? (shown?.Width ?? _current.Width, shown?.Height ?? _current.Height)
-                        : shown is null ? Nv12.Scaled(_current.Width, _current.Height, scale) : (shown.Width, shown.Height);
-                    encoder = _tiles
-                        ? new TileVideoEncoder(width, height, SendTile)
-                        : ScreenPlatform.Current.Encoder(width, height, _fps, Bitrate(width, height), (bytes, key) => SendVideo(bytes, key, width, height));
+                    int width;
+                    int height;
+                    while (true)
+                    {
+                        tiles = _tiles;
+                        scale = !tiles && shown is null && _current.Width > (_resolution == "native" ? _maxWidth : Math.Max(_maxWidth, 3840)) ? 2 : 1;
+                        (width, height) = tiles
+                            ? (shown?.Width ?? _current.Width, shown?.Height ?? _current.Height)
+                            : shown is null ? Nv12.Scaled(_current.Width, _current.Height, scale) : (shown.Width, shown.Height);
+                        if (tiles)
+                        {
+                            encoder = new TileVideoEncoder(width, height, SendTile);
+                            break;
+                        }
+
+                        try
+                        {
+                            if (ScreenPlugin.TestMode && Environment.GetEnvironmentVariable("MATGATE_AGENT_SCREEN_TEST_NO_H264") == "1")
+                            {
+                                throw new InvalidOperationException("Test: this machine has no H.264 encoder.");
+                            }
+
+                            var (videoWidth, videoHeight) = (width, height);
+                            encoder = ScreenPlatform.Current.Encoder(width, height, Fps, Bitrate(width, height), (bytes, key) => SendVideo(bytes, key, videoWidth, videoHeight));
+                            break;
+                        }
+                        catch (Exception exception) when (_picturesChoosable && exception is not OutOfMemoryException)
+                        {
+                            // No H.264 encoder on this machine (OpenH264 not installed, no media feature): the viewer of the desk mode
+                            // takes tiles instead, and the screen.monitor below says so.
+                            AgentLog.Write("Screen: no H.264 encoder, sending tiles - " + exception.Message);
+                            _tiles = true;
+                        }
+                    }
+
                     _encoderName = encoder.Name;
-                    picture = new byte[_tiles ? width * height * 4 : Nv12.Size(width, height)];
+                    picture = new byte[tiles ? width * height * 4 : Nv12.Size(width, height)];
                     hasPicture = false;
                     _keyRequested = true;
                     EmitMonitor(width, height);
@@ -785,8 +818,8 @@ internal sealed unsafe class ScreenSession
                     continue;
                 }
 
-                // At most _fps pictures a second; the desktop keeps collecting changes meanwhile.
-                var slot = lastEncode + TimeSpan.FromMilliseconds(1000.0 / _fps) - DateTime.UtcNow;
+                // At most Fps pictures a second; the desktop keeps collecting changes meanwhile.
+                var slot = lastEncode + TimeSpan.FromMilliseconds(1000.0 / Fps) - DateTime.UtcNow;
                 if (slot > TimeSpan.Zero)
                 {
                     Thread.Sleep(slot);
@@ -815,7 +848,7 @@ internal sealed unsafe class ScreenSession
                             start += (nint)area.Top * pitch + (nint)area.Left * 4;
                         }
 
-                        if (_tiles)
+                        if (tiles)
                         {
                             CopyBgra(start, pitch, target, width, height);
                         }
@@ -1007,6 +1040,7 @@ internal sealed unsafe class ScreenSession
             ["window"] = area is null ? "" : Interlocked.Read(ref _window).ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["videoWidth"] = videoWidth,
             ["videoHeight"] = videoHeight,
+            ["picture"] = _tiles ? Mat.Remote.Contracts.Desk.DeskApi.PictureTiles : Mat.Remote.Contracts.Desk.DeskApi.PictureH264,
             ["modes"] = modes,
             ["saved"] = saved,
             ["resolution"] = _resolution,
@@ -1029,7 +1063,7 @@ internal sealed unsafe class ScreenSession
             ["rtt"] = rttCount > 0 ? Math.Round(rttTicks * 1000.0 / Stopwatch.Frequency / rttCount, 1) : null,
             ["agentMs"] = frames > 0 ? Math.Round(agentMs / frames, 1) : null,
             ["encoder"] = _encoderName,
-            ["fpsLimit"] = _fps,
+            ["fpsLimit"] = Fps,
         });
     }
 
@@ -1191,6 +1225,12 @@ internal sealed unsafe class ScreenSession
             _fitWidth = frame.Int("fitWidth", _fitWidth);
             _fitHeight = frame.Int("fitHeight", _fitHeight);
             _resolutionDirty = true;
+        }
+
+        if (_picturesChoosable && frame.Text("picture") is { } wanted && wanted is Mat.Remote.Contracts.Desk.DeskApi.PictureTiles or Mat.Remote.Contracts.Desk.DeskApi.PictureH264)
+        {
+            // The viewer cannot (or can again) decode H.264: a new encoder, starting with a key picture.
+            _tiles = wanted == Mat.Remote.Contracts.Desk.DeskApi.PictureTiles;
         }
 
         _reconfigure = true;

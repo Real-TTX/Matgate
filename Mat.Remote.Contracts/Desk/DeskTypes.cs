@@ -1,6 +1,6 @@
 namespace Mat.Remote.Contracts.Desk;
 
-// GET /app/api/desk/info (anonymous): { "api": 1, "kind": "matgate", "name": "...", "version": "...", "quickDesk": true, "features": ["screen"] }.
+// GET /app/api/desk/info (anonymous): { "api": 1, "kind": "matgate", "name": "...", "version": "...", "quickDesk": true, "features": ["screen","clipboard","audio","files","h264"] }.
 // "quickDesk" says whether a host may register without more than a name; "quickDeskMode" says how (DeskApi.QuickOn/QuickInvite/QuickOff).
 public sealed record DeskInfo(
     int Api,
@@ -86,4 +86,37 @@ public static class DeskDeniedReasons
     public const string Busy = "busy";
     public const string Gone = "gone";
     public const string Timeout = "timeout";
+}
+
+// What a host allows in a session besides the picture, told to the viewer when the screen opens and whenever the person at the machine switches
+// one off or on (the event DeskSessionOps.Features, from the host through the server). A viewer that never gets it (an older host) shows none of
+// the switches. "Clipboard": text and pictures both ways; "Files": the viewer may send files, which land in the host's Downloads folder (and nowhere
+// else); "Audio": the host's sound. MaxFileBytes and MaxFiles are the host's limits for one transfer.
+public sealed record DeskSessionFeatures(string Session, bool Clipboard, bool Files, bool Audio, long MaxFileBytes, int MaxFiles);
+
+// The events of a session beyond the handshake. Like the pictures they are screen events (the AgentWire frame's Data, with "session"), so a
+// server that passes the screen on passes these on as well. The viewer's side of a file transfer reuses the clipboard's upload events:
+// screen.clip.begin { id, to: "downloads", files: [{ name, size }] }, screen.clip.chunk { id, index, offset } + bytes, screen.clip.end { id }.
+public static class DeskSessionOps
+{
+    // host -> viewer: DeskSessionFeatures.
+    public const string Features = "screen.desk.features";
+
+    // host -> viewer: a transfer arrived { id, files: [{ name, size }] } (the names as saved: the host may have renamed them), or did not
+    // { id, reason, message } (see DeskFileRefusals).
+    public const string FileDone = "screen.file.done";
+    public const string FileFailed = "screen.file.failed";
+
+    // "to" of screen.clip.begin: the one place a viewer can put files.
+    public const string ToDownloads = "downloads";
+}
+
+public static class DeskFileRefusals
+{
+    // The person at the machine switched files off.
+    public const string Off = "off";
+    public const string TooLarge = "toolarge";
+    public const string TooMany = "toomany";
+    public const string Invalid = "invalid";
+    public const string Failed = "failed";
 }
