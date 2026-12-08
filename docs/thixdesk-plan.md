@@ -483,7 +483,7 @@ dieselben Meldungen, Zahlen und Ratenbremsen. Nur die Version (0.67.1) ist neu.
 - **Nicht geprüft:** der Docker-Build (kein Docker auf diesem Rechner; das Dockerfile kopiert das neue Projekt), die Seiten im Browser (nur gebaut), macOS, `tests/agent-linux.js`; `KeyBar.Tests` baut nicht (es verlinkt
   `MatgateUser.cs` ohne `Matgate.Services`; weder die Datei noch das Testprojekt noch `AccessResolver.cs` sind in diesem Zweig geändert).
 
-### Schritt 8 – MatDesk (braucht 7)
+### Schritt 8 – MatDesk (braucht 7) – **umgesetzt, offen: Betrieb auf desk.thixapps.de (MatDesk 0.1, 8.12.2026)**
 
 - Repo `MatDesk`, Submodul `external/Matgate`; ASP.NET, drei Schichten (Models / Business / Frontend, kein Speicherzugriff
   im Frontend), MatUi, MatIdentity (OIDC), Plattform-API v2, `kind: "matdesk"`.
@@ -493,6 +493,28 @@ dieselben Meldungen, Zahlen und Ratenbremsen. Nur die Version (0.67.1) ist neu.
 - Hosting zum Testen: Stack auf ve-docker-2 (`~/.matdock/stacks/matdesk`), Route über Matcad per SSH + REST-API,
   z. B. `desk.rltx.de`.
 - **Fertig wenn:** ThixDesk mit Konto auf `desk.rltx.de` + QuickDesk von dort funktionieren wie gegen Matgate.
+
+Umgesetzt im Repo [Real-TTX/MatDesk](https://github.com/Real-TTX/MatDesk) (Branch `feature/app`, PR gegen `dev`, nicht gemergt; Submodul `external/Matgate` auf 13bd5c5, **ohne Änderung an Matgate**).
+MatDesk ist als **öffentlicher Server** (`https://desk.thixapps.de`, jeder Supporter legt ein Konto an) gebaut, nicht nur als Test.
+
+- **Gerüst:** ASP.NET Razor Pages, PostgreSQL (EF Core, Migration `Initial`), drei Schichten, MatUi 0.15.0, MatPlatform 2.5.0 (`/api` health/state/configure/actions, MatIdentity und MatSMTP optional), Port 7093 (pgAdmin 7094, lokaler Postgres 7095),
+  `kind: "matdesk"`, Image `ghcr.io/real-ttx/matdesk` (Build bei Push auf `main` und `dev`), Compose-Dateien, Akzent `#9333EA`.
+- **Desk-Kern:** `Mat.Desk.Server` aus dem Submodul; MatDesk beantwortet `IDeskStore` und `IDeskAudit` (`DeskStore`: Einladungen, feste IDs der Geräte, QuickDesk-Einstellung, Apps-Geräte als Hash, Protokoll mit beiden Adressen) und `IDeskDirectory` (Personen nach `User.Token`, Geräte nach Zuweisung) mit PostgreSQL.
+- **Seiten:** Sitzungen, Einladungen (Download je System, Kopieren), Geräte (Administrator legt an, Token einmal, Zuweisung), Protokoll, Benutzer, Einstellungen, Konto (Passwort, Apps, Daten/DSGVO, „Passwort vergessen“ per Mail), Einrichtung, Anmeldung von ThixDesk (`/app/authorize`).
+  **Betrachter im Browser:** Matgates `AgentScreenPage.cs` wird als Quelle aus dem Submodul eingebunden (kein Kopieren), `/viewer/{id}`; davor ein kleines Skript (`handshake.js`) macht, was der Desk-Host zuerst will (`desk.hello`, Kennwort, Warten auf die Zustimmung); Matgates Seite bleibt, wie sie ist (H.264 im Browser).
+- **Öffentlicher Betrieb** – was die Bibliothek nicht hat, weil sie für Matgate gebaut ist, wo jeder Angemeldete einer ID trauen darf, und von MatDesk **davorgesetzt** wird (`DeskGate`, `DeskGuard`):
+  - **Mandantentrennung:** Hosts einer Einladung nur für deren Besitzer und Administratoren; ein Host ohne Einladung nur bei QuickDesk „An“ (der Host prüft Kennwort und fragt; Standard ist „nur mit Einladung“); Geräte nur für den Zugewiesenen; sonst immer 404 ohne Grund.
+  - **Grenzen** (einstellbar): gültige Einladungen und offene Sitzungen je Konto (429, Protokollzeile `limit`), Versuche je Minute (Konto 30, Adresse 60); Ratenbremsen auf Anmeldung, Registrierung, Einrichtung, „Passwort vergessen“ (10 POST je Minute) und auf `/api/desk`, `/api/agent`, `/app/api`, `/desk/quick` (120 je Minute).
+  - **Konten:** eigene mit Registrierung (Einstellung), PBKDF2, Sperre nach acht Fehlversuchen, MatIdentity optional; **Einrichtungsseite** für das erste Konto (Administrator), **kein Passwort per Variable** (`MATDESK_SETUP_CODE` optional).
+  - Protokoll mit IP und Aufbewahrungszeit, Links für Nutzungsbedingungen, Impressum und „Missbrauch melden“ (einstellbar), Anzeigename des Servers.
+- **Geräte (Schritt 9.3 vorbereitet):** der Agent mit `MatgateUrl` und dem Token des Geräts verbindet sich über `/api/agent/attach` (auch `/api/desk/attach`); installierte Geräte haben eine feste ID.
+- **Tests:** 37 (`tests/MatDesk.Tests`, PostgreSQL), darunter die Regeln des öffentlichen Servers mit Fake-Host auf dem Draht und der echten App-Anmeldung; `tests/e2e/screens.js` (Headless-Shell) fährt Einrichtung, Registrierung, Einladung, Sitzung im Browser mit dem Testbild des Agents,
+  Kennwort eines Ad-hoc-Hosts, Ablehnung, ein Gerät, Protokoll und die Anmeldung einer App auf einem lokalen Port durch und macht die Bilder der README.
+  **ThixDesk (origin/dev) gegen ein lokales MatDesk** (nativ, PostgreSQL auf ve-docker-2, Agent im Testmodus): Anmeldung, wartender Host, falsches und richtiges Kennwort, Nachfrage, Bild, Eingabe, „Abgelehnt“; und die echte **`QuickDesk.exe`** (Einladung, umbenannter Download, Start, Liste, Ablehnen, Zulassen, Bild).
+  Das ThixDesk-Browserstück des Ende-zu-Ende-Tests ist auf Matgates Seiten zugeschnitten (`/login`, `data-app-allow`); für MatDesk (E-Mail-Anmeldung, Anti-Forgery-Token) lag es nur lokal vor und ist nicht in ThixDesk.
+- **Gefunden:** die Seite von Matgate schluckt Tastendrücke für den fernen Rechner – das Kennwortfeld der Karte davor musste ihre Ereignisse vor der Seite abfangen; die Einladung lässt sich in der Bibliothek nicht zurücknehmen (sieben Tage); der Code (vier Zeichen) lässt sich raten, die Frage am Rechner und das Kennwort bleiben.
+- **Katalog:** Eintrag `matdesk` im MatOS-Store (Real-TTX/MatOS#66, beta, mit erzeugtem `MATDESK_SETUP_CODE` statt Administrator-Passwort); MatDesign `docs/APPS.md` (Real-TTX/MatDesign#14).
+- **Offen:** Ausrollen auf `desk.thixapps.de` (Stack, Route über Matcad mit WebSockets, `MAT_PUBLIC_URL`, Einrichtungscode, Paket `ghcr.io/real-ttx/matdesk` ist privat wie das Repository), die Release `quickdesk-latest` in Real-TTX/Matgate (Schritt 6, Secret `MATGATE_RELEASES_TOKEN`) und die Signatur von QuickDesk, macOS, die echte Bildschirmaufnahme, Docker-Build im Container (die CI baut ihn).
 
 ### Schritt 9 – Ausbau (einzeln, je nach Bedarf)
 
