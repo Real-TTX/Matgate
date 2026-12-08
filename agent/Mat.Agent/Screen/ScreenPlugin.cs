@@ -110,8 +110,7 @@ public sealed class ScreenPlugin : IAgentScreen
 
         if (_helper)
         {
-            var data = (JsonObject)(request.Data?.DeepClone() ?? new JsonObject());
-            data["session"] = id;
+            var data = HelperOpenData(request.Data, id);
             var viewer = new Viewer(id, send, data);
             _viewers[id] = viewer;
             try
@@ -152,6 +151,16 @@ public sealed class ScreenPlugin : IAgentScreen
                 ["gamepad"] = GamepadState,
             },
         };
+    }
+
+    // What the helper opens a session with. Watching is held here, in the service, which filters before it posts: the helper must not keep its own copy of the mode
+    // (it would never hear of a grant, and a reopen in another session would open watching again).
+    public static JsonObject HelperOpenData(JsonObject? open, string session)
+    {
+        var data = (JsonObject)(open?.DeepClone() ?? new JsonObject());
+        data["session"] = session;
+        data.Remove("viewOnly");
+        return data;
     }
 
     public void Event(AgentFrame frame)

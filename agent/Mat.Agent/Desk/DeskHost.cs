@@ -139,6 +139,11 @@ public sealed class DeskHost
 
     public int? IdKeptDays { get; private set; }
 
+    // The PC's fixed id is held by another connection right now - another program of this PC (QuickDesk and ThixDesk at once), the installed agent, another Windows user of the same PC, or a
+    // connection the server has not yet noticed to be dead: this start got a random id that is gone with the connection (IdIsFixed is false). The UI says so ("the fixed ID is busy").
+    // The next registration (a new token) asks for the fixed id again.
+    public bool FixedIdBusy { get; private set; }
+
     // Why the state is Failed: the server's own word - "quickdesk_off", "invite_required", "invite_unknown" - or a sentence.
     public string? Problem { get; private set; }
 
@@ -230,11 +235,12 @@ public sealed class DeskHost
         Refused,
     }
 
-    private async Task<Registration> RegisterAsync(HttpClient http, CancellationToken cancellationToken)
+    private async Task<Registration> RegisterAsync(HttpClient http, CancellationToken cancellationToken, bool withKey = true)
     {
         try
         {
-            var request = new QuickRequest(_options.Name, OsName(), _options.Version, _options.Invite, PcKeyForServer());
+            var pcKey = withKey ? PcKeyForServer() : null;
+            var request = new QuickRequest(_options.Name, OsName(), _options.Version, _options.Invite, pcKey);
             using var response = await http.PostAsJsonAsync(Url(DeskApi.QuickPath, https: true), request, DeskApi.Json, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
@@ -246,6 +252,7 @@ public sealed class DeskHost
                 DeskId = quick.DeskId;
                 IdIsFixed = quick.PcId;
                 IdKeptDays = quick.KeptDays;
+                FixedIdBusy = !withKey;
                 Problem = null;
                 Changed?.Invoke();
                 return Registration.Done;
@@ -259,8 +266,14 @@ public sealed class DeskHost
                 return Registration.Refused;
             }
 
-            // 409 id_in_use: this PC's id is connected right now - another program of the same PC (QuickDesk and ThixDesk at once, the installed agent) or a connection the server has not yet
-            // noticed to be dead: Problem says so and the host tries again (the UI says it in words).
+            // 409 id_in_use: this PC's id is connected right now - another program of the same PC (QuickDesk and ThixDesk at once, the installed agent), another user of the same PC (a terminal
+            // server) or a connection the server has not yet noticed to be dead. Waiting would leave the person with no id at all: this start takes a random one (as before the fixed ids),
+            // FixedIdBusy says so, and the UI tells the person in words.
+            if (response.StatusCode == HttpStatusCode.Conflict && withKey && pcKey is not null)
+            {
+                return await RegisterAsync(http, cancellationToken, withKey: false);
+            }
+
             Problem = error;
             return Registration.Retry;
         }

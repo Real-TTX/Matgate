@@ -16,8 +16,8 @@ public sealed record DeskInfo(
 // POST /api/desk/quick (anonymous, 10 a minute per address): a host asks for an id.
 // PcKey (step 10, feature "pcid"): the key of this PC for this server (PcKey.Compute) - the server then gives the PC the same fixed id every time (kept 90 days without use,
 // see DeskRegistry) instead of a random one that is gone with the connection. There is no way to ask for a particular id: whatever else a request carries is ignored.
-// 400 {"error":"bad_pckey"} when PcKey is not a key; 409 {"error":"id_in_use"} when this PC's id is connected right now (another program of the same PC, or a connection that
-// the server has not yet noticed to be dead - the host tries again).
+// 400 {"error":"bad_pckey"} when PcKey is not a key; 409 {"error":"id_in_use"} when this PC's id is connected right now (another program of the same PC, the PC's installed agent, another user
+// of the same PC, or a connection that the server has not yet noticed to be dead). DeskHost then asks again without the key and gets a random id for this start (DeskHost.FixedIdBusy).
 public sealed record QuickRequest(string? Name, string? Os, string? Version, string? Invite, string? PcKey = null);
 
 // The answer. The token is shown once; "expiresIfIdle" is how long (seconds) the id lives without a connection.

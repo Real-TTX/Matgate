@@ -55,14 +55,12 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
     private static string Describe(DeskHost host) => host.State switch
     {
         DeskState.Online => host.DeskId is { } id
-            ? $"Online.  ID: {DeskApi.FormatId(id)}{(host.IdIsFixed ? $" (this PC's ID, kept {host.IdKeptDays} days without use)" : "")}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({viewer} {ModeVerb(host.ViewerMode, host.HasSession)})" : "")
+            ? $"Online.  ID: {DeskApi.FormatId(id)}{(host.IdIsFixed ? $" (this PC's ID, kept {host.IdKeptDays} days without use)" : host.FixedIdBusy ? " (this PC's fixed ID is busy - this ID is good for this start only)" : "")}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({viewer} {ModeVerb(host.ViewerMode, host.HasSession)})" : "")
             : "Online.",
         DeskState.Reconnecting => "Connection lost - trying again (the ID stays for two minutes).",
         DeskState.Failed => "The server will not have this host: " + Reason(host.Problem),
         DeskState.Stopped => "Stopped.",
-        _ => host.Problem == "id_in_use"
-            ? "This PC's ID is connected right now (another program of this PC, or a connection the server has not noticed to be dead yet) - trying again ..."
-            : "Asking the server for an ID ...",
+        _ => "Asking the server for an ID ...",
     };
 
     // What a viewer did with the clipboard, the sound or files, in a line for the person at the console.

@@ -21,6 +21,9 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
 
     public List<DeskRetiredId> Retired { get; private set; } = [];
 
+    // How often the table of PCs was written whole.
+    public int PcIdWrites { get; private set; }
+
     public IReadOnlyList<DeskInvite> LoadInvites() => [.. Invites];
 
     public void SaveInvites(IReadOnlyList<DeskInvite> invites)
@@ -68,6 +71,7 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
     {
         lock (_gate)
         {
+            PcIdWrites++;
             PcIds = [.. ids.Select(pc => new DeskPcId { KeyHash = pc.KeyHash, DeskId = pc.DeskId, Created = pc.Created, LastUsed = pc.LastUsed })];
         }
     }

@@ -26,6 +26,13 @@ public sealed partial class DeskServerTests
 
     private static QuickRequest Asks(string? pcKey, string? invite = null) => new("KUNDE-PC", "windows", "1.0", invite, pcKey);
 
+    // The host connects (the socket is the library's AgentLink, which a test of the registry alone cannot make): only then is the id the PC's entry.
+    private static QuickHost Connect(DeskRegistry registry, DeskRegistry.Registration registration)
+    {
+        registry.Claim(registration.Host!);
+        return registration.Host!;
+    }
+
     // ---- the key (docs/thixdesk-plan.md: base64url(HMAC-SHA256(machine id, "matdesk-pc-v1|" + origin)))
 
     [Fact]
@@ -74,6 +81,7 @@ public sealed partial class DeskServerTests
         var one = first.Register(Asks(KeyA), DeskApi.QuickOn, "1.2.3.4");
         Assert.True(one.PcId);
         Assert.Equal(DeskRegistry.RegisterProblem.None, one.Problem);
+        Connect(first, one);
 
         // The host goes away, the server forgets the host (its two minutes), the PC comes back: the same id.
         clock.Now += TimeSpan.FromMinutes(5);
@@ -88,6 +96,7 @@ public sealed partial class DeskServerTests
 
         // Another PC gets its own; a host without a key gets a random one that is not kept.
         var other = restarted.Register(Asks(KeyB), DeskApi.QuickOn, "1.2.3.4");
+        Connect(restarted, other);
         var anonymous = restarted.Register(Asks(null), DeskApi.QuickOn, "1.2.3.4");
         Assert.NotEqual(one.Host.DeskId, other.Host!.DeskId);
         Assert.False(anonymous.PcId);
@@ -99,7 +108,7 @@ public sealed partial class DeskServerTests
     public void Only_the_hash_of_the_key_and_the_id_are_stored_never_the_key()
     {
         var registry = new DeskRegistry(_memory);
-        var host = registry.Register(Asks(KeyA), DeskApi.QuickOn, "1.2.3.4").Host!;
+        var host = Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "1.2.3.4"));
 
         var stored = Assert.Single(_memory.PcIds);
         Assert.Equal((PcKey.Hash(KeyA), host.DeskId), (stored.KeyHash, stored.DeskId));
@@ -114,7 +123,7 @@ public sealed partial class DeskServerTests
     {
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var registry = new DeskRegistry(_memory, clock.Read);
-        var id = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId;
+        var id = Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId;
 
         // 89 days later: still the PC's - and this registration is a use.
         clock.Now += TimeSpan.FromDays(89);
@@ -147,7 +156,7 @@ public sealed partial class DeskServerTests
     {
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var registry = new DeskRegistry(_memory, clock.Read);
-        var id = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId;
+        var id = Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId;
         var host = registry.Find(id)!;
 
         // Seen 60 days apart: Attach and Detach set the use (the host's socket is the library's AgentLink, which a test cannot make without a socket - the registry's own entry is what counts here).
@@ -166,7 +175,7 @@ public sealed partial class DeskServerTests
         // The source of ids offers the id of the first PC again and again, and others after it.
         var offered = new Queue<string>(["111111111", "111111111", "111111111", "222222222", "111111111", "333333333"]);
         var registry = new DeskRegistry(_memory, clock.Read, () => offered.Dequeue());
-        Assert.Equal("111111111", registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId);
+        Assert.Equal("111111111", Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId);
 
         // 91 days: the daily clean-up lets it expire (nobody asked for it meanwhile).
         clock.Now += TimeSpan.FromDays(91);
@@ -193,11 +202,11 @@ public sealed partial class DeskServerTests
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var offered = new Queue<string>(["444444444", "444444444", "555555555"]);
         var registry = new DeskRegistry(_memory, clock.Read, () => offered.Dequeue());
-        Assert.Equal("444444444", registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId);
+        Assert.Equal("444444444", Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId);
 
         clock.Now += TimeSpan.FromDays(100);
         // Not even the old id of its own comes back: it is barred like any other (the source offers it, the registry skips it).
-        Assert.Equal("555555555", registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId);
+        Assert.Equal("555555555", Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId);
         Assert.Equal("555555555", registry.PcIdOf(KeyA));
     }
 
@@ -212,7 +221,7 @@ public sealed partial class DeskServerTests
 
         clock.Now += TimeSpan.FromDays(200);
         // A device that is still registered keeps its id (it is the person's, until they take the device away); the PC without a device does not.
-        registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x"));
         clock.Now += TimeSpan.FromDays(200);
         Assert.Equal(1, registry.Cleanup());
         Assert.Equal(deviceId, registry.PcIdOf(KeyB));
@@ -224,7 +233,7 @@ public sealed partial class DeskServerTests
     {
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var registry = new DeskRegistry(_memory, clock.Read);
-        registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x"));
         clock.Now += TimeSpan.FromDays(91);
 
         // Any call that asks the registry sweeps, and the sweep includes the ids.
@@ -232,6 +241,121 @@ public sealed partial class DeskServerTests
         Assert.Equal((0, 1), registry.IdCounts());
         Assert.Empty(_memory.PcIds);
         Assert.Single(_memory.Retired);
+    }
+
+    // ---- what the anonymous way does not do
+
+    [Fact]
+    public void A_registration_alone_makes_no_entry_it_is_the_connection_that_does_and_a_host_that_never_connects_leaves_nothing()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read);
+        var registered = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        Assert.True(registered.PcId);
+        Assert.Equal((0, 0), registry.IdCounts());
+        Assert.Empty(_memory.PcIds);
+
+        // Nobody connects: its two minutes pass and neither the table nor the store has seen it; the id may be anybody's again.
+        clock.Now += TimeSpan.FromMinutes(3);
+        Assert.Null(registry.Find(registered.Host!.DeskId));
+        Assert.Equal((0, 0), registry.IdCounts());
+        Assert.Empty(_memory.PcIds);
+
+        // Many keys that never connect are not a table that fills up.
+        for (var index = 0; index < 50; index++)
+        {
+            registry.Register(Asks(PcKey.Compute("machine-id-" + index, Server)), DeskApi.QuickOn, "x");
+        }
+
+        Assert.Equal((0, 0), registry.IdCounts());
+        Assert.Empty(_memory.PcIds);
+
+        // A host that connects is the PC's.
+        var connected = Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x"));
+        Assert.Equal(connected.DeskId, registry.PcIdOf(KeyA));
+        Assert.Single(_memory.PcIds);
+    }
+
+    [Fact]
+    public void Uses_that_only_repeat_do_not_write_the_whole_table_each_time_but_a_flush_does_when_some_wait()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read);
+        var id = Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x")).DeskId;
+        var written = _memory.PcIdWrites;
+
+        // The PC comes and goes every minute for a few hours: the last use is only good to a day, the table is not written for it every time.
+        for (var minute = 0; minute < 120; minute++)
+        {
+            clock.Now += TimeSpan.FromMinutes(1);
+            Assert.Equal(id, registry.Register(Asks(KeyA), DeskApi.QuickOn, "x").Host!.DeskId);
+        }
+
+        Assert.InRange(_memory.PcIdWrites - written, 0, 2);
+
+        // What waits is written when the server stops.
+        clock.Now += TimeSpan.FromMinutes(1);
+        registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        registry.Flush();
+        Assert.Equal(clock.Now, Assert.Single(_memory.PcIds).LastUsed);
+    }
+
+    [Fact]
+    public void The_same_PC_asking_again_before_it_connected_gets_the_same_id()
+    {
+        var registry = new DeskRegistry(_memory);
+        var first = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+        var second = registry.Register(Asks(KeyA), DeskApi.QuickOn, "x");
+
+        Assert.Equal(first.Host!.DeskId, second.Host!.DeskId);
+        Assert.Null(registry.FindByToken(first.Token));
+        Assert.Equal(DeskRegistry.RegisterProblem.None, second.Problem);
+    }
+
+    [Fact]
+    public void Only_so_many_PCs_a_day_get_an_id_that_is_kept_by_the_anonymous_way_and_the_next_day_the_gate_is_open_again()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read);
+        for (var index = 0; index < DeskRegistry.MaxNewPcIdsPerDay; index++)
+        {
+            // Hosts that connect (the counter counts entries, not requests); the clean-up of idle hosts is not what is tested here.
+            var registered = registry.Register(Asks(PcKey.Compute("machine-" + index, Server)), DeskApi.QuickOn, "x");
+            Assert.True(registered.PcId);
+            registry.Claim(registered.Host!);
+            clock.Now += TimeSpan.FromSeconds(1);
+        }
+
+        var beyond = registry.Register(Asks(PcKey.Compute("one-too-many", Server)), DeskApi.QuickOn, "x");
+        Assert.Equal(DeskRegistry.RegisterProblem.None, beyond.Problem);
+        Assert.False(beyond.PcId);
+        Assert.Equal(DeskRegistry.MaxNewPcIdsPerDay, registry.IdCounts().Pcs);
+
+        // The PCs that have an entry are not affected (their ids are kept); a day later a new one gets its entry.
+        Assert.True(registry.Register(Asks(PcKey.Compute("machine-0", Server)), DeskApi.QuickOn, "x").PcId);
+        clock.Now += TimeSpan.FromDays(1);
+        Assert.True(registry.Register(Asks(PcKey.Compute("one-too-many", Server)), DeskApi.QuickOn, "x").PcId);
+    }
+
+    [Fact]
+    public void A_device_that_goes_over_to_the_id_of_its_PC_leaves_its_old_id_barred_for_a_year()
+    {
+        var offered = new Queue<string>(["123456789", "223456789", "123456789", "323456789"]);
+        var registry = new DeskRegistry(_memory, newId: () => offered.Dequeue());
+        var device = Guid.NewGuid();
+
+        // The device had a random id; the app then registers it again with the key of the PC: it takes the PC's id.
+        var before = registry.DeviceId(device);
+        Assert.Equal("123456789", before);
+        var after = registry.DeviceId(device, KeyA);
+        Assert.Equal("223456789", after);
+        Assert.Equal(device, registry.DeviceOf(after));
+        Assert.Null(registry.DeviceOf(before));
+
+        // The old id is nobody else's now: the source offers it and the registry skips it.
+        var other = registry.Register(Asks(null), DeskApi.QuickOn, "x");
+        Assert.Equal("323456789", other.Host!.DeskId);
+        Assert.Contains(_memory.Retired, retired => retired.IdHash == PcKey.HashId("123456789"));
     }
 
     // ---- two hosts of one PC

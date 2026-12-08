@@ -25,6 +25,14 @@ public sealed class DeskPcIdStoreTests : IDisposable
 
     private static QuickRequest Asks() => new("KUNDE-PC", "windows", "1.0", null, Key);
 
+    // The host connects: only then is the id the PC's entry (the socket is the library's AgentLink, which a test of the registry alone cannot make).
+    private static string RegisterAndConnect(DeskRegistry registry)
+    {
+        var host = registry.Register(Asks(), DeskApi.QuickOn, "x").Host!;
+        registry.Claim(host);
+        return host.DeskId;
+    }
+
     [Fact]
     public void A_data_folder_from_before_the_fixed_ids_holds_none_and_gets_the_two_files_when_the_first_PC_registers()
     {
@@ -34,12 +42,12 @@ public sealed class DeskPcIdStoreTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_folder, "desk-pcids.json")));
 
         var registry = new DeskRegistry(store);
-        var host = registry.Register(Asks(), DeskApi.QuickOn, "x").Host!;
+        var hostId = RegisterAndConnect(registry);
 
         var written = JsonNode.Parse(File.ReadAllText(Path.Combine(_folder, "desk-pcids.json")))!.AsArray();
         var entry = Assert.Single(written)!.AsObject();
         Assert.Equal(["keyHash", "deskId", "created", "lastUsed"], entry.Select(pair => pair.Key).ToArray());
-        Assert.Equal((PcKey.Hash(Key), host.DeskId), (entry["keyHash"]!.GetValue<string>(), entry["deskId"]!.GetValue<string>()));
+        Assert.Equal((PcKey.Hash(Key), hostId), (entry["keyHash"]!.GetValue<string>(), entry["deskId"]!.GetValue<string>()));
         // The key itself is nowhere in the data folder.
         Assert.All(Directory.GetFiles(_folder), file => Assert.DoesNotContain(Key, File.ReadAllText(file)));
     }
@@ -49,7 +57,7 @@ public sealed class DeskPcIdStoreTests : IDisposable
     {
         var now = new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero);
         var first = new DeskRegistry(new DeskJsonStore(_folder), () => now);
-        var id = first.Register(Asks(), DeskApi.QuickOn, "x").Host!.DeskId;
+        var id = RegisterAndConnect(first);
 
         // A new process on the same folder.
         now += TimeSpan.FromDays(30);

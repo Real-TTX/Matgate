@@ -9,6 +9,13 @@ public sealed class DeskIdCleanup(DeskRegistry registry, ILogger<DeskIdCleanup> 
 {
     public static readonly TimeSpan Interval = TimeSpan.FromDays(1);
 
+    // The uses the registry still holds back (it writes the table of PCs at most every few minutes) are written when the server stops.
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        registry.Flush();
+        return base.StopAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval);

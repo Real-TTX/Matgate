@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
 using Matgate.Agent.Desk;
+using Matgate.Agent.Screen;
 using Xunit;
 
 namespace Matgate.DeskHost.Tests;
@@ -390,5 +391,19 @@ public sealed class DeskModeTests : IDisposable
 
         Assert.False(await Handshake.RevokeControlAsync());
         Assert.Equal(0, _toViewer.Count(DeskOps.Mode));
+    }
+
+    [Fact]
+    public void The_helper_of_a_service_is_not_told_the_mode_so_that_it_does_not_keep_watching_after_a_grant()
+    {
+        var open = new JsonObject { ["viewOnly"] = true, ["resolution"] = "native", ["fit"] = 0 };
+
+        var data = ScreenPlugin.HelperOpenData(open, "s1");
+
+        Assert.Equal("s1", data["session"]!.GetValue<string>());
+        Assert.False(data.ContainsKey("viewOnly"));
+        Assert.Equal("native", data["resolution"]!.GetValue<string>());
+        // The frame itself is left as it was (the service still reads the mode from it).
+        Assert.True(open["viewOnly"]!.GetValue<bool>());
     }
 }

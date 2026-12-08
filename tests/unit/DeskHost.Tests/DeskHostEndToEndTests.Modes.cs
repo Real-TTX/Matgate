@@ -144,21 +144,22 @@ public sealed partial class DeskHostEndToEndTests
     }
 
     [Fact]
-    public async Task A_second_host_of_the_same_PC_is_told_the_id_is_in_use_tries_again_and_gets_it_when_the_first_is_gone()
+    public async Task A_second_host_of_the_same_PC_is_told_the_id_is_in_use_and_takes_a_random_id_for_this_start()
     {
         var first = await StartHostAsync(pcKey: KeyOne);
         var firstStop = _stops[^1];
-        var second = await StartHostAsync(pcKey: KeyOne, waitOnline: false);
 
-        // The server says 409 id_in_use; the host says it in the word the window shows and keeps trying.
-        await Until(() => second.Host.Problem == QuickErrors.IdInUse);
-        Assert.NotEqual(DeskState.Online, second.Host.State);
+        // The server says 409 id_in_use; the host does not wait for the first one to go (another Windows user, a program that cannot be asked): it asks again without the key, is online
+        // with an id of its own for this start and says that the fixed id is busy.
+        var second = await StartHostAsync(pcKey: KeyOne);
+        Assert.Equal(DeskState.Online, second.Host.State);
+        Assert.NotEqual(first.Host.DeskId, second.Host.DeskId);
+        Assert.False(second.Host.IdIsFixed);
+        Assert.True(second.Host.FixedIdBusy);
+        Assert.Null(second.Host.Problem);
+        Assert.False(first.Host.FixedIdBusy);
         Assert.True(first.Host.State == DeskState.Online && _registry.Find(first.Host.DeskId)!.IsConnected);
-
         firstStop.Cancel();
         await first.Task.WaitAsync(Wait);
-        await Until(() => second.Host.State == DeskState.Online);
-        Assert.Equal(first.Host.DeskId, second.Host.DeskId);
-        Assert.True(second.Host.IdIsFixed);
     }
 }

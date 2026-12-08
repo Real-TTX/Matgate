@@ -28,6 +28,12 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <!-- The tests that run the registry without a socket (DeskRegistry.Claim). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeskServer.Tests" />
+    <InternalsVisibleTo Include="Desk.Tests" />
+  </ItemGroup>
+
   <ItemGroup>
     <!-- The types of the Desk-API: paths, requests, answers, the handshake. -->
     <ProjectReference Include="..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
