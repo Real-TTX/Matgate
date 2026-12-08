@@ -220,6 +220,15 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
             }
         }
 
+        // The next frame of any kind (the pictures too); null when the socket closed.
+        public async Task<AgentFrame?> NextRawAsync()
+        {
+            _pending ??= ReadAsync();
+            var frame = await _pending.WaitAsync(Wait);
+            _pending = null;
+            return frame;
+        }
+
         private async Task<AgentFrame?> ReadAsync()
         {
             try
@@ -408,6 +417,50 @@ public sealed class DeskHostEndToEndTests : IAsyncLifetime
         {
             return null;
         }
+    }
+
+    [Fact]
+    public async Task The_person_ending_the_session_stops_the_screen_tells_the_viewer_and_leaves_the_host_free_for_the_next()
+    {
+        var running = await StartHostAsync();
+        var host = running.Host;
+        var viewer = await OpenViewerAsync(host.DeskId!);
+        await viewer.SendAsync(DeskOps.Hello);
+        await viewer.ExpectAsync(DeskOps.Auth);
+        await viewer.SendAsync(DeskOps.Password, new JsonObject { ["password"] = "Abc234" });
+        await Until(() => running.Questions.Asked.Count == 1);
+        running.Questions.Answer.SetResult(true);
+        await viewer.ExpectAsync(DeskOps.Accepted);
+        await viewer.ExpectAsync("screen.ready");
+        Assert.Equal("Anna Meier", host.Viewer);
+
+        await host.EndSessionAsync();
+
+        Assert.Null(host.Viewer);
+        // The viewer is told that the screen ended (the pictures that were on their way may come first).
+        AgentFrame? frame;
+        do
+        {
+            frame = await viewer.NextRawAsync();
+        }
+        while (frame is not null && frame.Op != "screen.ended");
+        Assert.NotNull(frame);
+        // Free again: the viewer that was sent away leaves, and the next one (or the same, asking anew) is greeted and asked about again.
+        await viewer.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+        await Until(() =>
+        {
+            // free again once the server has noticed that the viewer left
+            if (!_registry.TryBeginViewer(host.DeskId!))
+            {
+                return false;
+            }
+
+            _registry.EndViewer(host.DeskId!);
+            return true;
+        });
+        var next = await OpenViewerAsync(host.DeskId!, "viewer-session-2");
+        await next.SendAsync(DeskOps.Hello);
+        Assert.True((await next.ExpectAsync(DeskOps.Auth)).Bool("passwordRequired"));
     }
 
     [Fact]
