@@ -339,7 +339,7 @@ Umgesetzt (Branch `feature/desk-host`, auf Schritt 3 aufgebaut). Alles in `agent
   Wiederverbinden mit gleicher ID, abgelaufene ID → neue, abgewiesener Host, dazu die Konsole (ID/Kennwort, Ja, Nein, `new`, `quit`, Abweisung).
 - **Nicht geprüft:** die echte Bildschirmaufnahme (DXGI, X11, macOS) als Tiles – die Tests nehmen das erzeugte Bild des Testmodus (ein Versuch mit der echten Aufnahme scheiterte hier: die Sitzung dieser Umgebung hat keinen Bildschirm, „This machine shows no screen right now“); der Vergleich ist plattformneutral, aber
   die Last auf einem großen Bildschirm ist nicht gemessen. Linux und macOS sind gebaut (`-r linux-x64`, `-r osx-arm64`), nicht gestartet; der Agent-Workflow auf CI läuft erst mit dem PR.
-### Schritt 5 – ThixDesk-Gerüst und Betrachter (braucht 3)
+### Schritt 5 – ThixDesk-Gerüst und Betrachter (braucht 3) – **erledigt (ThixDesk-Version 0.1, 8.12.2026)**
 
 - Repo aus ThixGate ableiten: Gerüst, MatDesktop-Kopie, Setup/Updates/Tray, CI (Windows + macOS, nur
   `workflow_dispatch` + Tags), Branding (Logo in Akzentfarbe).
@@ -350,6 +350,27 @@ Umgesetzt (Branch `feature/desk-host`, auf Schritt 3 aufgebaut). Alles in `agent
 - **Tests:** Core gegen einen Fake-Server (wie `MatgateTests` in ThixGate); UiTests headless hell/dunkel.
 - **Fertig wenn:** Gegen ein lokales Matgate + `matgate-agent` im Desk-Modus: ID eingeben → Nachfrage am Host → Bild,
   Maus, Tastatur gehen.
+
+Umgesetzt im Repo [Real-TTX/ThixDesk](https://github.com/Real-TTX/ThixDesk) (Branch `feature/viewer`, PR gegen `dev`, nicht gemergt); Matgate als Submodul
+`external/Matgate` auf main ab `49a96e0`.
+
+- **Gerüst aus ThixGate abgeleitet:** `ThixDesk.slnx`, `src/ThixDesk.Core`, `src/ThixDesk` (Avalonia, MatDesktop-Kopie), Setup/Updates/Autostart/Tray/SelfTest/Snapshot,
+  `tests/ThixDesk.Tests` und `tests/ThixDesk.UiTests`, macOS-Paket, Branding in `#9333EA`. **CI nur per `workflow_dispatch` und Tag `v*`** (Windows + macOS), nicht bei jedem Push.
+  Weggelassen: alles Remote-Manager-Spezifische (Bibliothek, RDP/VNC/SSH, Dateien, Datenbanken, ThixCloud-Vertrag).
+- **`ThixDesk.Core`:** `DeskServers` (Konten, eines Standard; erkannt über `/app/api/desk/info`, ohne `api >= 1` abgelehnt; Anmeldung im Browser mit PKCE und `client_id=thixdesk`;
+  Token im Tresor), `DeskClient` (Sitzungen, Einladungen), `DeskScreen` (`IScreenBackend` von Mat.Remote für `/app/api/desk/{id}/screen?picture=tiles` mit dem Handshake
+  `desk.hello/auth/password/accepted/denied` und `ScreenTiles.Unpack`). Die Typen kommen aus `Mat.Remote.Contracts/Desk`, die Bildschirm-Schnittstellen aus `Mat.Remote`.
+- **UI:** Startseite (rechts „Anderen PC steuern“: Server, Desk-ID, wartende Sitzungen, „QuickDesk erstellen“ → Einladung mit Code und Links; links „Diesen PC freigeben“ als Platzhalter),
+  Einstellungen › Server, Betrachter-Tab (Bild, Maus, Tastatur mit Scancodes, Strg+Alt+Entf, Vollbild-Leiste, Statusleiste; „Warte auf Bestätigung am anderen PC …“, „Abgelehnt“).
+- **Tests:** Core gegen Fake-Server (32), UiTests headless hell/dunkel mit einer ganzen Sitzung gegen den Fake (16), `ThixDesk.exe --self-test` des getrimmten Windows-Pakets.
+  **Ende zu Ende** (opt-in `DeskEndToEndTests`): Matgate nativ (`dotnet Matgate.dll`, kein Docker) + `matgate-agent desk --server http://127.0.0.1:18300` im Testmodus
+  (`MATGATE_AGENT_SCREEN_TEST=1`): Anmeldung über Matgates Seiten, wartender Host in der Liste, falsches Kennwort → der Host fragt nochmal, richtiges Kennwort → Nachfrage am Host →
+  Bild, Maus, Taste; ein zweiter Host sagt nein → „Abgelehnt“. Auch einmal gegen die echte Bildschirmaufnahme des Agents (DXGI): das Bild kam an.
+- **Gefunden:** der Agent liest die Flags der Eingabe (`d`, `e`) als JSON-Boolean (wie Matgates Seite) und **beendet sich mit einer unbehandelten Ausnahme**, wenn eine Zahl kommt
+  (`AgentFrame.Bool` in `ScreenSession.Input`). ThixDesk schickt Booleans. Der Agent sollte kaputte Eingaben verwerfen statt zu sterben (eigener kleiner Schritt in Matgate).
+- **Nicht geprüft:** macOS (nur der macOS-Job der CI), die CI selbst (noch nicht gestartet), die Wirkung von Maus und Taste auf einem echten Windows-Desktop (nur: der Host nimmt sie an).
+  Die Links der Einladung (`/desk/quick/{code}/{os}`) laufen ins Leere, bis Schritt 6 die Datei ausliefert. `ThixDesk.exe` ist 61 MB, weil Mat.Remote seine SQL-/SSH-/SMB-Pakete mitbringt –
+  ein schlankeres Projekt nur für Verträge und Bildschirm-Schnittstellen wäre ein eigener Schritt (Mat.Remote ist in ThixDesk nur für `IScreenBackend`/`IScreenHost` referenziert).
 
 ### Schritt 6 – QuickDesk (braucht 4; 5 für den Ende-zu-Ende-Test)
 
