@@ -169,6 +169,79 @@ public sealed partial class DeskServerTests
     }
 
     [Fact]
+    public async Task A_store_that_fails_while_the_service_flushes_does_not_lock_up_the_registry()
+    {
+        // The flush of the service fails (after a while) while a registration, with the fallback write due, waits for the same store: neither may wait for the other for ever.
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read);
+        // The first entry is written at once (the fallback is due); the second waits for the flush of the service.
+        Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "a"));
+        Connect(registry, registry.Register(Asks(PcKey.Compute("third-machine-id", Server)), DeskApi.QuickOn, "c"));
+        using var inStore = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        _memory.BeforeSavePcIds = () =>
+        {
+            inStore.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            throw new IOException("database gone");
+        };
+
+        var flush = Task.Run(() => Assert.ThrowsAny<IOException>(registry.Flush));
+        Assert.True(inStore.Wait(TimeSpan.FromSeconds(5)));
+        clock.Now += TimeSpan.FromMinutes(11);
+        var register = Task.Run(() => Connect(registry, registry.Register(Asks(KeyB), DeskApi.QuickOn, "b")));
+        await Task.Delay(200);
+        release.Set();
+
+        var both = Task.WhenAll(flush, register);
+        Assert.Same(both, await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))));
+        await both;
+        _memory.BeforeSavePcIds = null;
+        Assert.Equal((3, 0), registry.IdCounts());
+
+        // What failed is written by the next flush.
+        registry.Flush();
+        Assert.Equal(3, _memory.PcIds.Count);
+    }
+
+    [Fact]
+    public void A_failed_write_of_the_table_of_PCs_does_not_lose_the_barred_ids()
+    {
+        var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var registry = new DeskRegistry(_memory, clock.Read, () => "111111111");
+        Connect(registry, registry.Register(Asks(KeyA), DeskApi.QuickOn, "a"));
+        registry.Flush();
+
+        // The entry expires; writing the table fails once.
+        clock.Now += TimeSpan.FromDays(91);
+        var failures = 1;
+        _memory.BeforeSavePcIds = () =>
+        {
+            if (failures-- > 0)
+            {
+                throw new IOException("database gone");
+            }
+        };
+        try
+        {
+            registry.Cleanup();
+        }
+        catch (IOException)
+        {
+            // The clean-up may hear of it; the service logs it.
+        }
+
+        registry.Flush();
+        registry.Flush();
+        Assert.Empty(_memory.PcIds);
+        Assert.Contains(_memory.Retired, retired => retired.IdHash == PcKey.HashId("111111111"));
+
+        // After a restart the id is still barred.
+        var restarted = new DeskRegistry(_memory, clock.Read);
+        Assert.Equal((0, 1), restarted.IdCounts());
+    }
+
+    [Fact]
     public void An_expired_id_is_not_given_to_another_PC_for_a_year_and_then_it_may_be_again()
     {
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -521,7 +594,7 @@ public sealed partial class DeskServerTests
     }
 
     [Fact]
-    public void Many_new_entries_do_not_write_the_whole_table_each_time_and_a_flush_does_not_hold_the_registry()
+    public async Task Many_new_entries_do_not_write_the_whole_table_each_time_and_a_flush_does_not_hold_the_registry()
     {
         var clock = new Clock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var slow = new SlowStore();
@@ -546,7 +619,7 @@ public sealed partial class DeskServerTests
         Assert.NotNull(registry.Register(Asks(KeyB), DeskApi.QuickOn, "other").Host);
         Assert.Null(registry.Find("000000000"));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"The registry waited {watch.Elapsed} for the store.");
-        flushing.Wait();
+        await flushing;
         Assert.Contains(slow.Last, entry => entry.KeyHash == PcKey.Hash(KeyA));
     }
 

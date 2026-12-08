@@ -137,6 +137,11 @@ public sealed class DeskRegistry
     private long _retiredVersion;
     private long _retiredWritten;
 
+    // A write that failed, noted without the registry's lock (Write holds _writeGate and must never wait for _gate: WriteIfDue takes the two the other way round). Snapshot folds them back
+    // into the dirty flags under the lock.
+    private int _pcWriteFailed;
+    private int _retiredWriteFailed;
+
     // The clock and the source of the ids are parameters so that a test sets them (and the size of the table, which is too big to fill in a test).
     public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null, int maxPcIds = MaxPcIds)
     {
@@ -700,7 +705,7 @@ public sealed class DeskRegistry
 
     private void WriteIfDue(DateTimeOffset now)
     {
-        if ((_pcDirty || _retiredDirty) && now - _lastPcSave >= PcSaveGap)
+        if ((_pcDirty || _retiredDirty || Volatile.Read(ref _pcWriteFailed) != 0 || Volatile.Read(ref _retiredWriteFailed) != 0) && now - _lastPcSave >= PcSaveGap)
         {
             // The fallback: under the registry's lock, at most every few minutes. The service's flush does the same work outside it.
             var (pcs, pcVersion, retired, retiredVersion) = Snapshot(now);
@@ -720,6 +725,16 @@ public sealed class DeskRegistry
     {
         DeskPcId[]? pcs = null;
         DeskRetiredId[]? retired = null;
+        if (Interlocked.Exchange(ref _pcWriteFailed, 0) != 0)
+        {
+            _pcDirty = true;
+        }
+
+        if (Interlocked.Exchange(ref _retiredWriteFailed, 0) != 0)
+        {
+            _retiredDirty = true;
+        }
+
         if (_pcDirty || _pcStale)
         {
             pcs = new DeskPcId[_pcByKey.Count];
@@ -746,29 +761,13 @@ public sealed class DeskRegistry
         return (pcs, _pcVersion, retired, _retiredVersion);
     }
 
-    // The writes, one after the other and never an older snapshot after a newer one. A store that throws: what it was given is due again, and the caller hears of it.
+    // The writes, one after the other and never an older snapshot after a newer one. The barred ids go first: after a crash between the two, an id is never free and unbarred at once.
+    // Each list is tried even if the other failed; a store that throws: what it was given is due again (noted without the registry's lock), and the caller hears of the first failure.
     private void Write(DeskPcId[]? pcs, long pcVersion, DeskRetiredId[]? retired, long retiredVersion)
     {
         lock (_writeGate)
         {
-            try
-            {
-                if (pcs is not null && pcVersion > _pcWritten)
-                {
-                    _store.SavePcIds(pcs);
-                    _pcWritten = pcVersion;
-                }
-            }
-            catch
-            {
-                lock (_gate)
-                {
-                    _pcDirty = true;
-                }
-
-                throw;
-            }
-
+            Exception? failure = null;
             try
             {
                 if (retired is not null && retiredVersion > _retiredWritten)
@@ -777,14 +776,29 @@ public sealed class DeskRegistry
                     _retiredWritten = retiredVersion;
                 }
             }
-            catch
+            catch (Exception exception)
             {
-                lock (_gate)
-                {
-                    _retiredDirty = true;
-                }
+                Interlocked.Exchange(ref _retiredWriteFailed, 1);
+                failure = exception;
+            }
 
-                throw;
+            try
+            {
+                if (pcs is not null && pcVersion > _pcWritten)
+                {
+                    _store.SavePcIds(pcs);
+                    _pcWritten = pcVersion;
+                }
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Exchange(ref _pcWriteFailed, 1);
+                failure ??= exception;
+            }
+
+            if (failure is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
         }
     }
