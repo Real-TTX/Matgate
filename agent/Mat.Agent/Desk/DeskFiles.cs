@@ -268,6 +268,12 @@ public sealed class DeskFiles
     // The Downloads folder of the person using this machine.
     public static string DownloadsFolder()
     {
+        // MATGATE_AGENT_SCREEN_TEST=1 (the tests): nobody's real Downloads folder gets files from a test.
+        if (Screen.ScreenPlugin.TestMode)
+        {
+            return Path.Combine(Path.GetTempPath(), "Matgate Agent", "Downloads (Test)");
+        }
+
         if (OperatingSystem.IsWindows())
         {
             // FOLDERID_Downloads - the folder can be moved by the person, so not "%USERPROFILE%\Downloads".

@@ -385,7 +385,7 @@ that is the **desk mode** below.
     { id, index, offset }` + bytes, `screen.clip.end { id }`; they land **in the person's Downloads folder (FOLDERID_Downloads / `~/Downloads`) and
     nowhere else** - only a plain file name is taken from the viewer (no path, no reserved names), a file there is never replaced (`name (2).ext`), at most
     100 files and 2 GB each, and a transfer is **all or nothing** (hidden `*.matgate-part` files, renamed at the end, deleted when the session ends or
-    files are switched off). On Windows a saved file carries the internet zone mark. The host answers `screen.file.done` / `screen.file.failed`.
+    files are switched off). On Windows a saved file carries the internet zone mark; with `MATGATE_AGENT_SCREEN_TEST=1` the folder is a temp folder (`Matgate Agent/Downloads (Test)`), never the real Downloads. The host answers `screen.file.done` / `screen.file.failed`.
   - **Notices:** `DeskHost.Notice` (`DeskNotice`: clipboard from/to the viewer, a file coming, a file saved with its path, a refusal, sound on/off) -
     QuickDesk shows every one; nothing of this happens unnoticed (and never with the content of a clipboard).
   - The viewer learns what the host allows with `screen.desk.features` (`DeskSessionFeatures`) when the screen opens and when the person switches
