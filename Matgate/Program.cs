@@ -172,6 +172,8 @@ builder.Services.AddSingleton<AppDeviceStore>();
 builder.Services.AddSingleton<DeskRegistry>();
 builder.Services.AddSingleton<DeskSettingsStore>();
 builder.Services.AddSingleton<DeskQuickLimiter>();
+builder.Services.AddSingleton<DeskDownloadLimiter>();
+builder.Services.AddSingleton<QuickDeskFiles>();
 builder.Services.AddSingleton<DeskService>();
 builder.Services.AddSingleton<Matgate.Agent.DeskRelay>();
 

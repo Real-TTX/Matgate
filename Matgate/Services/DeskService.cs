@@ -117,20 +117,29 @@ public sealed class DeskService(
         return registry.SessionsFor(user, servers, agents);
     }
 
-    // An invitation of this user, with the downloads that carry it (the server hands the host program out under them - plan, step 6).
-    public InviteResponse CreateInvite(MatgateUser user, string? note)
+    // An invitation of this user, with the downloads that carry it (the server hands the host program out under them: QuickDeskFiles). No invitation (and nothing kept) when the address cannot go into a file name: not https, or too long (the address goes into the name; it is refused here, not when somebody loads it).
+    public (InviteResponse? Invite, QuickDeskFiles.Problem Problem) CreateInvite(MatgateUser user, string? note, Uri publicAddress)
     {
+        if (QuickDeskFiles.AddressProblem(publicAddress, new string('A', DeskApi.InviteLength)) is var problem and not QuickDeskFiles.Problem.None)
+        {
+            return (null, problem);
+        }
+
         var invite = registry.CreateInvite(user.Id, note);
-        return new InviteResponse(
+        return (new InviteResponse(
             invite.Code,
             invite.Note.Length > 0 ? invite.Note : null,
             invite.Expires,
-            new Dictionary<string, string>
-            {
-                ["windows"] = $"/desk/quick/{invite.Code}/windows",
-                ["macos"] = $"/desk/quick/{invite.Code}/macos",
-            });
+            QuickDeskFiles.Systems.ToDictionary(system => system, system => $"/desk/quick/{invite.Code}/{system}")), QuickDeskFiles.Problem.None);
     }
+
+    // The invitations of a user that still count, newest first (the page "QuickDesk erstellen").
+    public IReadOnlyList<DeskInvite> InvitesOf(MatgateUser user) => registry.InvitesOf(user.Id);
+
+    public bool IsInviteValid(string? code) => registry.IsInviteValid(code);
+
+    // The setting of the server: whether QuickDesk may be used at all.
+    public bool QuickDeskAllowed => settings.Current.QuickDesk != DeskApi.QuickOff;
 
     // The host a viewer asked for by its id. A QuickDesk host may be reached by anybody signed in who knows its id (the password is the host's to
     // check, and so is the question); a device only by who may connect to it, as in the browser.

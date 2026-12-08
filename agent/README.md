@@ -372,7 +372,7 @@ that is the **desk mode** below.
   or a session and stop the screen.
 - **`matgate-agent desk --server https://desk.example.com [--invite K7Q2] [--name PC]`** tries it out (`DeskConsole`): ID and password on the
   console, the question "Allow? [y/N]" on the console, `new` for a new password, `quit` to stop; exit status 1 when the server turns the host
-  away, 2 for a wrong address. QuickDesk's window will do the same with buttons - it is the same `DeskHost`.
+  away, 2 for a wrong address. QuickDesk's window (ThixDesk repo, `src/QuickDesk`) does the same with buttons - it is the same `DeskHost`.
 - **`DeskGate`** is the plugin in front of the screen: `screen.open` and every `screen.*` event of the viewer (mouse, keyboard, clipboard)
   get through **only for the session the person said yes to** - the server holds back as well (`DeskRelay`), but the host does not rely on it.
 - **Picture `tiles`** (`"picture": "tiles"` in `screen.open`, the default of the Desk-API): no H.264 and no scaling - the rectangle of the
