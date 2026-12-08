@@ -5,9 +5,9 @@ namespace Matgate.Display.Video;
 // last one (all macroblocks skipped) or replace single macroblocks. No encoder library is needed to make it, and no decoder
 // can get it wrong by rounding.
 //
-// Two uses: OpenH264Decoder decodes one picture of it when a library is loaded (an unknown layout of the library's structures
+// Public so that the tests of the viewers (ThixDesk, ThixGate) can feed their decoders with it. Two uses: OpenH264Decoder decodes one picture of it when a library is loaded (an unknown layout of the library's structures
 // shows as a wrong size or wrong samples, and the library is refused), and the tests feed whole sequences to the decoder.
-internal sealed class H264PcmStream
+public sealed class H264PcmStream
 {
     private const int MacroblockSize = 16;
     private const int FrameNumberBits = 4;
