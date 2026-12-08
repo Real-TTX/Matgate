@@ -1,6 +1,6 @@
 namespace Mat.Remote.Contracts.Desk;
 
-// GET /app/api/desk/info (anonymous): { "api": 1, "kind": "matgate", "name": "...", "version": "...", "quickDesk": true, "features": ["screen","clipboard","audio","files"] }.
+// GET /app/api/desk/info (anonymous): { "api": 1, "kind": "matgate", "name": "...", "version": "...", "quickDesk": true, "features": ["screen","clipboard","audio","files","h264"] }.
 // "quickDesk" says whether a host may register without more than a name; "quickDeskMode" says how (DeskApi.QuickOn/QuickInvite/QuickOff).
 public sealed record DeskInfo(
     int Api,

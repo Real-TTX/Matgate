@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Mat.Remote: Matgate's own remote engine (RDP, VNC, sound, clipboard, the H.264 encoder) and its clients for files (SFTP, FTP, SMB, WebDAV)
+    Mat.Remote: Matgate's own remote engine (RDP, VNC, sound, clipboard, the H.264 encoder, and OpenH264 as a decoder for viewers) and its clients for files (SFTP, FTP, SMB, WebDAV)
     and databases (SQL Server, MySQL, PostgreSQL), without ASP.NET.
     Used by Matgate (server: picture as H.264 to the browser) and by ThixGate (desktop: picture drawn directly).
     The namespaces stay Matgate.Display.* so that Matgate's code and data are unchanged by the move.

@@ -30,7 +30,10 @@ public static class DeskApi
     // sign-in), an installed agent's is its own.
     public const string QuickTokenPrefix = "mdq_";
 
-    // The viewer's side of a screen asks for one of these pictures (query "picture").
+    // The viewer's side of a screen asks for one of these pictures (query "picture"). H.264 is the video the browser decodes too: Annex B, one
+    // "screen.video" event per picture with the stream in the payload (seq, key, width, height). A host that cannot make the picture asked for
+    // (no H.264 encoder) sends tiles and says so in the "picture" of its screen.monitor event, which is what a viewer goes by; a viewer whose
+    // decoder fails while the session runs asks for tiles again (screen.config { picture: "tiles" }).
     public const string PictureTiles = "tiles";
     public const string PictureH264 = "h264";
 
@@ -42,7 +45,10 @@ public static class DeskApi
     public const string FeatureAudio = "audio";
     public const string FeatureFiles = "files";
 
-    public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles];
+    // The server carries the picture "h264". A viewer asks for it only when this is listed (an older server does not list it and gets tiles).
+    public const string FeatureH264 = "h264";
+
+    public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles, FeatureH264];
 
     // An invitation's code: four characters of the alphabet below (no 0/O/1/I/L - read aloud and typed in by hand).
     public const string InviteAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
