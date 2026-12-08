@@ -435,6 +435,8 @@ public static partial class EndpointMapping
         {
             try
             {
+                // In the terminal too, in red: inside the shell the page hides its status line, and the terminal is all one sees.
+                await WriteAsync($"\r\u001b[2K\u001b[31m{message}\u001b[0m\r\n");
                 await SendControlAsync(new { type = "error", message });
             }
             catch (Exception exception) when (exception is WebSocketException or OperationCanceledException)
@@ -473,7 +475,10 @@ public static partial class EndpointMapping
                         }
                     }
 
+                    // Said in the terminal while it connects: a server that does not answer takes half a minute, and the page shows nothing else.
+                    await WriteAsync($"\u001b[2mConnecting to {server.Host}:{server.Port} …\u001b[0m");
                     client = await ConnectAsync(server, user, password ?? "", key);
+                    await WriteAsync("\r\u001b[2K");
                     if (client is null)
                     {
                         // Without a password yet, a refused key is no "Access denied": the password comes next.
@@ -507,9 +512,7 @@ public static partial class EndpointMapping
             {
                 if (socket.State == WebSocketState.Open)
                 {
-                    await RefuseAsync(exception is System.Net.Sockets.SocketException or SshConnectionException
-                        ? $"The SSH server {server.Host}:{server.Port} cannot be reached."
-                        : "The SSH connection was lost.");
+                    await RefuseAsync(SshFailure.Words(exception, server.Host, server.Port));
                 }
 
                 return null;
