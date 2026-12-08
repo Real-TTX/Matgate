@@ -806,7 +806,7 @@ public static class AgentScreenPage
                 if (kind !== 'display') {
                     // An agent's screen is the machine's own desktop: there is nothing to come back to but
                     // the desktop itself, and every connection is a session of its own.
-                    session = crypto.randomUUID();
+                    session = (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)));
                 }
                 else if (!session || sessionOver) {
                     const fromAddress = params.get('session') || '';
@@ -819,7 +819,7 @@ public static class AgentScreenPage
                         return;
                     }
                     showNotice(text.connecting);
-                    session = picked || crypto.randomUUID();
+                    session = picked || (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)));
                     params.set('session', session);
                     try {
                         history.replaceState(null, '', location.pathname + '?' + params.toString());
@@ -2159,7 +2159,7 @@ public static class AgentScreenPage
             // ---- clipboard: this device -> the machine ---------------------------------------------------
             const CHUNK = 192 * 1024;
             const uploadFiles = async (files, kind) => {
-                const id = crypto.randomUUID();
+                const id = (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)));
                 remoteClip = null;
                 remoteFiles = null;
                 paintClipFiles();
