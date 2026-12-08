@@ -426,7 +426,7 @@ public sealed class DeskGateFilesTests : IDisposable
     {
         await AcceptAndOpenAsync();
 
-        await Send(Frame("screen.clip.begin", new JsonObject { ["id"] = "i1", ["kind"] = "image", ["paste"] = true, ["files"] = new JsonArray(new JsonObject { ["name"] = "..\..\tool.exe" }) }));
+        await Send(Frame("screen.clip.begin", new JsonObject { ["id"] = "i1", ["kind"] = "image", ["paste"] = true, ["files"] = new JsonArray(new JsonObject { ["name"] = "../tool.exe" }) }));
         await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 0 }, new byte[3]));
         await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 3 }, new byte[2]));
         await Send(Frame("screen.clip.end", new JsonObject { ["id"] = "i1" }));
