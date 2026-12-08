@@ -53,7 +53,11 @@ public static class DeskOps
 public sealed record DeskHello(string Session, string? Viewer = null, string? Server = null, bool InviteOwner = false, string? Picture = null, string? Quality = null);
 
 // The host's answer: does it want a password?
-public sealed record DeskAuth(string Session, bool PasswordRequired);
+// "AttemptsLeft" is set when the host asks again after a wrong password (three tries, then DeskDenied "password" and a lock of 30 seconds).
+public sealed record DeskAuth(string Session, bool PasswordRequired)
+{
+    public int? AttemptsLeft { get; init; }
+}
 
 public sealed record DeskPassword(string Session, string Password);
 

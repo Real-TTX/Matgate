@@ -295,7 +295,7 @@ der Bildschirm-Leitung (AgentWire-Frame, `Data.session`), nicht eigene Wege.
   einem echten Listener (ohne Token, falscher Token, Token der anderen App, unbekannte ID, Ende zu Ende).
 - **Nicht geprüft:** die Seite Verwaltung → Fernwartung im Browser (nur gebaut) und der Docker-Build (kein Docker auf diesem Rechner).
 
-### Schritt 4 – Desk-Modus im Agent (braucht 2, parallel zu 3 möglich)
+### Schritt 4 – Desk-Modus im Agent (braucht 2, parallel zu 3 möglich) – **erledigt (Agent 0.17.0, Mat.Agent 0.2.0, 8.12.2026)**
 
 - In `Mat.Agent`: `DeskHost` – holt per `POST /api/desk/quick` eine ID, verbindet `/api/desk/attach`, erzeugt
   das Kennwort (6 Zeichen ohne 0/O/1/l), führt den Handshake (`desk.hello/auth/password/accepted/denied`), fragt über
@@ -305,6 +305,40 @@ der Bildschirm-Leitung (AgentWire-Frame, `Data.session`), nicht eigene Wege.
 - Höchstens **ein** Betrachter gleichzeitig im Desk-Modus.
 - **Tests:** Handshake (falsches Kennwort → 3 Versuche, dann 30 s Sperre), Ablehnen, Tiles gegen ein Testbild.
 
+Umgesetzt (Branch `feature/desk-host`, auf Schritt 3 aufgebaut). Alles in `agent/Mat.Agent/Desk/` und `Screen/TileEncoder.cs`, plattformneutral
+(Windows, Linux und macOS bauen es); kein Fenster – die Nachfrage ist der Rückruf, das Fenster ist Schritt 6.
+
+- **`DeskHost`:** `POST /api/desk/quick`, `/api/desk/attach` (Bearer `mdq_…`, `Connection` wie überall), hält die Verbindung; nach einem Abbruch kommt er mit
+  **demselben Token** zurück (zwei Minuten gehört die ID noch ihm), danach – oder wenn der Server sie vergessen hat (401) – fragt er nach einer neuen ID.
+  Zustände `Starting/Online/Reconnecting/Failed/Stopped`, `DeskId`, `Password`, `Viewer`, `Problem`, Ereignis `Changed` (daraus baut Schritt 6 sein Fenster).
+  Weist der Server den Host ab (`quickdesk_off`, `invite_required`, `invite_unknown`), bleibt er `Failed` mit dem Grund des Servers. Adresse nur `https`,
+  `http` nur für diesen Rechner (`DeskHost.CheckServer`, dieselbe Regel wie für den Namen der QuickDesk-Datei).
+- **`DeskHandshake`:** Kennwort (6 Zeichen aus 57, **ohne 0 O 1 I l** – das große I kam zur Liste des Plans dazu –, kryptografisch zufällig, `NewPassword()`), drei
+  Versuche (`desk.auth` meldet `attemptsLeft`, neu in `DeskAuth`), danach `desk.denied "password"` und **30 s Sperre** (jedes `desk.hello` davor wird
+  ohne Versuch mit `password` abgewiesen). Bei `inviteOwner=true` (setzt der Server, siehe Schritt 3) **kein Kennwort, die Nachfrage immer**. Die Nachfrage läuft auf
+  eigener Task (`DeskRequest`: Betrachter, Server, Eingeladen, `Cancelled`), damit `desk.bye` durchkommt; ein spätes „Ja“ nach dem Weggehen des Betrachters wird verworfen.
+  **Ein** Betrachter zugleich (`busy`). `desk.bye` und Verbindungsabbruch beenden Nachfrage bzw. Sitzung und stoppen den Bildschirm.
+- **`DeskGate`:** das einzige Plugin der Desk-Verbindung, davor liegt der Bildschirm. `screen.open` und jedes `screen.*`-Ereignis des Betrachters (Maus, Tastatur,
+  Zwischenablage) gehen **nur für die angenommene Sitzung** durch – der Server hält schon selbst zurück (`DeskRelay`), der Host verlässt sich nicht darauf.
+- **`tiles`:** `ScreenTiles` (Packen **und** Entpacken, `Format`) liegt jetzt in `Mat.Remote.Contracts/Desk` und ist die eine Klasse für Matgates Sitzung für Apps
+  (`ScreenSession.PackTile`/`TileFormat` rufen sie nur noch auf – keine Verhaltensänderung), den Agenten und später ThixDesk. Im Agenten (`ScreenSession` in
+  `Screen/ScreenPlugin.cs`) ersetzt `TileVideoEncoder` den H.264-Encoder, wenn `screen.open` `picture=tiles` trägt: kein Skalieren, kein NV12, der Takt
+  (`screen.ack`, höchstens drei unterwegs) ist derselbe, höchstens 30 Bilder/s. **Abweichung vom Plan:** die Aufnahmen (DXGI, X11, macOS) melden nur „das Bild hat sich
+  geändert“, nicht wo – das Rechteck wird deshalb durch Vergleich mit dem Bild davor gefunden (`TileEncoder`; das vierte Byte eines Pixels zählt nicht).
+  DXGI-Änderungsrechtecke könnten das später abkürzen, wenn der Vergleich auf großen Bildschirmen zu viel kostet.
+- **Zum Ausprobieren:** `matgate-agent desk --server <url> [--invite code] [--name PC]` (`DeskConsole` in `Mat.Agent`, Aufruf in `Program.cs`): ID und Kennwort auf der
+  Konsole, die Nachfrage „Allow? [y/N]“ auf der Konsole, `new` würfelt das Kennwort neu, `quit` beendet; Status 1, wenn der Server den Host abweist, 2 bei falscher Adresse.
+- Das Projektgerüst: `Mat.Agent` verweist auf `Mat.Remote.Contracts` (`GlobalPropertiesToRemove="AgentForWindows"`, damit der Bau nicht doppelt und gleichzeitig
+  läuft), der Agent-Workflow läuft auch bei Änderungen dort. Der installierte Matgate-Agent bietet den Desk-Modus **noch nicht** an (Schritt 5/9: „Unbeaufsichtigter Zugriff“
+  bzw. ThixDesk „Diesen PC freigeben“ benutzen `DeskHost`).
+- **Tests:** `tests/unit/DeskHost.Tests` (49, im Windows-Bau; Mat.Agent und Matgate tragen beide `AgentWire`, darum erreicht der Test Matgate über den extern alias
+  `MatgateServer`): `TileEncoder` (ganzes Bild, nichts geändert → kein Tile, ein Pixel, zwei Stellen → ein Rechteck, Schlüsselbild, Tiles übereinandergelegt = Bild),
+  Handshake (Kennwort richtig/falsch, 3 Versuche, 30 s Sperre mit steuerbarer Uhr, Ablehnen, Einladung ohne Kennwort aber mit Nachfrage, `desk.bye` während der Nachfrage,
+  zweiter Betrachter, neues Kennwort, Gate), der Bildschirm im Testmodus als Tiles (ganzes Bild, dann nur die Änderung, Takt ohne Bestätigung, ohne `picture` weiter Video) und
+  **der Host gegen Matgates echte Serverseite** (`DeskRelay` auf echtem Listener, Fake-Betrachter): ID, Kennwort, Nachfrage mit Namen, Bild als Tiles, Einladung, Ablehnen, Sperre,
+  Wiederverbinden mit gleicher ID, abgelaufene ID → neue, abgewiesener Host, dazu die Konsole (ID/Kennwort, Ja, Nein, `new`, `quit`, Abweisung).
+- **Nicht geprüft:** die echte Bildschirmaufnahme (DXGI, X11, macOS) als Tiles – die Tests nehmen das erzeugte Bild des Testmodus (ein Versuch mit der echten Aufnahme scheiterte hier: die Sitzung dieser Umgebung hat keinen Bildschirm, „This machine shows no screen right now“); der Vergleich ist plattformneutral, aber
+  die Last auf einem großen Bildschirm ist nicht gemessen. Linux und macOS sind gebaut (`-r linux-x64`, `-r osx-arm64`), nicht gestartet; der Agent-Workflow auf CI läuft erst mit dem PR.
 ### Schritt 5 – ThixDesk-Gerüst und Betrachter (braucht 3)
 
 - Repo aus ThixGate ableiten: Gerüst, MatDesktop-Kopie, Setup/Updates/Tray, CI (Windows + macOS, nur

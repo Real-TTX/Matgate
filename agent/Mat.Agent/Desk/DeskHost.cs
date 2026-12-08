@@ -1,0 +1,313 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.WebSockets;
+using System.Text.Json;
+using Mat.Remote.Contracts.Desk;
+
+namespace Matgate.Agent.Desk;
+
+public enum DeskState
+{
+    // Not started, or asking the server for an ID.
+    Starting,
+
+    // Connected: the ID and the password can be told to the supporter.
+    Online,
+
+    // The connection broke; the ID is kept for two minutes, and the host tries again.
+    Reconnecting,
+
+    // The server will not have this host (QuickDesk is off, an invitation is needed or wrong): see Problem.
+    Failed,
+
+    Stopped,
+}
+
+// What a desk host needs to know.
+public sealed class DeskHostOptions
+{
+    // The server ("https://desk.example.com"). https, or http for a server on this machine (tests, a local Matgate).
+    public required Uri Server { get; init; }
+
+    // The question to the person at the machine (see DeskHandshake). Required: nobody is let in without one.
+    public required Func<DeskRequest, Task<bool>> Confirm { get; init; }
+
+    // The name the supporter sees for this machine.
+    public string Name { get; init; } = Environment.MachineName;
+
+    public string Version { get; init; } = "";
+
+    // The code of an invitation (from the name of the QuickDesk file), or null.
+    public string? Invite { get; init; }
+
+    // What the host shows of the machine: by default the screen, as it is (Mat.Agent's ScreenPlugin).
+    public IAgentScreen? Screen { get; init; }
+
+    // How the first retry is spaced; it doubles up to 15 seconds.
+    public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    public Func<DateTimeOffset>? Clock { get; init; }
+
+    public Func<string>? NewPassword { get; init; }
+
+    public HttpMessageHandler? HttpHandler { get; init; }
+
+    public Action<string>? Log { get; init; }
+}
+
+// A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
+// (POST /api/desk/quick), connects outwards (/api/desk/attach, no port is opened), and shows its ID and its password. A viewer is let in only
+// through the handshake (DeskHandshake). When the connection breaks, the host connects again with the same token - for two minutes the ID is
+// still its own; after that, or when the server has forgotten it, it asks for a new one.
+public sealed class DeskHost
+{
+    private const string Local = "localhost";
+
+    private readonly DeskHostOptions _options;
+    private readonly DeskHandshake _handshake;
+    private readonly IAgentPlugin _plugin;
+    private readonly Func<DateTimeOffset> _clock;
+    private string? _token;
+    private TimeSpan _idleLifetime = TimeSpan.FromMinutes(2);
+    private DateTimeOffset _lastOnline;
+
+    public DeskHost(DeskHostOptions options)
+    {
+        CheckServer(options.Server);
+        _options = options;
+        _clock = options.Clock ?? (() => DateTimeOffset.UtcNow);
+        _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword);
+        _handshake.Changed += () => Changed?.Invoke();
+        var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
+        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake);
+    }
+
+    // The state, the ID or the password changed.
+    public event Action? Changed;
+
+    public DeskState State { get; private set; } = DeskState.Starting;
+
+    // "123456789" (DeskApi.FormatId makes "123 456 789"); null until the server has given one.
+    public string? DeskId { get; private set; }
+
+    public string Password => _handshake.Password;
+
+    // Who is asking or watching, or null.
+    public string? Viewer => _handshake.Viewer;
+
+    // Why the state is Failed: the server's own word - "quickdesk_off", "invite_required", "invite_unknown" - or a sentence.
+    public string? Problem { get; private set; }
+
+    // A new password; the one before opens nothing any more.
+    public string NewPassword() => _handshake.NewPassword();
+
+    // The address a server is allowed to have: https, or http for this machine only (a password-less channel to anything else is no channel).
+    public static void CheckServer(Uri server)
+    {
+        var local = server.IsLoopback || server.Host.Equals(Local, StringComparison.OrdinalIgnoreCase);
+        if (!server.IsAbsoluteUri || !((server.Scheme == Uri.UriSchemeHttps) || (server.Scheme == Uri.UriSchemeHttp && local)) || !string.IsNullOrEmpty(server.UserInfo))
+        {
+            throw new ArgumentException("A desk server is reached over https (http only on this machine).", nameof(server));
+        }
+    }
+
+    // Runs until cancelled (or until the server turns this host away for good: State Failed).
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        using var http = new HttpClient(_options.HttpHandler ?? new SocketsHttpHandler(), disposeHandler: _options.HttpHandler is null)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+        var delay = _options.RetryDelay;
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                if (_token is null)
+                {
+                    SetState(DeskState.Starting);
+                    var registered = await RegisterAsync(http, cancellationToken);
+                    if (registered == Registration.Refused)
+                    {
+                        SetState(DeskState.Failed);
+                        return;
+                    }
+
+                    if (registered == Registration.Retry)
+                    {
+                        await Task.Delay(delay, cancellationToken);
+                        delay = Next(delay);
+                        continue;
+                    }
+                }
+
+                var connected = await ConnectAsync(cancellationToken);
+                if (connected)
+                {
+                    delay = _options.RetryDelay;
+                }
+
+                if (_token is not null && _clock() - _lastOnline >= _idleLifetime)
+                {
+                    // The ID has run out on the server: a new one.
+                    Forget();
+                }
+
+                if (_token is not null)
+                {
+                    SetState(DeskState.Reconnecting);
+                }
+
+                await Task.Delay(delay, cancellationToken);
+                delay = Next(delay);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            await _handshake.AbortAsync();
+            SetState(State == DeskState.Failed ? DeskState.Failed : DeskState.Stopped);
+        }
+    }
+
+    private enum Registration
+    {
+        Done,
+        Retry,
+        Refused,
+    }
+
+    private async Task<Registration> RegisterAsync(HttpClient http, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var request = new QuickRequest(_options.Name, OsName(), _options.Version, _options.Invite);
+            using var response = await http.PostAsJsonAsync(Url(DeskApi.QuickPath, https: true), request, DeskApi.Json, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var quick = await response.Content.ReadFromJsonAsync<QuickResponse>(DeskApi.Json, cancellationToken)
+                    ?? throw new InvalidDataException("The server's answer is empty.");
+                _token = quick.AttachToken;
+                _idleLifetime = TimeSpan.FromSeconds(Math.Clamp(quick.ExpiresIfIdle, 10, 3600));
+                _lastOnline = _clock();
+                DeskId = quick.DeskId;
+                Problem = null;
+                Changed?.Invoke();
+                return Registration.Done;
+            }
+
+            var error = await ReadErrorAsync(response, cancellationToken);
+            _options.Log?.Invoke($"The desk server said {(int)response.StatusCode} {error}.");
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                Problem = error ?? "forbidden";
+                return Registration.Refused;
+            }
+
+            Problem = error;
+            return Registration.Retry;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException && !cancellationToken.IsCancellationRequested)
+        {
+            _options.Log?.Invoke("The desk server cannot be reached: " + exception.Message);
+            Problem = "unreachable";
+            return Registration.Retry;
+        }
+    }
+
+    // True when the connection was made (and has ended since).
+    private async Task<bool> ConnectAsync(CancellationToken cancellationToken)
+    {
+        using var socket = new ClientWebSocket();
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        socket.Options.SetRequestHeader("Authorization", "Bearer " + _token);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            await socket.ConnectAsync(Url(DeskApi.AttachPath, https: false), timeout.Token);
+        }
+        catch (Exception exception) when (exception is WebSocketException or HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            if (socket.HttpStatusCode == HttpStatusCode.Unauthorized)
+            {
+                // The server does not know this token any more (its two minutes ran out, or it was restarted): a new ID.
+                _options.Log?.Invoke("The desk server forgot this ID.");
+                Forget();
+            }
+            else
+            {
+                _options.Log?.Invoke("The desk server cannot be reached: " + exception.Message);
+            }
+
+            return false;
+        }
+
+        _lastOnline = _clock();
+        SetState(DeskState.Online);
+        _options.Log?.Invoke($"Desk host {DeskId} is online.");
+        try
+        {
+            await new Connection(socket, new AgentCoreConfig { Name = _options.Name }, _options.Version, [_plugin]).RunAsync(cancellationToken);
+        }
+        finally
+        {
+            _lastOnline = _clock();
+        }
+
+        return true;
+    }
+
+    private void Forget()
+    {
+        _token = null;
+        DeskId = null;
+        Changed?.Invoke();
+    }
+
+    private void SetState(DeskState state)
+    {
+        if (State != state)
+        {
+            State = state;
+            Changed?.Invoke();
+        }
+    }
+
+    private static TimeSpan Next(TimeSpan delay) => TimeSpan.FromSeconds(Math.Min(15, delay.TotalSeconds * 2));
+
+    // The address of a way of the API: below the server's own path (a server may live under "/desk").
+    private Uri Url(string path, bool https)
+    {
+        var server = _options.Server;
+        var builder = new UriBuilder(server)
+        {
+            Path = server.AbsolutePath.TrimEnd('/') + path,
+            Query = "",
+        };
+        if (!https)
+        {
+            builder.Scheme = server.Scheme == Uri.UriSchemeHttps ? "wss" : "ws";
+        }
+
+        return builder.Uri;
+    }
+
+    private static async Task<string?> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>(DeskApi.Json, cancellationToken);
+            return body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var error) ? error.GetString() : null;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static string OsName() => OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
+}

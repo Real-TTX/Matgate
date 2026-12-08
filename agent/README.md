@@ -350,7 +350,37 @@ a tunnel: the connection (`Connection`, which only knows the plugins it is given
 the configuration that belongs to the connection and the screen (`AgentCoreConfig`: `Name`, `Token`, `MatgateUrl`, `Screen`,
 `Microphone`, `Gamepads`; `AgentConfig` continues it, the file is one). The namespaces stay `Matgate.Agent.*`. What this agent
 offers on a connection is the list `Offer()` in `Program.cs` hands to `Connection` - files, the screen, the tunnel, terminals,
-updates and the machine's own information (`AgentPlugins.cs`); a program that offers only the screen gives it just that one.
+updates and the machine's own information (`AgentPlugins.cs`); a program that offers only the screen gives it just that one -
+that is the **desk mode** below.
+
+### Desk mode (ThixDesk, QuickDesk)
+
+`Mat.Agent/Desk/` lets a machine share its screen with a supporter through a desk server (Matgate, later MatDesk; the Desk-API v1 of
+[docs/thixdesk-plan.md](../docs/thixdesk-plan.md)) without any of the agent's other plugins and without an open port:
+
+- **`DeskHost`** asks the server for an ID (`POST /api/desk/quick`), connects outwards (`/api/desk/attach`, Bearer `mdq_…`, the same
+  AgentWire as everywhere) and keeps the connection: when it breaks, the host comes back with the same token - for two minutes the ID is still
+  its own -, after that (or when the server has forgotten it) it asks for a new ID. `Server` is `https`, or `http` for this machine only.
+  `State`, `DeskId`, `Password`, `Viewer`, `Problem` and `Changed` are what a window shows; `Failed` means the server turned the host away
+  (`quickdesk_off`, `invite_required`, `invite_unknown`).
+- **`DeskHandshake`** is the host's side of the handshake (`desk.hello` → `desk.auth` → `desk.password` → the question → `desk.accepted`
+  / `desk.denied`). The **host checks the password** (six characters from the 57 that cannot be mistaken for each other, no 0 O 1 I l; the
+  server never sees it; `NewPassword()` rolls it again), **three wrong tries** end in `desk.denied "password"` and a **lock of 30 s**, a viewer
+  whose invitation the host started with (`inviteOwner`, said by the server) needs **no password - the question stays**, always. The
+  question is the callback `Func<DeskRequest, Task<bool>> Confirm` (viewer, server, invited, and a `Cancelled` token that fires when the
+  viewer leaves, so a dialog can close). **One viewer at a time** (`busy` for the next); `desk.bye` and a lost connection end a question
+  or a session and stop the screen.
+- **`matgate-agent desk --server https://desk.example.com [--invite K7Q2] [--name PC]`** tries it out (`DeskConsole`): ID and password on the
+  console, the question "Allow? [y/N]" on the console, `new` for a new password, `quit` to stop; exit status 1 when the server turns the host
+  away, 2 for a wrong address. QuickDesk's window will do the same with buttons - it is the same `DeskHost`.
+- **`DeskGate`** is the plugin in front of the screen: `screen.open` and every `screen.*` event of the viewer (mouse, keyboard, clipboard)
+  get through **only for the session the person said yes to** - the server holds back as well (`DeskRelay`), but the host does not rely on it.
+- **Picture `tiles`** (`"picture": "tiles"` in `screen.open`, the default of the Desk-API): no H.264 and no scaling - the rectangle of the
+  screen that changed since the last picture, as BGRX rows in zlib (`Screen/TileEncoder.cs`; the capture says that the screen changed, the
+  rectangle is found by comparing with the picture before). The packing is `ScreenTiles` in `Mat.Remote.Contracts`, the class
+  Matgate's own session for apps and the viewers use too (`screen.tiles`: `seq`, `key`, `format`, `x`, `y`, `width`, `height`,
+  `screenWidth`, `screenHeight`). Paced like the video: at most three tiles on their way, each acknowledged with `screen.ack`; at most 30 pictures a
+  second. `screen.open` without `picture` (or `h264`) is the video as before.
 
 `Matgate.Agent`'s windows are **Avalonia** in the look of **MatDesktop** (`MatDesktop/`,
 the desktop toolkit of MatDesign - a copy, never edited here: change it in MatDesign and copy it again with
@@ -438,3 +468,4 @@ A terminal or the screen can do whatever the agent's user can. So:
 One WebSocket (`wss://host:port/matgate`, `Authorization: Bearer <token>`), opened by Matgate.
 Every message is binary: a 4-byte header length, a JSON header (request, response or event) and an
 optional raw payload. The format is `Matgate/Agent/AgentWire.cs`, compiled into both sides (the agent gets it through `Mat.Agent`).
+The desk mode speaks the same wire, opened by the host (see above); its messages are `desk.*` events, defined in `Mat.Remote.Contracts/Desk`.

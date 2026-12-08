@@ -25,6 +25,8 @@ using Matgate.Agent.Ui;
 //   matgate-agent start|stop|restart   the service or the logon task (administrator rights; what the tray asks for)
 //   matgate-agent status [--port n]    what the tray sees
 //   matgate-agent snapshot <dir>       every window as a picture, from sample data
+//   matgate-agent desk --server <url> [--invite code] [--name PC]
+//                                      share this screen through a desk server (ThixDesk, QuickDesk), ID and password on the console
 //   matgate-agent --version
 var command = args.FirstOrDefault() ?? "";
 if (args.Length > 0)
@@ -113,6 +115,8 @@ try
             // Says which screen the agent would show, and captures and encodes a little of it.
             return Matgate.Agent.Unix.Screen.UnixScreenProbe.Run(args);
 #endif
+        case "desk":
+            return await RunDeskAsync(args, version);
         case "--version":
             Console.WriteLine(version);
             return 0;
@@ -121,7 +125,7 @@ try
             PrintHelp(version);
             return 0;
         default:
-            Console.WriteLine($"Unknown command \"{command}\". Commands: run, setup, uninstall, tray, status, --version.");
+            Console.WriteLine($"Unknown command \"{command}\". Commands: run, setup, uninstall, tray, status, desk, --version.");
             return 2;
     }
 }
@@ -141,6 +145,42 @@ static void PrintHelp(string version)
     Console.WriteLine("  matgate-agent start|stop|restart");
     Console.WriteLine("  matgate-agent run [--config path]");
     Console.WriteLine("  matgate-agent status");
+    Console.WriteLine("  matgate-agent desk --server https://desk.example.com [--invite K7Q2] [--name PC]");
+}
+
+// The desk mode to try out (docs/thixdesk-plan.md, step 4): this machine's screen for a supporter through a desk server. Shows an ID and a
+// password, and asks on the console before anybody sees anything. ThixDesk and QuickDesk do the same with a window (Mat.Agent's DeskHost).
+static async Task<int> RunDeskAsync(string[] args, string version)
+{
+    string? Option(string name)
+    {
+        var index = Array.IndexOf(args, name);
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    }
+
+    if (!Uri.TryCreate(Option("--server"), UriKind.Absolute, out var server))
+    {
+        Console.WriteLine("Usage: matgate-agent desk --server https://desk.example.com [--invite K7Q2] [--name PC]");
+        return 2;
+    }
+
+    try
+    {
+        Matgate.Agent.Desk.DeskHost.CheckServer(server);
+    }
+    catch (ArgumentException exception)
+    {
+        Console.WriteLine(exception.Message);
+        return 2;
+    }
+
+    using var stop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) =>
+    {
+        e.Cancel = true;
+        stop.Cancel();
+    };
+    return await new Matgate.Agent.Desk.DeskConsole(Console.In, Console.Out).RunAsync(server, Option("--invite"), Option("--name") ?? Environment.MachineName, version, stop.Token);
 }
 
 // A window needs a thread of its own kind: on Windows a single-threaded apartment (the folder picker, the
