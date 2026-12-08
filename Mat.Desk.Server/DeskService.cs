@@ -10,6 +10,7 @@ public sealed class DeskService(
     DeskSettingsStore settings,
     DeskQuickLimiter limiter,
     IDeskDirectory directory,
+    IDeskAudit audit,
     DeskServerOptions options)
 {
     // The app that signs in for the Desk-API (client_id of /app/authorize).
@@ -46,7 +47,7 @@ public sealed class DeskService(
             current.DisplayName.Length > 0 ? current.DisplayName : options.DefaultName,
             version,
             current.QuickDesk != DeskApi.QuickOff,
-            DeskApi.Features)
+            directory.SupportsDevices ? [.. DeskApi.Features, DeskApi.FeatureUnattended] : DeskApi.Features)
         {
             QuickDeskMode = current.QuickDesk,
         };
@@ -154,6 +155,127 @@ public sealed class DeskService(
             invite.Note.Length > 0 ? invite.Note : null,
             invite.Expires,
             QuickDeskFiles.Systems.ToDictionary(system => system, system => $"/desk/quick/{invite.Code}/{system}")), QuickDeskFiles.Problem.None);
+    }
+
+    // ---- installed devices that an app sets up (step 9.3: "Unbeaufsichtigter Zugriff")
+
+    public bool SupportsDevices => directory.SupportsDevices;
+
+    public enum DeviceOutcome
+    {
+        Done,
+        NotSupported,
+        BadRequest,
+        UnknownGroup,
+        UnknownDevice,
+        TooMany,
+    }
+
+    public sealed record DeviceResult(DeviceOutcome Outcome, DeviceResponse? Response = null);
+
+    public async Task<IReadOnlyList<DeskGroupEntry>> GroupsAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        (await directory.GroupsOfAsync(person, cancellationToken)).Select(group => new DeskGroupEntry(group.Id, DeskSettings.CleanName(group.Name))).ToList();
+
+    // Registers the device (or gives the person's own one a new token): its fixed id is made here, the assignment and the token by the host program. The registration goes
+    // into the journal - a device that can be connected to without anybody at the machine is something an administrator wants to find again.
+    public async Task<DeviceResult> RegisterDeviceAsync(DeskPerson person, DeviceRequest? request, CancellationToken cancellationToken)
+    {
+        if (!directory.SupportsDevices)
+        {
+            return new DeviceResult(DeviceOutcome.NotSupported);
+        }
+
+        var name = DeskSettings.CleanName(request?.Name);
+        if (request is null || name.Length == 0)
+        {
+            return new DeviceResult(DeviceOutcome.BadRequest);
+        }
+
+        Guid? replace = null;
+        if (!string.IsNullOrWhiteSpace(request.ReplaceDeskId))
+        {
+            if (DeskApi.ParseId(request.ReplaceDeskId) is not { } deskId || registry.DeviceOf(deskId) is not { } key)
+            {
+                return new DeviceResult(DeviceOutcome.UnknownDevice);
+            }
+
+            replace = key;
+        }
+
+        var os = new string((request.Os ?? "").Where(char.IsAsciiLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
+        var registration = await directory.RegisterDeviceAsync(person, new DeskDeviceRequest(name, os, request.GroupId, replace), cancellationToken);
+        switch (registration.Outcome)
+        {
+            case DeskDeviceRegistrationOutcome.TooMany:
+                return new DeviceResult(DeviceOutcome.TooMany);
+            case DeskDeviceRegistrationOutcome.UnknownGroup:
+                return new DeviceResult(DeviceOutcome.UnknownGroup);
+            case DeskDeviceRegistrationOutcome.UnknownDevice:
+                return new DeviceResult(DeviceOutcome.UnknownDevice);
+        }
+
+        var id = registry.DeviceId(registration.Key);
+        var now = DateTimeOffset.UtcNow;
+        audit.Record(new DeskLogEntry
+        {
+            Kind = replace is null ? "Desk device registered" : "Desk device renewed",
+            Started = now,
+            Ended = now,
+            UserId = person.Id,
+            UserName = person.UserName,
+            DeskId = id,
+            HostName = registration.Name,
+            HostKind = "device",
+            Outcome = registration.GroupName is null ? "user" : "group",
+        });
+        return new DeviceResult(
+            DeviceOutcome.Done,
+            new DeviceResponse(id, registration.Token, registration.Name, registration.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group, registration.GroupName));
+    }
+
+    public async Task<IReadOnlyList<DeviceEntry>> DevicesAsync(DeskPerson person, CancellationToken cancellationToken)
+    {
+        var own = await directory.OwnDevicesAsync(person, cancellationToken);
+        return own
+            .Select(device => new DeviceEntry(
+                registry.DeviceId(device.Key),
+                device.Name,
+                device.Os,
+                device.Online,
+                device.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group,
+                device.GroupName))
+            .ToList();
+    }
+
+    // Takes one of the person's own devices away. False: it is not theirs (or not there) - the answer is the same.
+    public async Task<bool> RemoveDeviceAsync(DeskPerson person, string? deskId, CancellationToken cancellationToken)
+    {
+        if (!directory.SupportsDevices || registry.DeviceOf(DeskApi.ParseId(deskId)) is not { } key)
+        {
+            return false;
+        }
+
+        var name = (await directory.OwnDevicesAsync(person, cancellationToken)).FirstOrDefault(device => device.Key == key)?.Name;
+        if (name is null || !await directory.RemoveDeviceAsync(person, key, cancellationToken))
+        {
+            return false;
+        }
+
+        registry.ForgetDevice(key);
+        var now = DateTimeOffset.UtcNow;
+        audit.Record(new DeskLogEntry
+        {
+            Kind = "Desk device removed",
+            Started = now,
+            Ended = now,
+            UserId = person.Id,
+            UserName = person.UserName,
+            DeskId = DeskApi.ParseId(deskId)!,
+            HostName = name,
+            HostKind = "device",
+            Outcome = "none",
+        });
+        return true;
     }
 
     // The invitations of a user that still count, newest first (the page "QuickDesk erstellen").

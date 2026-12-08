@@ -41,6 +41,18 @@ public sealed class ScreenPlugin : IAgentScreen
     public bool IsAvailable => _config.Screen
         && (TestMode || (ScreenPlatform.Current.Supported && (_helper || ScreenPlatform.Current.CanCaptureHere)));
 
+    // A session is open: somebody watches (the screen is the helper's in a service, this process's otherwise).
+    public bool IsViewed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _session is not null || !_viewers.IsEmpty;
+            }
+        }
+    }
+
     // "ok", or why the browser's microphone cannot be one here: "nodevice" (no virtual audio cable), "off".
     public string MicrophoneState => ScreenPlatform.Current.MicrophoneState(_config.Microphone);
 

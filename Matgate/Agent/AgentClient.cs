@@ -28,6 +28,20 @@ public sealed class AgentClientPool(ILogger<AgentClientPool> logger)
 
     public void Detach(Guid serverId, AgentLink link) => _attached.TryRemove(new KeyValuePair<Guid, AgentLink>(serverId, link));
 
+    // A connection that is gone (deleted, or given a new token): whatever is open for it - the agent's own connection or one Matgate made - is let go.
+    public void DetachAll(Guid serverId)
+    {
+        if (_attached.TryRemove(serverId, out var attached))
+        {
+            attached.Dispose();
+        }
+
+        if (_links.TryRemove(serverId, out var link))
+        {
+            link.Dispose();
+        }
+    }
+
     public bool IsAttached(Guid serverId) => _attached.TryGetValue(serverId, out var link) && link.IsOpen;
 
     // The connection an agent opened itself, while it is open (the desk list shows these devices).

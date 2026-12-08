@@ -21,7 +21,7 @@ using Xunit;
 namespace Matgate.Desk.Tests;
 
 // The Desk-API on a real listener: what an app, QuickDesk or a stranger sees at each address - no token, a wrong token, another app's token.
-public sealed class DeskEndpointTests : IAsyncLifetime
+public sealed partial class DeskEndpointTests : IAsyncLifetime
 {
     private const string Redirect = "http://127.0.0.1:50123/callback";
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "matgate-desk-http-" + Guid.NewGuid().ToString("N"));

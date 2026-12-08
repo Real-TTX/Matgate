@@ -17,10 +17,12 @@ using Matgate.Agent.Ui;
 //   matgate-agent run [--config path]  the agent itself (what the service or the logon task starts)
 //   matgate-agent setup [--port 7488] [--root Name=Path ...] [--no-claude] [--no-auto-update] [--no-screen]
 //                       [--no-tray] [--logo picture|--no-logo] [--dry-run]
+//                       [--matgate-url address] [--name text] [--listen address] [--token-file file]
+//                       [--desk]   a device an app sets up for a desk server: the screen only, as a service, connected to --matgate-url with the token in --token-file
 //                Windows:      [--firewall|--no-firewall] [--mode user|system|service] [--account .\name|LocalSystem]
 //                              [--password pw] [--powershell]
 //                Linux, macOS: [--user name] [--shell]
-//   matgate-agent uninstall [--keep-config] [--gui]
+//   matgate-agent uninstall [--keep-config] [--gui] [--desk]
 //   matgate-agent tray                 the icon in the notification area (started at sign-in)
 //   matgate-agent start|stop|restart   the service or the logon task (administrator rights; what the tray asks for)
 //   matgate-agent status [--port n]    what the tray sees
@@ -322,6 +324,36 @@ static int RunSetup(string[] args)
             case "--logo": options.Logo = Path.GetFullPath(Next()); break;
             case "--no-logo": options.Logo = ""; break;
             case "--no-tray": options.Tray = false; break;
+            case "--desk":
+                // The device an app (ThixDesk) sets up for a desk server: the screen of this machine and nothing else, as a service of the system, connected to the
+                // server (--matgate-url) with the token the server made (--token-file). Nothing listens for anybody but this machine, and no firewall rule is made.
+                options.Desk = true;
+                options.Claude = false;
+                options.PowerShell = false;
+                options.Shell = false;
+                options.Tunnel = false;
+                options.OpenFirewall = false;
+                options.Mode = "service";
+                options.Account = "LocalSystem";
+                options.ListenAddress ??= "127.0.0.1";
+                break;
+            case "--matgate-url": options.MatgateUrl = Next(); break;
+            case "--name": options.Name = Next(); break;
+            case "--listen": options.ListenAddress = Next(); break;
+            case "--token-file":
+                // The token is read from a file (and the file is deleted): a command line can be read by every process on the machine.
+                var tokenFile = Next();
+                options.Token = File.ReadAllText(tokenFile).Trim();
+                try
+                {
+                    File.Delete(tokenFile);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Console.WriteLine($"The file with the token could not be deleted: {exception.Message}");
+                }
+
+                break;
             case "--dry-run": options.DryRun = true; break;
             case "--result-json": resultAsJson = true; break;
             case "--root":
@@ -338,6 +370,28 @@ static int RunSetup(string[] args)
         }
     }
 
+    if (options.Desk)
+    {
+        if (!Uri.TryCreate(options.MatgateUrl?.Trim(), UriKind.Absolute, out var server) || server.Scheme is not ("https" or "http"))
+        {
+            Console.WriteLine("--desk needs the address of the desk server: --matgate-url https://desk.example.com");
+            return 2;
+        }
+
+        if (options.Token is not { Length: >= 16 })
+        {
+            Console.WriteLine("--desk needs the token the server made: --token-file <file> (at least 16 characters).");
+            return 2;
+        }
+
+        // An agent somebody set up by hand is not for an app to overwrite: its folders, terminals and token are theirs.
+        if (!options.DryRun && AgentInstall.IsElevated && AgentInstall.FindExisting() is { Desk: false })
+        {
+            Console.WriteLine("A Matgate agent is already installed on this machine (not by an app). Remove it first, or use it: this setup would replace its settings.");
+            return 4;
+        }
+    }
+
     if (!options.DryRun && !AgentInstall.IsElevated)
     {
         Console.WriteLine(OperatingSystem.IsWindows()
@@ -346,12 +400,21 @@ static int RunSetup(string[] args)
         return 1;
     }
 
-    if (OperatingSystem.IsWindows() && options.Roots.Count == 0 && AgentInstall.FindExisting() is null)
+    if (OperatingSystem.IsWindows() && !options.Desk && options.Roots.Count == 0 && AgentInstall.FindExisting() is null)
     {
         options.Roots.Add(new AgentRoot { Name = "Home", Path = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) });
     }
 
     var result = AgentInstall.Install(options, Console.WriteLine);
+    if (options.Desk)
+    {
+        // The token came from the server and is the server's to know: it is not printed (the output of an elevated run may be kept somewhere).
+        Console.WriteLine(options.DryRun ? "Dry run: nothing was changed." : result.Listening
+            ? $"Installed as a device for the desk server {new Uri(options.MatgateUrl!.Trim()).Host}: the screen of this machine, nothing else."
+            : $"Installed, but the agent does not answer yet - see {Path.Combine(AgentInstall.DataFolder, "agent.log")}.");
+        return result.Listening || options.DryRun ? 0 : 3;
+    }
+
     if (resultAsJson)
     {
         Console.WriteLine("RESULT " + System.Text.Json.JsonSerializer.Serialize(result));
@@ -378,6 +441,13 @@ static int RunUninstall(string[] args)
                 ? "Uninstall needs administrator rights - run it in an administrator console."
                 : "Uninstalling needs root - run it with sudo.");
             return 1;
+        }
+
+        // "--desk": only what an app set up for a desk server (SetupOptions.Desk) - an agent somebody installed by hand stays.
+        if (args.Contains("--desk") && AgentInstall.FindExisting() is { Desk: false })
+        {
+            Console.WriteLine("The Matgate agent on this machine was not set up by an app: it stays. Remove it with its own setup.");
+            return 4;
         }
 
         AgentInstall.Uninstall(args.Contains("--keep-config"), Console.WriteLine);
@@ -498,6 +568,7 @@ static async Task RunAgentAsync(string[] args, string version)
     }
 
     AgentStatus.OpenTerminals = () => terminals.Count;
+    AgentStatus.Viewed = () => screen.IsViewed;
 
     // What this agent offers on a connection: everything it has. The tunnel's streams belong to one connection, so the list
     // (and the tunnel in it) is made anew for each.

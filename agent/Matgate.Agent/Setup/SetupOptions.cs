@@ -51,6 +51,23 @@ public sealed class SetupOptions
     // Matgate's address, for the agent to connect to Matgate itself. Null: whatever is there stays.
     public string? MatgateUrl { get; set; }
 
+    // ---- A device that an app sets up for a desk server (ThixDesk "Unbeaufsichtigter Zugriff", docs/thixdesk-plan.md step 9.3) ----
+
+    // The agent as such a device: the screen of this machine for the desk server and nothing else - no folders, no terminals, no tunnel, no port that anybody
+    // but this machine can reach (ListenAddress 127.0.0.1, no firewall rule) - connected to MatgateUrl with the token the server gave (Token). It is marked in the
+    // settings (AgentConfig.DeskManaged): an app may uninstall it again (uninstall --desk), and a setup by hand does not silently change it.
+    public bool Desk { get; set; }
+
+    // The connection password of the agent, when the server (and not the agent) made it. The command line takes it from a file (--token-file) - a command line can
+    // be read by every process on a machine. Null: whatever is there stays (a fresh one on the first installation).
+    public string? Token { get; set; }
+
+    // The name Matgate shows. Null: whatever is there stays.
+    public string? Name { get; set; }
+
+    // The address the agent listens on. Null: 0.0.0.0 (every network interface), as it always was.
+    public string? ListenAddress { get; set; }
+
     // The picture for this machine's start page in Matgate. A path: that picture is taken (a copy of it).
     // Empty: no logo any more. Null: whatever is there stays.
     public string? Logo { get; set; }

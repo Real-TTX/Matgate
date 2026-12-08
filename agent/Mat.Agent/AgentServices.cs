@@ -23,6 +23,10 @@ public interface IAgentScreen
     void Event(AgentFrame frame);
 
     void DetachAll(Func<AgentFrame, Task> send);
+
+    // Somebody watches this machine's screen right now (a session is open). The agent's tray says so: a machine that is shared without anybody sitting at it must
+    // show, when somebody looks.
+    bool IsViewed => false;
 }
 
 // A system the agent does not show the screen of (yet).

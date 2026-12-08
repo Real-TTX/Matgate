@@ -20,11 +20,16 @@ public static class DeskApi
     public const string AttachPath = "/api/desk/attach";
     public const string SessionsPath = "/app/api/desk/sessions";
     public const string InvitesPath = "/app/api/desk/invites";
+    public const string DevicesPath = "/app/api/desk/devices";
+    public const string GroupsPath = "/app/api/desk/groups";
     public const string TokenPath = "/app/api/token";
     public const string LogoutPath = "/app/api/logout";
 
     // The viewer's screen: "/app/api/desk/{deskId}/screen".
     public static string ScreenPath(string deskId) => $"/app/api/desk/{deskId}/screen";
+
+    // One of the person's own installed devices: "/app/api/desk/devices/{deskId}" (DELETE takes it away).
+    public static string DevicePath(string deskId) => $"/app/api/desk/devices/{deskId}";
 
     // A QuickDesk host's key to /api/desk/attach (the host got it from POST /api/desk/quick). A viewer's token is "mgd_" (the app
     // sign-in), an installed agent's is its own.
@@ -47,6 +52,10 @@ public static class DeskApi
 
     // The server carries the picture "h264". A viewer asks for it only when this is listed (an older server does not list it and gets tiles).
     public const string FeatureH264 = "h264";
+
+    // "unattended": the server also takes devices that an app installs the agent on (POST /app/api/desk/devices) - added to Features by the
+    // service only when its directory supports devices; an app offers "Unbeaufsichtigter Zugriff" only for such a server.
+    public const string FeatureUnattended = "unattended";
 
     public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles, FeatureH264];
 
