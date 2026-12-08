@@ -169,6 +169,7 @@ public sealed class DeskService(
         UnknownGroup,
         UnknownDevice,
         TooMany,
+        NotAllowed,
     }
 
     public sealed record DeviceResult(DeviceOutcome Outcome, DeviceResponse? Response = null);
@@ -212,6 +213,8 @@ public sealed class DeskService(
                 return new DeviceResult(DeviceOutcome.UnknownGroup);
             case DeskDeviceRegistrationOutcome.UnknownDevice:
                 return new DeviceResult(DeviceOutcome.UnknownDevice);
+            case DeskDeviceRegistrationOutcome.NotAllowed:
+                return new DeviceResult(DeviceOutcome.NotAllowed);
         }
 
         var id = registry.DeviceId(registration.Key);

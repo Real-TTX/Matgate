@@ -85,6 +85,9 @@ public enum DeskDeviceRegistrationOutcome
 
     // No such device among the person's own.
     UnknownDevice,
+
+    // The person may not make a device of this kind (the host program's rights: a device of one's own, one for a group).
+    NotAllowed,
 }
 
 // The device the host program made: the key it knows it by, the token the agent attaches with, the name, and the group it was given to (null: to the person).

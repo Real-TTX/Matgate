@@ -13,9 +13,9 @@ namespace Matgate.Desk.Tests;
 // or one of their groups -, the agent attaches with the token it got, and the device shows in the Desk-API's list of exactly those who may use it.
 public sealed partial class DeskEndpointTests
 {
-    private async Task<MatgateUser> AddUserAsync(string name)
+    private async Task<MatgateUser> AddUserAsync(string name, bool manageServers = false)
     {
-        var user = new MatgateUser { UserName = name, DisplayName = name };
+        var user = new MatgateUser { UserName = name, DisplayName = name, CanManageServers = manageServers };
         await _store.UpdateUsersAsync(users => users.Add(user));
         return user;
     }
@@ -285,5 +285,89 @@ public sealed partial class DeskEndpointTests
         Assert.Equal(["Desk device removed", "Desk device registered"], journal.Select(entry => entry.Kind));
         Assert.All(journal, entry => Assert.Equal(("anna", device.DeskId, "device"), (entry.UserName, entry.DeskId, entry.HostKind)));
         Assert.Equal("Büro-PC", device.Name);
+    }
+
+    [Fact]
+    public async Task A_group_device_is_for_the_members_alone_not_for_server_managers_and_not_for_entries_on_all_connections()
+    {
+        var eve = await AddUserAsync("eve", manageServers: true);
+        var frank = await AddUserAsync("frank");
+        var helpdesk = await AddGroupAsync("Helpdesk", frank);
+        await _store.UpdateGrantsAsync(grants => grants.Add(new AccessGrant
+        {
+            TargetKind = AccessTargetKind.All,
+            PrincipalKind = AccessPrincipalKind.Group,
+            PrincipalId = helpdesk.Id,
+            Level = AccessLevel.Connect,
+        }));
+        var group = await AddGroupAsync("Büro", _anna, _bernd);
+        var device = await RegisterOkAsync(Token(_anna), "Empfang", group.Id);
+        using var agent = (await AttachDeviceAsync(device, "Empfang")).Socket;
+
+        Assert.Single(await WaitForSessionsAsync(Token(_anna)));
+        Assert.Single(await WaitForSessionsAsync(Token(_bernd)));
+        foreach (var outsider in new[] { eve, frank })
+        {
+            Assert.Empty(await SessionsAsync(Token(outsider)));
+            var (viewer, refused) = await ConnectAsync(DeskApi.ScreenPath(device.DeskId), Token(outsider));
+            Assert.Null(viewer);
+            Assert.Equal(HttpStatusCode.NotFound, refused);
+        }
+    }
+
+    [Fact]
+    public async Task A_device_needs_the_rights_to_make_a_connection_of_that_kind()
+    {
+        var group = await AddGroupAsync("Büro", _anna, _bernd);
+        var nobody = await AddUserAsync("dora");
+        var manager = await AddUserAsync("mara", manageServers: true);
+        var leitung = await AddGroupAsync("Leitung", nobody, manager);
+
+        // Without "create connections" no device of one's own, without "manage connections" none for a group.
+        foreach (var (user, groupId) in new (MatgateUser, Guid?)[] { (nobody, null), (nobody, leitung.Id), (manager, null), (_bernd, group.Id) })
+        {
+            var response = await RegisterDeviceAsync(Token(user), new DeviceRequest("PC", "windows", null, groupId, null));
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Equal("not_allowed", await ErrorOfAsync(response));
+        }
+
+        Assert.Empty(await _store.GetServersAsync());
+        // The group device of someone who may manage connections, the own device of someone who may create them.
+        await RegisterOkAsync(Token(manager), "Leitung-PC", leitung.Id);
+        await RegisterOkAsync(Token(_bernd), "Bernds PC");
+    }
+
+    [Fact]
+    public async Task A_device_that_is_registered_again_gets_the_assignment_that_was_chosen_now()
+    {
+        var anna = Token(_anna);
+        var bernd = Token(_bernd);
+        var group = await AddGroupAsync("Büro", _anna, _bernd);
+
+        // Shared first, then "only mine": the colleague loses it, nothing of the group is left.
+        var shared = await RegisterOkAsync(anna, "PC", group.Id);
+        using (var agent = (await AttachDeviceAsync(shared, "PC")).Socket)
+        {
+            Assert.Single(await WaitForSessionsAsync(bernd));
+        }
+
+        var own = await RegisterOkAsync(anna, "PC", replace: shared.DeskId);
+        Assert.Equal((DeviceAssignment.User, null), (own.Assigned, own.GroupName));
+        var server = Assert.Single(await _store.GetServersAsync());
+        Assert.Equal(_anna.Id, server.OwnerUserId);
+        Assert.Empty(await _store.GetGrantsAsync());
+        using (var agent = (await AttachDeviceAsync(own, "PC")).Socket)
+        {
+            Assert.Single(await WaitForSessionsAsync(anna));
+            Assert.Empty(await SessionsAsync(bernd));
+        }
+
+        // And back: shared with the group again.
+        var again = await RegisterOkAsync(anna, "PC", group.Id, replace: shared.DeskId);
+        Assert.Equal((DeviceAssignment.Group, "Büro"), (again.Assigned, again.GroupName));
+        Assert.Null(Assert.Single(await _store.GetServersAsync()).OwnerUserId);
+        Assert.Equal(group.Id, Assert.Single(await _store.GetGrantsAsync()).PrincipalId);
+        using var last = (await AttachDeviceAsync(again, "PC")).Socket;
+        Assert.Single(await WaitForSessionsAsync(bernd));
     }
 }

@@ -485,7 +485,8 @@ matgate-agent uninstall --desk
 
 - The server made the device first (`POST /app/api/desk/devices`: for one user or one of their groups, with a fixed Desk-ID) and gave the token. The token is read from the
   file and the file is deleted - **never put on a command line**, which every process of the machine can read - and it is not printed.
-- **The screen and nothing else**: no folders, no terminals, no tunnel. The agent listens on `127.0.0.1` only and no firewall rule is made; it connects to the server itself.
+- **The screen and nothing else**: no folders, no terminals, no tunnel. Over the connection the agent offers the screen only - no update plugin either, so the server (its operator,
+  or somebody who took it over) cannot bring code that then runs as LocalSystem or root; a newer agent is installed by the app, which checks the package. The agent listens on `127.0.0.1` only and no firewall rule is made; it connects to the server itself.
   A service of the system (Windows `LocalSystem`, macOS LaunchDaemon), so the sign-in screen is shared too.
 - The settings carry `"DeskManaged": true`. `uninstall --desk` removes only such an installation (exit code 4 otherwise), and `setup --desk` does not overwrite an agent that
   somebody set up by hand (exit code 4). A setup without `--desk` makes it an ordinary agent again.

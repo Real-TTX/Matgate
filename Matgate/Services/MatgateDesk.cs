@@ -134,10 +134,12 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
     }
 
     // ---- devices an app registers ("Unbeaufsichtigter Zugriff", docs/thixdesk-plan.md step 9.3) ----
-    // The device is a normal agent connection of Matgate: its password is the agent's token (the one /api/agent/attach checks), it has no address (the agent connects to
+    // The device is an agent connection of Matgate: its password is the agent's token (the one /api/agent/attach checks), it has no address (the agent connects to
     // Matgate itself, so no port is open on the machine) and it belongs to the person who registered it - only they and the administrators may use it - or it is shared with
-    // one of their groups (Connect: the members may use the machine, nothing about the connection itself). Who sees it in the browser, files, terminals - everything else is the
-    // connection's usual rights.
+    // one of their groups (Connect: the members may use the machine, nothing about the connection itself). Nobody gets at it through a right that was not given for this
+    // very device: AccessResolver leaves out the server managers and the entries on folders and on "all connections" for such a connection (it is a machine that can be
+    // used without anybody sitting at it, and the person chose who that is). The person needs the same rights as for making the connection in the browser: a device of
+    // their own with "create connections", one for a group with "manage connections" (administrators have both).
 
     public bool SupportsDevices => true;
 
@@ -150,6 +152,17 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
 
     public async Task<DeskDeviceRegistration> RegisterDeviceAsync(DeskPerson person, DeskDeviceRequest request, CancellationToken cancellationToken)
     {
+        if (await store.FindUserByIdAsync(person.Id, cancellationToken) is not { } user)
+        {
+            return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.NotAllowed);
+        }
+
+        // As in the browser (the form of a connection): a connection of one's own needs "create connections", a shared one "manage connections".
+        if (!(request.GroupId is null ? user.IsAdmin || user.CanCreateServers : user.IsAdmin || user.CanManageServers))
+        {
+            return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.NotAllowed);
+        }
+
         UserGroup? group = null;
         if (request.GroupId is { } groupId)
         {
@@ -175,9 +188,12 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                     return;
                 }
 
+                // The new choice counts: a device that was shared and is now "only mine" (or the other way round) is as chosen, not as it was.
                 existing.Password = token;
                 existing.Name = request.Name;
                 existing.DeskRegisteredOs = request.Os;
+                existing.OwnerUserId = group is null ? person.Id : null;
+                existing.Notes = NoteOf(person, group);
                 existing.UpdatedAt = DateTimeOffset.UtcNow;
                 key = existing.Id;
                 return;
@@ -201,7 +217,7 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                 OwnerUserId = group is null ? person.Id : null,
                 DeskRegisteredById = person.Id,
                 DeskRegisteredOs = request.Os,
-                Notes = "Set up by ThixDesk (Unbeaufsichtigter Zugriff) for " + (group is null ? person.UserName : "the group " + group.Name) + ".",
+                Notes = NoteOf(person, group),
             };
             servers.Add(device);
             key = device.Id;
@@ -215,21 +231,24 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
         {
             // The old token no longer counts: whoever holds the connection that came with it is let go, the agent with the new token attaches itself.
             agents.DetachAll(key);
-            return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.Registered, key, token, request.Name, await GroupNameOfAsync(key, cancellationToken));
         }
 
-        // A group's device: the members may use it (Connect), through an entry like any other.
-        if (group is not null)
+        // A group's device: the members may use it (Connect), through an entry like any other; the entries of a group it was shared with before (and is not any more) go.
+        await store.UpdateGrantsAsync(grants =>
         {
-            await store.UpdateGrantsAsync(grants => grants.Add(new AccessGrant
+            grants.RemoveAll(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == key && grant.PrincipalKind == AccessPrincipalKind.Group && grant.PrincipalId != group?.Id);
+            if (group is not null && !grants.Any(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == key && grant.PrincipalKind == AccessPrincipalKind.Group && grant.PrincipalId == group.Id))
             {
-                TargetKind = AccessTargetKind.Server,
-                TargetId = key,
-                PrincipalKind = AccessPrincipalKind.Group,
-                PrincipalId = group.Id,
-                Level = AccessLevel.Connect,
-            }), cancellationToken);
-        }
+                grants.Add(new AccessGrant
+                {
+                    TargetKind = AccessTargetKind.Server,
+                    TargetId = key,
+                    PrincipalKind = AccessPrincipalKind.Group,
+                    PrincipalId = group.Id,
+                    Level = AccessLevel.Connect,
+                });
+            }
+        }, cancellationToken);
 
         return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.Registered, key, token, request.Name, group?.Name);
     }
@@ -259,6 +278,9 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
         agents.DetachAll(deviceKey);
         return true;
     }
+
+    private static string NoteOf(DeskPerson person, UserGroup? group) =>
+        "Set up by ThixDesk (Unbeaufsichtigter Zugriff) for " + (group is null ? person.UserName : "the group " + group.Name) + ".";
 
     // The group a device was shared with (a device of one person alone has none).
     private async Task<string?> GroupNameOfAsync(Guid deviceKey, CancellationToken cancellationToken)

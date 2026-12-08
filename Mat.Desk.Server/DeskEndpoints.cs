@@ -26,7 +26,7 @@ namespace Mat.Desk.Server;
 //   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
 //   GET  /app/api/desk/groups            Bearer mgd_  the groups this person belongs to
 //   GET  /app/api/desk/devices           Bearer mgd_  the installed devices this person registered (DeviceEntry)
-//   POST /app/api/desk/devices           Bearer mgd_  register a device for the agent an app installs as a service (DeviceRequest -> DeviceResponse with the agent token; 409 too_many_devices, 404 unknown_group/unknown_device, 501 not_supported)
+//   POST /app/api/desk/devices           Bearer mgd_  register a device for the agent an app installs as a service (DeviceRequest -> DeviceResponse with the agent token; 409 too_many_devices, 403 not_allowed, 404 unknown_group/unknown_device, 501 not_supported)
 //   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404)
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
@@ -316,6 +316,8 @@ public static class DeskEndpoints
                 return Results.Json(new { error = "unknown_group" }, statusCode: StatusCodes.Status404NotFound);
             case DeskService.DeviceOutcome.UnknownDevice:
                 return Results.Json(new { error = "unknown_device" }, statusCode: StatusCodes.Status404NotFound);
+            case DeskService.DeviceOutcome.NotAllowed:
+                return Results.Json(new { error = "not_allowed" }, statusCode: StatusCodes.Status403Forbidden);
             case DeskService.DeviceOutcome.TooMany:
                 return Results.Json(new { error = "too_many_devices" }, statusCode: StatusCodes.Status409Conflict);
             default:

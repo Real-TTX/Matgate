@@ -5498,7 +5498,7 @@ public static partial class EndpointMapping
         }
 
         // Deleting takes more than editing: "Manage" on it - or being a server manager, as before.
-        if (!(AccessResolver.Level(user, existing) >= AccessLevel.Manage || (existing.OwnerUserId is null && user.CanManageServers)))
+        if (!(AccessResolver.Level(user, existing) >= AccessLevel.Manage || (existing.OwnerUserId is null && existing.DeskRegisteredById is null && user.CanManageServers)))
         {
             return Results.Redirect("/forbidden");
         }

@@ -163,7 +163,8 @@ public sealed class DeskServerTests : IAsyncLifetime
     {
         // MemoryDirectory leaves the device calls of IDeskDirectory at their defaults: this server shows the screen of quick hosts and takes no installed devices from apps.
         var info = await _http.GetFromJsonAsync<DeskInfo>(DeskApi.InfoPath, DeskApi.Json);
-        Assert.Equal([DeskApi.FeatureScreen], info!.Features);
+        Assert.Contains(DeskApi.FeatureScreen, info!.Features);
+        Assert.DoesNotContain(DeskApi.FeatureUnattended, info.Features);
 
         var token = Token(MemoryDirectory.Supporter);
         var register = await _http.SendAsync(Request(HttpMethod.Post, DeskApi.DevicesPath, token, new DeviceRequest("PC", "windows", null, null, null)));

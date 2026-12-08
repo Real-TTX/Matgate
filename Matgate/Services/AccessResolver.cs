@@ -88,18 +88,26 @@ public static class AccessResolver
             return reasons;
         }
 
-        if (user.CanManageServers)
+        // A device an app set up for unattended access (ThixDesk): a machine that can be used without anybody sitting at it, and the person chose who that is - themselves
+        // (then it is their own connection, above) or a group. So only the entries made for this very connection count: not the server managers, not the entries on its folder
+        // or on "all connections" (they were given for connections in general, long before the device was there, and would let somebody in the person never named).
+        var access = user.Access;
+        var deskDevice = server.DeskRegisteredById is not null;
+        if (user.CanManageServers && !deskDevice)
         {
             reasons.Add(new AccessReason(AccessLevel.Edit, AccessReasonKind.ServerManager));
         }
 
-        var access = user.Access;
         foreach (var reaching in access.Grants.Where(reaching => reaching.Grant.Targets(AccessTargetKind.Server, server.Id)))
         {
             reasons.Add(new AccessReason(reaching.Grant.Level, AccessReasonKind.Grant, reaching.Group, AccessTargetKind.Server));
         }
 
-        reasons.AddRange(FromFolders(access, server.FolderName, inheritedFromStart: true));
+        if (!deskDevice)
+        {
+            reasons.AddRange(FromFolders(access, server.FolderName, inheritedFromStart: true));
+        }
+
         return reasons;
     }
 

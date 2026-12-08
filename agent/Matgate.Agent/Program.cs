@@ -572,7 +572,12 @@ static async Task RunAgentAsync(string[] args, string version)
 
     // What this agent offers on a connection: everything it has. The tunnel's streams belong to one connection, so the list
     // (and the tunnel in it) is made anew for each.
-    IReadOnlyList<IAgentPlugin> Offer() =>
+    // A device an app set up for a desk server (DeskManaged) offers the screen and nothing else: no files (there are no roots anyway), no tunnel, no terminals, and no
+    // update plugin either - the server (its operator, or somebody who took it over) must not be able to bring code that then runs as LocalSystem or root; what the agent
+    // has been checked against is the package the app installed. A newer agent is the app's to install (it checks the package against the manifest of its release).
+    IReadOnlyList<IAgentPlugin> Offer() => config.DeskManaged ? [new ScreenAgentPlugin(screen)] : OfferAll();
+
+    IReadOnlyList<IAgentPlugin> OfferAll() =>
     [
         new FilesAgentPlugin(files),
         new ScreenAgentPlugin(screen),
