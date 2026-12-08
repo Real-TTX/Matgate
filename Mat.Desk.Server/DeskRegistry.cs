@@ -20,9 +20,13 @@ public sealed class QuickHost
         InviteOwnerId = invite?.UserId;
         Created = now;
         LastSeen = now;
+        AddressGroup = DeskRegistry.AddressGroup(address);
     }
 
     public string DeskId { get; }
+
+    // Who counts as the same sender for the quota of new entries (DeskRegistry.AddressGroup): an IPv4 address, an IPv6 /64.
+    internal string AddressGroup { get; }
 
     internal string TokenHash { get; }
 
@@ -66,12 +70,17 @@ public sealed class QuickHost
 // without use and the id expires; an expired id is not given to another PC for a year). Time and the source of the ids are parameters so that a test sets them.
 public sealed class DeskRegistry
 {
-    // The most PCs whose id is kept (an anonymous way makes entries; beyond this a host still gets an id, but not one that is kept).
+    // The most PCs whose id is kept (an anonymous way makes entries). When the table is full, a new PC takes the place of the entry that was used least recently and never proved itself
+    // (see Proven); only when every entry is proven does a host still get an id, but not one that is kept.
     public const int MaxPcIds = 200_000;
 
-    // The most PCs that get a new entry per day by way of the anonymous registration (a device of a person does not count against it). Beyond it a host still gets an id, but not one that is kept:
-    // whoever asks for ids by the thousand cannot fill the table within days (and a real PC is not turned away for good - it is kept from the next day on).
-    public const int MaxNewPcIdsPerDay = 5000;
+    // The most PCs that get a new entry per day from one address (an IPv4 address, an IPv6 /64) by way of the anonymous registration; a device of a person does not count against it.
+    // Beyond it a host still gets an id, but not one that is kept (it is kept from the next day on). There is no limit for all addresses together: that would let one sender with many
+    // addresses shut every real new PC out for the day; what many addresses fill is only what has not proved itself, and a real PC takes its place.
+    public const int MaxNewPcIdsPerAddressPerDay = 50;
+
+    // An entry is proven once it was used on another day than the one it was made: a PC that came back. Whoever makes entries in masses makes them once.
+    private static readonly TimeSpan ProvenAfter = TimeSpan.FromDays(1);
 
     // A use that only repeats is written to the store at most this often per entry ...
     private static readonly TimeSpan UseSaveInterval = TimeSpan.FromHours(1);
@@ -106,14 +115,16 @@ public sealed class DeskRegistry
     private Dictionary<Guid, string> _devices;
     private DateTimeOffset _nextCleanup;
     private DateTimeOffset _newDayStart;
-    private int _newToday;
+    private readonly Dictionary<string, int> _newByAddress = new(StringComparer.Ordinal);
+    private readonly int _maxPcIds;
     private bool _pcDirty;
     private bool _pcStale;
     private DateTimeOffset _lastPcSave = DateTimeOffset.MinValue;
 
-    // The clock and the source of the ids are parameters so that a test sets them.
-    public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null)
+    // The clock and the source of the ids are parameters so that a test sets them (and the size of the table, which is too big to fill in a test).
+    public DeskRegistry(IDeskStore store, Func<DateTimeOffset>? clock = null, Func<string>? newId = null, int maxPcIds = MaxPcIds)
     {
+        _maxPcIds = maxPcIds;
         _store = store;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _newId = newId ?? RandomId;
@@ -237,7 +248,7 @@ public sealed class DeskRegistry
             if (keyHash is not null)
             {
                 // No entry is made by the registration alone (anybody can register): the id is the one that will be kept, and the entry follows when the host connects.
-                (id, kept) = PcIdFor(keyHash, now, create: false, reuseId: waitingId);
+                (id, kept) = PcIdFor(keyHash, now, create: false, reuseId: waitingId, group: AddressGroup(address));
                 if (kept && !_pcByKey.ContainsKey(keyHash))
                 {
                     pendingKey = keyHash;
@@ -313,12 +324,18 @@ public sealed class DeskRegistry
         }
     }
 
-    // The host's socket is open: it holds its id. A second socket of the same host replaces the first.
-    public void Attach(QuickHost host, AgentLink link)
+    // The host's socket is open: it holds its id. A second socket of the same host replaces the first. False when the host is not the one registered for its id any more (a newer
+    // registration of the same PC replaced it, or its two minutes ran out): then nothing changes, and the caller closes the socket.
+    public bool Attach(QuickHost host, AgentLink link)
     {
         AgentLink? before;
         lock (_gate)
         {
+            if (!IsRegistered(host))
+            {
+                return false;
+            }
+
             before = host.Link;
             host.Link = link;
             host.Connected = _clock();
@@ -331,7 +348,11 @@ public sealed class DeskRegistry
         {
             before.Dispose();
         }
+
+        return true;
     }
+
+    private bool IsRegistered(QuickHost host) => _hosts.TryGetValue(host.DeskId, out var current) && ReferenceEquals(current, host);
 
     // The host connected: now the id is the PC's (an entry that nobody ever connected with would only fill the table). Attach does this; the tests that have no socket call it.
     internal void Claim(QuickHost host)
@@ -350,16 +371,125 @@ public sealed class DeskRegistry
         }
 
         host.PendingKeyHash = null;
-        _pendingByKey.Remove(key);
-        if (!_pcByKey.ContainsKey(key) && !_pcById.ContainsKey(host.DeskId) && _pcByKey.Count < MaxPcIds)
+        if (_pendingByKey.TryGetValue(key, out var waiting) && ReferenceEquals(waiting, host))
         {
-            AddPcId(key, host.DeskId, now);
+            _pendingByKey.Remove(key);
         }
-        else
+
+        if (!IsRegistered(host))
         {
-            // Taken in the meantime (a device of the same PC made the entry): this id stays what it is, not kept.
+            // Replaced by a newer registration of the same PC: that one makes the entry.
             host.PcKeyHash = null;
+            return;
         }
+
+        if (_pcByKey.TryGetValue(key, out var entry))
+        {
+            // A device of the same PC made the entry meanwhile (and took this very id, see DeviceId): it is the PC's id. With another id this one stays what it is, not kept.
+            if (entry.DeskId == host.DeskId)
+            {
+                MarkUsed(entry, now);
+            }
+            else
+            {
+                host.PcKeyHash = null;
+            }
+
+            return;
+        }
+
+        if (_pcById.ContainsKey(host.DeskId) || QuotaFull(host.AddressGroup, now, 0) || !MakeRoom(now, evict: true))
+        {
+            host.PcKeyHash = null;
+            return;
+        }
+
+        AddPcId(key, host.DeskId, now, host.AddressGroup);
+    }
+
+    // The same sender (an IPv4 address, an IPv6 /64) counts as one for the quota of new entries; whatever is no address (a test) counts as it is.
+    internal static string AddressGroup(string address)
+    {
+        if (!System.Net.IPAddress.TryParse(address, out var ip))
+        {
+            return address;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            return ip.ToString();
+        }
+
+        var bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new System.Net.IPAddress(bytes) + "/64";
+    }
+
+    // Whether this sender has made its share of new entries today. "waiting" counts the entries that its hosts have reserved and not yet made (a registration answers "kept" only when the entry will be made).
+    private bool QuotaFull(string group, DateTimeOffset now, int waiting)
+    {
+        RollDay(now);
+        return _newByAddress.GetValueOrDefault(group) + waiting >= MaxNewPcIdsPerAddressPerDay;
+    }
+
+    // The quota is per day: a day after its start the counts begin again.
+    private void RollDay(DateTimeOffset now)
+    {
+        if (now - _newDayStart >= TimeSpan.FromDays(1))
+        {
+            _newDayStart = now;
+            _newByAddress.Clear();
+        }
+    }
+
+    private int ReservedBy(string group) => _pendingByKey.Values.Count(host => host.AddressGroup == group);
+
+    // An entry that nobody came back to: made and used on one day only.
+    private static bool Proven(DeskPcId entry) => entry.LastUsed - entry.Created >= ProvenAfter;
+
+    // The entry a new PC takes the place of when the table is full: the one used least recently that is not proven, not held by an installed device and not connected right now.
+    private DeskPcId? Evictable()
+    {
+        DeskPcId? oldest = null;
+        foreach (var entry in _pcByKey.Values)
+        {
+            if (Proven(entry) || (oldest is not null && entry.LastUsed >= oldest.LastUsed) || _devices.ContainsValue(entry.DeskId)
+                || (_hosts.TryGetValue(entry.DeskId, out var host) && host.IsConnected))
+            {
+                continue;
+            }
+
+            oldest = entry;
+        }
+
+        return oldest;
+    }
+
+    // Room for one more entry: there is when the table is not full or an entry that never proved itself can go (with evict it goes now: its id is barred like an expired one).
+    private bool MakeRoom(DateTimeOffset now, bool evict)
+    {
+        if (_pcByKey.Count < _maxPcIds)
+        {
+            return true;
+        }
+
+        if (Evictable() is not { } victim)
+        {
+            return false;
+        }
+
+        if (evict)
+        {
+            Retire(victim, now, save: false);
+            SaveRetired();
+        }
+
+        return true;
     }
 
     // The socket ended: from now on the id has two minutes left.
@@ -401,8 +531,9 @@ public sealed class DeskRegistry
 
     // The id of the PC with this key hash and whether it is kept: its entry when it is under 90 days old - the id then stays, the use is now -, else (no entry, or one that expired: its id
     // is retired) a new random id. With create the entry is made at once (an installed device of a person); without, the id is only chosen and the registry makes the entry when the host connects
-    // (Attach). Beyond MaxPcIds - or beyond MaxNewPcIdsPerDay for an anonymous way - the id is new and not kept.
-    private (string Id, bool Kept) PcIdFor(string keyHash, DateTimeOffset now, Guid? forDevice = null, bool create = true, string? reuseId = null)
+    // (Attach). An open reservation of the same PC lends its id to the device (the host that waits for its connection then has the PC's id, not another one). The anonymous way (no device) is
+    // held to the quota of its sender (group), and a full table takes in a new PC only by dropping an entry that never proved itself; otherwise the id is new and not kept.
+    private (string Id, bool Kept) PcIdFor(string keyHash, DateTimeOffset now, Guid? forDevice = null, bool create = true, string? reuseId = null, string? group = null)
     {
         if (_pcByKey.TryGetValue(keyHash, out var entry))
         {
@@ -421,36 +552,40 @@ public sealed class DeskRegistry
             Retire(entry, now);
         }
 
-        if (_pcByKey.Count >= MaxPcIds || (forDevice is null && NewIdsExhausted(now)))
+        if (forDevice is null && group is not null && QuotaFull(group, now, ReservedBy(group)))
         {
             return (UniqueId(), false);
         }
 
-        var id = reuseId ?? UniqueId();
+        if (!MakeRoom(now, evict: create))
+        {
+            return (UniqueId(), false);
+        }
+
+        var id = reuseId ?? (forDevice is not null && _pendingByKey.TryGetValue(keyHash, out var waiting) ? waiting.DeskId : UniqueId());
         if (create)
         {
-            AddPcId(keyHash, id, now);
+            // An installed device is a person's own: its entry does not count against any sender's quota.
+            AddPcId(keyHash, id, now, group: null);
         }
 
         return (id, true);
     }
 
-    private void AddPcId(string keyHash, string id, DateTimeOffset now)
+    // group: the sender's quota the entry counts against (the anonymous way); null for a device.
+    private void AddPcId(string keyHash, string id, DateTimeOffset now, string? group)
     {
         var created = new DeskPcId { KeyHash = keyHash, DeskId = id, Created = now, LastUsed = now, Saved = now };
         _pcByKey[keyHash] = created;
         _pcById[id] = created;
-        if (now - _newDayStart >= TimeSpan.FromDays(1))
+        if (group is not null)
         {
-            _newDayStart = now;
-            _newToday = 0;
+            RollDay(now);
+            _newByAddress[group] = _newByAddress.GetValueOrDefault(group) + 1;
         }
 
-        _newToday++;
         SavePcIds(now);
     }
-
-    private bool NewIdsExhausted(DateTimeOffset now) => now - _newDayStart < TimeSpan.FromDays(1) && _newToday >= MaxNewPcIdsPerDay;
 
     // 90 days without use - unless an installed device holds the id (it is the person's until they take the device away).
     private bool IsExpired(DeskPcId entry, DateTimeOffset now) => now - entry.LastUsed >= DeskApi.IdKeepTime && !_devices.ContainsValue(entry.DeskId);

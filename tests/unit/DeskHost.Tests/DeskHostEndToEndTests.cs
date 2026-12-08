@@ -371,8 +371,9 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
             await Until(() => running.Questions.Asked.Count == 1);
             running.Questions.Answer.SetResult(true);
             await viewer.ExpectAsync(DeskOps.Accepted);
-            await viewer.ExpectAsync("screen.ready");
 
+            // No wait for screen.ready first: the host says which picture it makes (screen.monitor) as soon as its screen runs, and on a machine where the code is warm that can come before
+            // the ready of the server - ExpectAsync skips a monitor event on its way, and the test then waited for it for ever (it failed in a run of all the tests, not on its own).
             var monitor = await AckUntilAsync(viewer, "screen.monitor");
             Assert.Equal(DeskApi.PictureTiles, monitor.Text("picture"));
             var tile = await viewer.ExpectAnyAsync(ScreenTiles.Op);

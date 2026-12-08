@@ -71,6 +71,7 @@ public sealed partial class DeskServerTests
         await SendAsync(viewer, "screen.window", new JsonObject { ["id"] = "5" });
         await SendAsync(viewer, "screen.key", new JsonObject());
         await SendAsync(viewer, "screen.config", new JsonObject { ["quality"] = "low", ["resolution"] = "1920x1080", ["fitWidth"] = 800, ["fitHeight"] = 600 });
+        await SendAsync(viewer, "screen.windows", new JsonObject());
         await SendAsync(viewer, "screen.audio", new JsonObject { ["on"] = true });
         await SendAsync(viewer, "screen.ack", new JsonObject { ["seq"] = 3 });
 
@@ -79,6 +80,8 @@ public sealed partial class DeskServerTests
         Assert.Equal("low", config["quality"]!.GetValue<string>());
         // Watching does not change the machine's resolution either.
         Assert.False(config.ContainsKey("resolution") || config.ContainsKey("fitWidth") || config.ContainsKey("fitHeight"));
+        // The list of windows is one of the things a watching viewer may ask for (ViewOnly), at the server as at the host.
+        await ExpectAsync(host, "screen.windows");
         await ExpectAsync(host, "screen.audio");
         Assert.Equal(3, (await ExpectAsync(host, "screen.ack")).Data!["seq"]!.GetValue<int>());
 
@@ -330,5 +333,42 @@ public sealed partial class DeskServerTests
         Assert.Equal(DeskModes.Control, DeskModes.Normalize(null));
         Assert.Equal(DeskModes.Control, DeskModes.Normalize("anything"));
         Assert.Equal(DeskModes.View, DeskModes.Normalize("view"));
+    }
+
+    [Theory]
+    [InlineData("screen.ack")]
+    [InlineData("screen.key")]
+    [InlineData("screen.config")]
+    [InlineData("screen.audio")]
+    [InlineData("screen.windows")]
+    public void The_server_lets_through_to_a_watching_viewer_what_the_list_of_the_host_does(string op)
+    {
+        Assert.True(ViewOnly.Allows(op));
+        Assert.True(ScreenOps.Allowed(op, watchOnly: true));
+    }
+
+    [Theory]
+    [InlineData("screen.input")]
+    [InlineData("screen.sas")]
+    [InlineData("screen.window")]
+    [InlineData("screen.clip.set")]
+    [InlineData("screen.pad")]
+    public void Nothing_that_acts_on_the_machine_goes_through_to_a_watching_viewer(string op)
+    {
+        Assert.False(ViewOnly.Allows(op));
+        Assert.False(ScreenOps.Allowed(op, watchOnly: true));
+    }
+
+    [Fact]
+    public void A_field_of_the_wrong_type_reads_as_if_it_were_not_there_and_never_throws()
+    {
+        var frame = new AgentFrame { Kind = "evt", Op = "screen.ack", Data = new JsonObject { ["seq"] = "abc", ["id"] = 1, ["on"] = "yes", ["n"] = 1.5, ["nested"] = new JsonObject() } };
+
+        Assert.Equal(7, frame.Long("seq", 7));
+        Assert.Null(frame.Text("id"));
+        Assert.False(frame.Bool("on"));
+        Assert.Equal(3, frame.Int("n", 3));
+        Assert.Null(frame.Text("nested"));
+        Assert.Equal(1, frame.Int("id", 9));
     }
 }

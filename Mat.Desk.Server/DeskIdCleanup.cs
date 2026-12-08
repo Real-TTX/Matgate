@@ -9,6 +9,9 @@ public sealed class DeskIdCleanup(DeskRegistry registry, ILogger<DeskIdCleanup> 
 {
     public static readonly TimeSpan Interval = TimeSpan.FromDays(1);
 
+    // How often a use that is only in memory is written (the registry holds uses back; on a quiet server nothing else would write them, and a crash would lose them).
+    public TimeSpan FlushInterval { get; init; } = TimeSpan.FromMinutes(5);
+
     // The uses the registry still holds back (it writes the table of PCs at most every few minutes) are written when the server stops.
     public override Task StopAsync(CancellationToken cancellationToken)
     {
@@ -16,7 +19,24 @@ public sealed class DeskIdCleanup(DeskRegistry registry, ILogger<DeskIdCleanup> 
         return base.StopAsync(cancellationToken);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(CleanUpAsync(stoppingToken), FlushAsync(stoppingToken));
+
+    private async Task FlushAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(FlushInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                registry.Flush();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task CleanUpAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval);
         try

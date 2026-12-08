@@ -173,6 +173,12 @@ public sealed class ScreenPlugin : IAgentScreen
             {
                 if (frame.Bool("viewOnly"))
                 {
+                    if (!_viewOnly.ContainsKey(changed))
+                    {
+                        // Control was taken back: what the viewer holds down is let go before the session is held to watching (the same release the desk host does).
+                        Event(new AgentFrame { Kind = "evt", Op = "screen.input", Data = new JsonObject { ["session"] = changed, ["t"] = "r" } });
+                    }
+
                     _viewOnly[changed] = true;
                 }
                 else

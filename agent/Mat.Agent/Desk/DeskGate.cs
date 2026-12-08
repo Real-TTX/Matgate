@@ -117,34 +117,34 @@ public sealed class DeskGate : IAgentPlugin
             return;
         }
 
-        if (_handshake.IsViewOnly(session))
-        {
-            // Watching: only what leaves the machine as it is.
-            if (!ViewOnly.Allows(frame.Op))
-            {
-                return;
-            }
-
-            if (frame.Data is { } config)
-            {
-                ViewOnly.Tame(config);
-            }
-        }
-
         try
         {
+            if (_handshake.IsViewOnly(session))
+            {
+                // Watching: only what leaves the machine as it is.
+                if (!ViewOnly.Allows(frame.Op))
+                {
+                    return;
+                }
+
+                if (frame.Data is { } config)
+                {
+                    ViewOnly.Tame(config);
+                }
+            }
+
             if (!await FromViewerAsync(frame, session!, send))
             {
                 return;
             }
+
+            await _screen.EventAsync(frame, Guard(send));
         }
-        catch (Exception exception) when (exception is InvalidOperationException or FormatException or JsonException or InvalidCastException)
+        catch (Exception exception) when (exception is InvalidOperationException or FormatException or JsonException or InvalidCastException or ArgumentException or OverflowException
+            && exception is not ObjectDisposedException)
         {
             // A viewer's event that is not what it should be (a number where a flag belongs): dropped, never a reason to stop the agent.
-            return;
         }
-
-        await _screen.EventAsync(frame, Guard(send));
     }
 
     public void Detached(Func<AgentFrame, Task> send)

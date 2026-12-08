@@ -36,7 +36,15 @@ public sealed class Connection(WebSocket socket, AgentCoreConfig config, string 
                         // In order, as it came: a stream must not be reordered.
                         if (plugins.FirstOrDefault(plugin => plugin.TakesEvent(frame.Op)) is { } taker)
                         {
-                            await taker.EventAsync(frame, SendAsync);
+                            try
+                            {
+                                await taker.EventAsync(frame, SendAsync);
+                            }
+                            catch (Exception exception) when (exception is InvalidOperationException or FormatException or System.Text.Json.JsonException or InvalidCastException
+                                or ArgumentException or OverflowException && exception is not ObjectDisposedException)
+                            {
+                                // One event that is not what it should be (a field of the wrong type) is dropped; it must not end the connection and with it every session on it.
+                            }
                         }
 
                         break;

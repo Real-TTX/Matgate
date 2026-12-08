@@ -34,6 +34,15 @@ public sealed partial class HtmlViews
             ? name + (entry.ControlGranted ? (de ? " → Steuern erlaubt" : " → control granted") : "")
             : "";
 
+        // The journal also holds what happened to a person's installed devices; those lines are no sessions and say what they are instead of an answer that never came.
+        string? DeviceEvent(Mat.Desk.Server.DeskLogEntry entry) => entry.Kind switch
+        {
+            "Desk device registered" => de ? "Gerät eingerichtet" : "Device set up",
+            "Desk device renewed" => de ? "Gerät erneuert" : "Device renewed",
+            "Desk device removed" => de ? "Gerät entfernt" : "Device removed",
+            _ => null,
+        };
+
         string Mode(string value, string label, string hint) =>
             $$"""<label class="check"><input type="radio" name="quickDesk" value="{{A(value)}}"{{Checked(desk.Settings.QuickDesk == value)}}> <span>{{E(label)}} <span class="muted">– {{E(hint)}}</span></span></label>""";
 
@@ -70,7 +79,7 @@ public sealed partial class HtmlViews
                 <td>{{E(entry.HostName)}} <span class="muted">{{E(DeskApi.FormatId(entry.DeskId))}}</span></td>
                 <td><span class="badge">{{E(entry.HostKind == "device" ? (de ? "Gerät" : "Device") : "QuickDesk")}}</span></td>
                 <td>{{E(ModeOf(entry))}}</td>
-                <td>{{E(Outcome(entry.Outcome))}}</td>
+                <td>{{E(DeviceEvent(entry) ?? Outcome(entry.Outcome))}}</td>
             </tr>
             """));
         var headers = $$"""<th data-sortable>{{(de ? "Zeit" : "Time")}}</th><th data-sortable>{{(de ? "Wer" : "Who")}}</th><th data-sortable>{{(de ? "Rechner" : "Machine")}}</th><th data-sortable>{{(de ? "Art" : "Kind")}}</th><th data-sortable>{{(de ? "Modus" : "Mode")}}</th><th data-sortable>{{(de ? "Ergebnis" : "Result")}}</th>""";

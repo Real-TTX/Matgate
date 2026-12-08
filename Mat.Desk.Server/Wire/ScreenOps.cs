@@ -19,10 +19,10 @@ public static class ScreenOps
     ];
 
     // What a viewer who may only watch still sends: acknowledgements, the wish for a fresh picture, its size and
-    // quality, sound, and the answer to a login question. No keys, no pointer, no clipboard, no controller.
+    // quality, sound, the list of windows (ViewOnly.Allowed has it too) and the answer to a login question. No keys, no pointer, no clipboard, no controller.
     private static readonly HashSet<string> WhenWatching =
     [
-        "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.auth",
+        "screen.ack", "screen.key", "screen.config", "screen.audio", "screen.auth", "screen.windows",
     ];
 
     public static bool Allowed(string op, bool watchOnly) => watchOnly ? WhenWatching.Contains(op) : FromViewer.Contains(op);

@@ -52,7 +52,13 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             return;
         }
 
-        registry.Attach(host, link);
+        if (!registry.Attach(host, link))
+        {
+            // Not the host registered for this id any more (a newer registration of the same PC replaced it, or its two minutes ran out): it must not hold a socket nobody uses.
+            link.Dispose();
+            return;
+        }
+
         logger.LogInformation("Desk host {DeskId} ({Name}, {Os}) is connected.", host.DeskId, host.Name, host.Os);
         try
         {
