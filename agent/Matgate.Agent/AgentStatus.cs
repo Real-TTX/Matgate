@@ -32,13 +32,16 @@ public static class AgentStatus
 
     public static Func<int> OpenTerminals { get; set; } = () => 0;
 
-    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started);
+    // Somebody watches this machine's screen right now (the tray says so, whoever sits at the machine sees it). Not the session's details: who watches is in Matgate's journal.
+    public static Func<bool> Viewed { get; set; } = () => false;
+
+    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started, bool Viewed = false);
 
     private static readonly DateTimeOffset Started = DateTimeOffset.Now;
 
     public static Snapshot Current() => new(
         typeof(AgentStatus).Assembly.GetName().Version?.ToString() ?? "0",
-        Port, Mode, OpenTerminals(), Started);
+        Port, Mode, OpenTerminals(), Started, Viewed());
 
     public static void StartServer(CancellationToken stopping)
     {

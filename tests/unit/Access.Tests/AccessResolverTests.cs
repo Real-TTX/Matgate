@@ -128,4 +128,41 @@ public sealed class AccessResolverTests
         Assert.Equal("Lab", reason.FolderPath);
         Assert.True(reason.Inherited);
     }
+
+    // A device an app set up for unattended access (ThixDesk) is for the person's choice alone: the entries made for connections in general must not let somebody in.
+    [Fact]
+    public void A_desk_device_is_not_reached_by_server_managers_nor_by_entries_on_its_folder_or_on_all()
+    {
+        var lab = new FolderDefinition { Name = "Lab" };
+        var device = new ServerEndpoint { Name = "pc", FolderName = "Lab", Protocol = ServerProtocol.Agent, DeskRegisteredById = Guid.NewGuid() };
+        var plain = new ServerEndpoint { Name = "pc", FolderName = "Lab", Protocol = ServerProtocol.Agent };
+        var (user, _) = Person([lab],
+            (On(AccessTargetKind.All, Guid.Empty, AccessLevel.Manage), It),
+            (On(AccessTargetKind.Folder, lab.Id, AccessLevel.Edit), It));
+        user.CanManageServers = true;
+
+        Assert.Equal(AccessLevel.None, AccessResolver.Level(user, device));
+        Assert.Empty(AccessResolver.Reasons(user, device));
+        // The same connection without being a desk device is reached by all three.
+        Assert.Equal(AccessLevel.Manage, AccessResolver.Level(user, plain));
+        Assert.Equal(3, AccessResolver.Reasons(user, plain).Count);
+    }
+
+    [Fact]
+    public void A_desk_device_is_reached_by_the_entry_made_for_it_and_by_administrators_and_its_owner()
+    {
+        var device = new ServerEndpoint { Name = "pc", Protocol = ServerProtocol.Agent, DeskRegisteredById = Guid.NewGuid() };
+        var (member, _) = Person((On(AccessTargetKind.Server, device.Id, AccessLevel.Connect), It));
+        var (admin, _) = Person();
+        admin.IsAdmin = true;
+        var (owner, _) = Person();
+        device.OwnerUserId = owner.Id;
+
+        Assert.Equal(AccessLevel.None, AccessResolver.Level(member, device));
+        device.OwnerUserId = null;
+        Assert.Equal(AccessLevel.Connect, AccessResolver.Level(member, device));
+        Assert.Equal(AccessLevel.Manage, AccessResolver.Level(admin, device));
+        device.OwnerUserId = owner.Id;
+        Assert.Equal(AccessLevel.Manage, AccessResolver.Level(owner, device));
+    }
 }

@@ -159,6 +159,27 @@ public sealed class DeskServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_host_program_that_cannot_make_devices_does_not_offer_them()
+    {
+        // MemoryDirectory leaves the device calls of IDeskDirectory at their defaults: this server shows the screen of quick hosts and takes no installed devices from apps.
+        var info = await _http.GetFromJsonAsync<DeskInfo>(DeskApi.InfoPath, DeskApi.Json);
+        Assert.Contains(DeskApi.FeatureScreen, info!.Features);
+        Assert.DoesNotContain(DeskApi.FeatureUnattended, info.Features);
+
+        var token = Token(MemoryDirectory.Supporter);
+        var register = await _http.SendAsync(Request(HttpMethod.Post, DeskApi.DevicesPath, token, new DeviceRequest("PC", "windows", null, null, null)));
+        var list = await _http.SendAsync(Request(HttpMethod.Get, DeskApi.DevicesPath, token));
+        var groups = await _http.SendAsync(Request(HttpMethod.Get, DeskApi.GroupsPath, token));
+
+        Assert.Equal(HttpStatusCode.NotImplemented, register.StatusCode);
+        Assert.Equal("not_supported", (await register.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.NotImplemented, list.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, groups.StatusCode);
+        Assert.Empty((await groups.Content.ReadFromJsonAsync<DeskGroupEntry[]>(DeskApi.Json))!);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(Request(HttpMethod.Delete, DeskApi.DevicePath("123456789"), token))).StatusCode);
+    }
+
+    [Fact]
     public async Task The_server_tells_what_it_calls_itself_and_which_kind_it_is()
     {
         var info = await _http.GetFromJsonAsync<DeskInfo>(DeskApi.InfoPath, DeskApi.Json);

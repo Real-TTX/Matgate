@@ -59,6 +59,10 @@ public sealed class AgentConfig : AgentCoreConfig
     // this machine can reach.
     public List<string> TunnelAllow { get; set; } = [];
 
+    // Set by the setup of a device that an app made for a desk server (SetupOptions.Desk): the screen for that server and nothing else. Only such an installation
+    // is taken away by "uninstall --desk" - an agent somebody set up by hand is not the app's to remove. A setup by hand (without --desk) clears it.
+    public bool DeskManaged { get; set; }
+
     public static AgentConfig LoadOrCreate(string path, out bool created)
     {
         created = !File.Exists(path);

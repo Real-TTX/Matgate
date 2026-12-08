@@ -119,6 +119,9 @@ public sealed class DeskHost
     // A new password; the one before opens nothing any more.
     public string NewPassword() => _handshake.NewPassword();
 
+    // The person at the machine ends the session that is open (the red bar's "Beenden"): the screen stops, the viewer hears screen.ended, and this host stays online, free for the next one.
+    public Task EndSessionAsync() => _handshake.AbortAsync();
+
     // The address a server is allowed to have: https, or http for this machine only (a password-less channel to anything else is no channel).
     public static void CheckServer(Uri server)
     {

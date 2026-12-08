@@ -24,6 +24,10 @@ namespace Mat.Desk.Server;
 //   GET  /api/desk/attach                WebSocket    the host's connection: Bearer mdq_... (QuickDesk), or an agent's token (DeskServerOptions.AttachAgent)
 //   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this person may see
 //   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
+//   GET  /app/api/desk/groups            Bearer mgd_  the groups this person belongs to
+//   GET  /app/api/desk/devices           Bearer mgd_  the installed devices this person registered (DeviceEntry)
+//   POST /app/api/desk/devices           Bearer mgd_  register a device for the agent an app installs as a service (DeviceRequest -> DeviceResponse with the agent token; 409 too_many_devices, 403 not_allowed, 404 unknown_group/unknown_device, 501 not_supported)
+//   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404)
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
 //
@@ -59,6 +63,10 @@ public static class DeskEndpoints
         app.Map(DeskApi.AttachPath, AttachAsync).AllowAnonymous();
         app.MapGet(DeskApi.SessionsPath, SessionsAsync).AllowAnonymous();
         app.MapPost(DeskApi.InvitesPath, InviteAsync).AllowAnonymous();
+        app.MapGet(DeskApi.GroupsPath, GroupsAsync).AllowAnonymous();
+        app.MapGet(DeskApi.DevicesPath, DevicesAsync).AllowAnonymous();
+        app.MapPost(DeskApi.DevicesPath, RegisterDeviceAsync).AllowAnonymous();
+        app.MapDelete("/app/api/desk/devices/{deskId}", RemoveDeviceAsync).AllowAnonymous();
         app.Map("/app/api/desk/{deskId}/screen", ScreenAsync).AllowAnonymous();
         app.MapGet("/desk/quick/{invite}/{system}", QuickDownloadAsync).AllowAnonymous();
         return app;
@@ -242,6 +250,96 @@ public static class DeskEndpoints
 
         context.Response.Headers.CacheControl = "no-store";
         return Results.Json(await desk.SessionsAsync(person, context.RequestAborted), DeskApi.Json);
+    }
+
+    // The groups the signed-in person belongs to (for the choice of "this device is for the group ...").
+    private static async Task<IResult> GroupsAsync(HttpContext context, DeskService desk, DeskServerOptions options)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(await desk.GroupsAsync(person, context.RequestAborted), DeskApi.Json);
+    }
+
+    private static async Task<IResult> DevicesAsync(HttpContext context, DeskService desk, DeskServerOptions options)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!desk.SupportsDevices)
+        {
+            return Results.Json(new { error = "not_supported" }, statusCode: StatusCodes.Status501NotImplemented);
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(await desk.DevicesAsync(person, context.RequestAborted), DeskApi.Json);
+    }
+
+    // An app is about to install the agent as a service on its computer: the server makes the device and assigns it to the person (or a group of theirs). The answer carries the
+    // agent's token - shown this once - so it is never cached.
+    private static async Task<IResult> RegisterDeviceAsync(HttpContext context, DeskService desk, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        var (person, device) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        DeviceRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<DeviceRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        var result = await desk.RegisterDeviceAsync(person, body, context.RequestAborted);
+        var log = loggers.CreateLogger("Matgate.Desk");
+        switch (result.Outcome)
+        {
+            case DeskService.DeviceOutcome.Done:
+                log.LogInformation("Desk device {DeskId} ({Name}) registered for {User} from {App} on {Address}.", result.Response!.DeskId, result.Response.Name, person.UserName, device?.Name, options.ClientAddress(context));
+                return Results.Json(result.Response, DeskApi.Json);
+            case DeskService.DeviceOutcome.NotSupported:
+                return Results.Json(new { error = "not_supported" }, statusCode: StatusCodes.Status501NotImplemented);
+            case DeskService.DeviceOutcome.UnknownGroup:
+                return Results.Json(new { error = "unknown_group" }, statusCode: StatusCodes.Status404NotFound);
+            case DeskService.DeviceOutcome.UnknownDevice:
+                return Results.Json(new { error = "unknown_device" }, statusCode: StatusCodes.Status404NotFound);
+            case DeskService.DeviceOutcome.NotAllowed:
+                return Results.Json(new { error = "not_allowed" }, statusCode: StatusCodes.Status403Forbidden);
+            case DeskService.DeviceOutcome.TooMany:
+                return Results.Json(new { error = "too_many_devices" }, statusCode: StatusCodes.Status409Conflict);
+            default:
+                return Results.Json(new { error = "bad_request" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    private static async Task<IResult> RemoveDeviceAsync(string deskId, HttpContext context, DeskService desk, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        var (person, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), options.ClientAddress(context), context.RequestAborted);
+        if (person is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!await desk.RemoveDeviceAsync(person, deskId, context.RequestAborted))
+        {
+            return Results.NotFound();
+        }
+
+        loggers.CreateLogger("Matgate.Desk").LogInformation("Desk device {DeskId} removed by {User}.", deskId, person.UserName);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> InviteAsync(HttpContext context, DeskService desk, DeskServerOptions options)

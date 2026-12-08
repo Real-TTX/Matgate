@@ -60,6 +60,8 @@ public static class UnixInstaller
                 options.AutoUpdate = config.AutoUpdate;
                 options.Screen = config.Screen;
                 options.RunAs = config.RunAs;
+                options.MatgateUrl = config.MatgateUrl;
+                options.Desk = config.DeskManaged;
                 options.CurrentLogo = AgentLogo.Find(config, DataFolder)?.Path ?? "";
             }
         }
@@ -100,9 +102,24 @@ public static class UnixInstaller
         File.SetUnixFileMode(DataFolder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var config = AgentConfig.LoadOrCreate(ConfigPath, out var created);
         config.Port = options.Port;
-        config.ListenAddress = "0.0.0.0";
+        config.ListenAddress = options.ListenAddress ?? "0.0.0.0";
         config.AutoUpdate = options.AutoUpdate;
         config.Screen = options.Screen;
+        if (options.MatgateUrl is not null)
+        {
+            config.MatgateUrl = options.MatgateUrl.Trim();
+        }
+
+        if (options.Token is { Length: > 0 } token)
+        {
+            config.Token = token;
+        }
+
+        if (options.Name is not null)
+        {
+            config.Name = options.Name.Trim();
+        }
+
         if (options.RunAs is not null || created || string.IsNullOrEmpty(config.RunAs))
         {
             config.RunAs = runAs == "root" ? "" : runAs;
@@ -119,6 +136,16 @@ public static class UnixInstaller
 
         SetTerminal(config, "claude", "Claude Code", "claude", options.Claude);
         SetTerminal(config, "shell", "Shell", "$SHELL -l", options.Shell);
+
+        // A device an app made for a desk server: the screen and nothing else (no folders, no terminals, no tunnel). Without the flag a setup by hand makes it an ordinary agent.
+        config.DeskManaged = options.Desk;
+        if (options.Desk)
+        {
+            config.Roots = [];
+            config.Tunnel = false;
+            config.TunnelAllow = [];
+        }
+
         if (options.Logo is { Length: > 0 } picture)
         {
             config.Logo = AgentLogo.Store(picture, DataFolder);

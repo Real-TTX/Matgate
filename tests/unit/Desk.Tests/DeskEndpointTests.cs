@@ -21,7 +21,7 @@ using Xunit;
 namespace Matgate.Desk.Tests;
 
 // The Desk-API on a real listener: what an app, QuickDesk or a stranger sees at each address - no token, a wrong token, another app's token.
-public sealed class DeskEndpointTests : IAsyncLifetime
+public sealed partial class DeskEndpointTests : IAsyncLifetime
 {
     private const string Redirect = "http://127.0.0.1:50123/callback";
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "matgate-desk-http-" + Guid.NewGuid().ToString("N"));
@@ -56,8 +56,8 @@ public sealed class DeskEndpointTests : IAsyncLifetime
         _devices = _app.Services.GetRequiredService<AppDeviceStore>();
         _settings = _app.Services.GetRequiredService<DeskSettingsStore>();
 
-        _anna = new MatgateUser { UserName = "anna", DisplayName = "Anna Meier" };
-        _bernd = new MatgateUser { UserName = "bernd", DisplayName = "Bernd" };
+        _anna = new MatgateUser { UserName = "anna", DisplayName = "Anna Meier", CanCreateServers = true, CanManageServers = true };
+        _bernd = new MatgateUser { UserName = "bernd", DisplayName = "Bernd", CanCreateServers = true };
         await _store.UpdateUsersAsync(users =>
         {
             users.Add(_anna);
@@ -153,7 +153,7 @@ public sealed class DeskEndpointTests : IAsyncLifetime
 
         Assert.NotNull(info);
         Assert.Equal((1, "matgate", "Matgate", true, DeskApi.QuickOn), (info.Api, info.Kind, info.Name, info.QuickDesk, info.QuickDeskMode));
-        Assert.Equal(["screen", "clipboard", "audio", "files", "h264"], info.Features);
+        Assert.Equal(["screen", "clipboard", "audio", "files", "h264", "unattended"], info.Features);
         Assert.False(string.IsNullOrEmpty(info.Version));
 
         _settings.Save(DeskApi.QuickOff, "Support Schmoldt IT");

@@ -39,6 +39,31 @@ public sealed record AppUserInfo(Guid Id, string UserName, string DisplayName);
 // The answer: the device's token (shown once, "Authorization: Bearer ..." from then on), the id of the device and the person.
 public sealed record AppTokenResponse(string Token, Guid DeviceId, AppUserInfo User);
 
+// POST /app/api/desk/devices (Bearer mgd_..., a ThixDesk token): the app is about to install the agent on this computer as a service ("Unbeaufsichtigter Zugriff") and
+// asks the server for the device. The server assigns it to the signed-in person - or to one of their groups (GroupId from GET /app/api/desk/groups: the group's
+// members may then connect, the person who registered it keeps the right to take it away) - and gives it a fixed Desk-ID and the token the agent attaches with.
+// ReplaceDeskId: the person's own device again (the app was reinstalled, the agent has to be set up anew): the token is changed, the id stays.
+// InstallId: what tells this computer from another one of the same name (a hash of the system's machine id, up to 64 letters and digits; the server cleans it): GET /app/api/desk/devices
+// gives it back, so that an app finds its own device again - and not that of another computer with the same name.
+// 400 {"error":"bad_request"}, 403 {"error":"not_allowed"} (the person may not make a connection of this kind: one of their own, or one for a group), 404 {"error":"unknown_group"} / {"error":"unknown_device"},
+// 409 {"error":"too_many_devices"}, 501 {"error":"not_supported"}.
+public sealed record DeviceRequest(string? Name, string? Os, string? Version, Guid? GroupId, string? ReplaceDeskId, string? InstallId = null);
+
+// The answer. The agent's token is shown once (the server keeps it for the agent's attach, like a connection password). Assigned: "user", or "group" with GroupName.
+public sealed record DeviceResponse(string DeskId, string AgentToken, string Name, string Assigned, string? GroupName);
+
+// What GET /app/api/desk/devices lists: the devices this person registered (online or not). Assigned as in DeviceResponse.
+public sealed record DeviceEntry(string DeskId, string Name, string Os, bool Online, string Assigned, string? GroupName, string? InstallId = null);
+
+// What GET /app/api/desk/groups lists: the groups this person belongs to, for the choice at the registration.
+public sealed record DeskGroupEntry(Guid Id, string Name);
+
+public static class DeviceAssignment
+{
+    public const string User = "user";
+    public const string Group = "group";
+}
+
 // The messages of the handshake between a viewer and a QuickDesk host; the server only passes them on (the host checks the
 // password and asks the person at the machine). Every one is an event of the screen wire (the AgentWire frame's Data) and carries
 // "session". The viewer starts, the host answers; the pictures (screen.*) begin after DeskAccepted.

@@ -70,6 +70,7 @@ public static class Installer
                 options.Screen = config.Screen;
                 options.Tunnel = config.Tunnel;
                 options.MatgateUrl = config.MatgateUrl;
+                options.Desk = config.DeskManaged;
                 options.CurrentLogo = AgentLogo.Find(config, DataFolder)?.Path ?? "";
             }
         }
@@ -150,13 +151,32 @@ public static class Installer
         SecureFolder(DataFolder, runAccount);
         var config = AgentConfig.LoadOrCreate(ConfigPath, out _);
         config.Port = options.Port;
-        config.ListenAddress = "0.0.0.0";
+        config.ListenAddress = options.ListenAddress ?? "0.0.0.0";
         config.AutoUpdate = options.AutoUpdate;
         config.Screen = options.Screen;
         config.Tunnel = options.Tunnel;
         if (options.MatgateUrl is not null)
         {
             config.MatgateUrl = options.MatgateUrl.Trim();
+        }
+
+        if (options.Token is { Length: > 0 } token)
+        {
+            config.Token = token;
+        }
+
+        if (options.Name is not null)
+        {
+            config.Name = options.Name.Trim();
+        }
+
+        // A device an app made for a desk server: the screen and nothing else (no folders, no terminals, no tunnel). Without the flag a setup by hand makes it an ordinary agent.
+        config.DeskManaged = options.Desk;
+        if (options.Desk)
+        {
+            config.Roots = [];
+            config.Tunnel = false;
+            config.TunnelAllow = [];
         }
 
         if (config.DetachedSessionMinutes == 60)

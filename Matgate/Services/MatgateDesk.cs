@@ -132,4 +132,163 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
             return new DeskDeviceAccess(DeskDeviceProblem.Unreachable, Message: exception.Message);
         }
     }
+
+    // ---- devices an app registers ("Unbeaufsichtigter Zugriff", docs/thixdesk-plan.md step 9.3) ----
+    // The device is an agent connection of Matgate: its password is the agent's token (the one /api/agent/attach checks), it has no address (the agent connects to
+    // Matgate itself, so no port is open on the machine) and it belongs to the person who registered it - only they and the administrators may use it - or it is shared with
+    // one of their groups (Connect: the members may use the machine, nothing about the connection itself). Nobody gets at it through a right that was not given for this
+    // very device: AccessResolver leaves out the server managers and the entries on folders and on "all connections" for such a connection (it is a machine that can be
+    // used without anybody sitting at it, and the person chose who that is). The person needs the same rights as for making the connection in the browser: a device of
+    // their own with "create connections", one for a group with "manage connections" (administrators have both).
+
+    public bool SupportsDevices => true;
+
+    public async Task<IReadOnlyList<DeskGroup>> GroupsOfAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        (await store.GetGroupsAsync(cancellationToken))
+            .Where(group => group.MemberIds.Contains(person.Id))
+            .OrderBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(group => new DeskGroup(group.Id, group.Name))
+            .ToList();
+
+    public async Task<DeskDeviceRegistration> RegisterDeviceAsync(DeskPerson person, DeskDeviceRequest request, CancellationToken cancellationToken)
+    {
+        if (await store.FindUserByIdAsync(person.Id, cancellationToken) is not { } user)
+        {
+            return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.NotAllowed);
+        }
+
+        // As in the browser (the form of a connection): a connection of one's own needs "create connections", a shared one "manage connections".
+        if (!(request.GroupId is null ? user.IsAdmin || user.CanCreateServers : user.IsAdmin || user.CanManageServers))
+        {
+            return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.NotAllowed);
+        }
+
+        UserGroup? group = null;
+        if (request.GroupId is { } groupId)
+        {
+            group = (await store.GetGroupsAsync(cancellationToken)).FirstOrDefault(candidate => candidate.Id == groupId && candidate.MemberIds.Contains(person.Id));
+            if (group is null)
+            {
+                return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.UnknownGroup);
+            }
+        }
+
+        var token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        var outcome = DeskDeviceRegistrationOutcome.Registered;
+        Guid key = default;
+        await store.UpdateServersAsync(servers =>
+        {
+            var mine = servers.Where(server => server.Protocol == ServerProtocol.Agent && server.DeskRegisteredById == person.Id).ToList();
+            if (request.ReplaceKey is { } replace)
+            {
+                var existing = mine.FirstOrDefault(server => server.Id == replace);
+                if (existing is null)
+                {
+                    outcome = DeskDeviceRegistrationOutcome.UnknownDevice;
+                    return;
+                }
+
+                // The new choice counts: a device that was shared and is now "only mine" (or the other way round) is as chosen, not as it was.
+                existing.Password = token;
+                existing.Name = request.Name;
+                existing.DeskRegisteredOs = request.Os;
+                existing.DeskInstallId = request.InstallId;
+                existing.OwnerUserId = group is null ? person.Id : null;
+                existing.Notes = NoteOf(person, group);
+                existing.UpdatedAt = DateTimeOffset.UtcNow;
+                key = existing.Id;
+                return;
+            }
+
+            if (mine.Count >= DeskDeviceLimits.PerPerson)
+            {
+                outcome = DeskDeviceRegistrationOutcome.TooMany;
+                return;
+            }
+
+            var device = new ServerEndpoint
+            {
+                Name = request.Name,
+                Protocol = ServerProtocol.Agent,
+                Host = "",
+                Port = 7488,
+                Password = token,
+                IgnoreCertificate = true,
+                IsEnabled = true,
+                OwnerUserId = group is null ? person.Id : null,
+                DeskRegisteredById = person.Id,
+                DeskRegisteredOs = request.Os,
+                DeskInstallId = request.InstallId,
+                Notes = NoteOf(person, group),
+            };
+            servers.Add(device);
+            key = device.Id;
+        }, cancellationToken);
+        if (outcome != DeskDeviceRegistrationOutcome.Registered)
+        {
+            return new DeskDeviceRegistration(outcome);
+        }
+
+        if (request.ReplaceKey is not null)
+        {
+            // The old token no longer counts: whoever holds the connection that came with it is let go, the agent with the new token attaches itself.
+            agents.DetachAll(key);
+        }
+
+        // A group's device: the members may use it (Connect), through an entry like any other; the entries of a group it was shared with before (and is not any more) go.
+        await store.UpdateGrantsAsync(grants =>
+        {
+            grants.RemoveAll(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == key && grant.PrincipalKind == AccessPrincipalKind.Group && grant.PrincipalId != group?.Id);
+            if (group is not null && !grants.Any(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == key && grant.PrincipalKind == AccessPrincipalKind.Group && grant.PrincipalId == group.Id))
+            {
+                grants.Add(new AccessGrant
+                {
+                    TargetKind = AccessTargetKind.Server,
+                    TargetId = key,
+                    PrincipalKind = AccessPrincipalKind.Group,
+                    PrincipalId = group.Id,
+                    Level = AccessLevel.Connect,
+                });
+            }
+        }, cancellationToken);
+
+        return new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.Registered, key, token, request.Name, group?.Name);
+    }
+
+    public async Task<IReadOnlyList<DeskOwnDevice>> OwnDevicesAsync(DeskPerson person, CancellationToken cancellationToken)
+    {
+        var servers = (await store.GetServersAsync(cancellationToken)).Where(server => server.Protocol == ServerProtocol.Agent && server.DeskRegisteredById == person.Id).ToList();
+        var devices = new List<DeskOwnDevice>();
+        foreach (var server in servers)
+        {
+            devices.Add(new DeskOwnDevice(server.Id, server.Name, server.DeskRegisteredOs, agents.IsAttached(server.Id), await GroupNameOfAsync(server.Id, cancellationToken), server.DeskInstallId));
+        }
+
+        return devices;
+    }
+
+    public async Task<bool> RemoveDeviceAsync(DeskPerson person, Guid deviceKey, CancellationToken cancellationToken)
+    {
+        var removed = false;
+        await store.UpdateServersAsync(servers => removed = servers.RemoveAll(server => server.Id == deviceKey && server.Protocol == ServerProtocol.Agent && server.DeskRegisteredById == person.Id) > 0, cancellationToken);
+        if (!removed)
+        {
+            return false;
+        }
+
+        await store.UpdateGrantsAsync(grants => grants.RemoveAll(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == deviceKey), cancellationToken);
+        agents.DetachAll(deviceKey);
+        return true;
+    }
+
+    private static string NoteOf(DeskPerson person, UserGroup? group) =>
+        "Set up by ThixDesk (Unbeaufsichtigter Zugriff) for " + (group is null ? person.UserName : "the group " + group.Name) + ".";
+
+    // The group a device was shared with (a device of one person alone has none).
+    private async Task<string?> GroupNameOfAsync(Guid deviceKey, CancellationToken cancellationToken)
+    {
+        var principal = (await store.GetGrantsAsync(cancellationToken))
+            .FirstOrDefault(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == deviceKey && grant.PrincipalKind == AccessPrincipalKind.Group)?.PrincipalId;
+        return principal is null ? null : (await store.GetGroupsAsync(cancellationToken)).FirstOrDefault(group => group.Id == principal)?.Name;
+    }
 }

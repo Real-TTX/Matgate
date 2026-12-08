@@ -173,6 +173,12 @@ internal sealed class AgentTray
         var noun = installed?.Mode == "service" ? "Dienst" : "Agent";
         if (status is not null)
         {
+            if (status.Viewed)
+            {
+                // A machine that is shared must show when somebody looks, even if nobody sits at it to be asked (the desk device of an app: no question at the machine).
+                return (MatState.Custom("Bildschirm wird angesehen", "--mat-accent", MatStateMark.Dot), "Jemand sieht gerade den Bildschirm dieses Rechners über Matgate. Wer und von wann bis wann, steht im Protokoll von Matgate.");
+            }
+
             // Whether Matgate is connected right now is left out on purpose: Matgate keeps its connection open while idle, so
             // "connected" said nothing. Who connected when is in the log.
             return (MatState.Running, $"Bereit für Matgate auf Port {status.Port}. Wer sich wann verbunden hat, steht im Log.");
@@ -227,6 +233,7 @@ internal sealed class AgentTray
             facts.Add(new("Gestartet", $"{status.Started:dd.MM.yyyy HH:mm} Uhr"));
             // Worth knowing before a restart - it ends them.
             facts.Add(new("Terminals", status.Terminals == 0 ? "keine offen" : $"{status.Terminals} offen"));
+            facts.Add(new("Bildschirm", status.Viewed ? "wird gerade angesehen" : "niemand sieht zu"));
         }
 
         facts.Add(new("Datenordner", InstallFolders.Data, IsMono: true));
