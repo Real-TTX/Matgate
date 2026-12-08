@@ -372,7 +372,7 @@ Umgesetzt im Repo [Real-TTX/ThixDesk](https://github.com/Real-TTX/ThixDesk) (Bra
   Die Links der Einladung (`/desk/quick/{code}/{os}`) laufen ins Leere, bis Schritt 6 die Datei ausliefert. `ThixDesk.exe` ist 61 MB, weil Mat.Remote seine SQL-/SSH-/SMB-Pakete mitbringt –
   ein schlankeres Projekt nur für Verträge und Bildschirm-Schnittstellen wäre ein eigener Schritt (Mat.Remote ist in ThixDesk nur für `IScreenBackend`/`IScreenHost` referenziert).
 
-### Schritt 6 – QuickDesk (braucht 4; 5 für den Ende-zu-Ende-Test)
+### Schritt 6 – QuickDesk (braucht 4; 5 für den Ende-zu-Ende-Test) – **erledigt (Matgate 0.67.0, QuickDesk 0.1, 8.12.2026)**
 
 - Projekt `src/QuickDesk`: ein Fenster (Logo/Name des Supports, Server-Host groß, ID, Kennwort, Status), Nachfrage-Dialog,
   roter Rahmen + Leiste während der Sitzung, Beenden = Programm zu. Keine Installation, keine Registry, kein Autostart.
@@ -386,6 +386,43 @@ Umgesetzt im Repo [Real-TTX/ThixDesk](https://github.com/Real-TTX/ThixDesk) (Bra
   `agent-latest`, im Volume zwischengespeichert). Seite „QuickDesk erstellen“ in Matgate (Fernwartung).
 - **Fertig wenn:** Link aus ThixDesk erzeugt → Datei auf zweitem PC starten → erscheint in „Wartende Sitzungen“ →
   Verbinden ohne ID-Eingabe → Nachfrage → Bild.
+
+Umgesetzt (Matgate-Branch `feature/quickdesk`, ThixDesk-Branch `feature/quickdesk`, je ein PR; nicht gemergt).
+
+- **`QuickDeskName`** (`ThixDesk.Core/Business`, ohne Abhängigkeiten, **in QuickDesk hineingelinkt** – der Rest von ThixDesk.Core brächte Mat.Remote mit seinen SQL-/SSH-Paketen mit): `TryEncode`
+  (Beispiel des Plans als Testvektor), `TryParse` nach den Schritten des Plans – Endung weg, Download-Zusätze weg (` (1)`, `(1)`, `-1`, ` - Kopie`, ` - Copy`; **erst der Name, wie er steht**, dann
+  die Zusätze, weil `-1` auch das Ende eines Codes sein kann), Teil nach dem ersten `QuickDesk_` (Groß/klein egal), base64url-JSON, `v == 1`, nur https (http nur für localhost/127.0.0.1/::1, keine
+  Zugangsdaten in der Adresse), Länge < 200, Einladung bereinigt (Buchstaben/Ziffern, höchstens 16), Name der Unterstützung höchstens 60 Zeichen; auf dem Mac `AppFolderName` (drei Ebenen hoch aus `Contents/MacOS/`).
+  Dieselbe Regel auf Server-Seite: `Services/QuickDeskFiles` in Matgate (schreibt den Namen, prüft dieselben Grenzen; beide Seiten haben den Plan-Vektor im Test).
+- **`src/QuickDesk`** (ThixDesk): ein Fenster (Name des Servers groß, die Adresse darunter – ein Name im Dateinamen kann jeder machen –, ID, Kennwort, Status; Hinweise: Einladung, „Fenster mit Administratorrechten
+  bleiben schwarz“, auf dem Mac die Freigaben „Bildschirmaufnahme“ und „Bedienungshilfen“), die **Nachfrage immer** (`AccessDialog`: immer oben, Standard ist „Ablehnen“, schließt sich selbst, wenn der Betrachter
+  geht), **roter Rahmen + Leiste „Name sieht Ihren Bildschirm – Beenden“** (`SessionOverlay`: vier dünne Fenster je Bildschirm und die Leiste – nichts davon muss „durchklickbar“ sein), „Beenden“ und Schließen
+  beenden das ganze Programm; ohne Code im Namen fragt es nach „Adresse Ihres Supports“ und merkt sie sich nicht. Keine Installation, keine Registry, kein Autostart, kein Dienst, `asInvoker`.
+  Der Host ist `DeskHost` aus `Mat.Agent` (Submodul, nichts davon ist neu geschrieben); `QuickDeskHost` macht daraus den Zustand für das Fenster (Verbinde / Bereit / Frage / Beobachtet / Neu verbinden / Abgewiesen
+  mit den Worten des Servers für `quickdesk_off`, `invite_required`, `invite_unknown`). Zum Ausprobieren: `QuickDesk.exe --server <url> [--invite K7Q2] [--name Support]`.
+- **Pakete (CI `desktop.yml`):** Windows `QuickDesk.exe` (win-x64, eine Datei, self-contained, getrimmt, etwa 50 MB – davon macht WinForms für die Zwischenablage von `Mat.Agent` den größten Teil), geprüft mit
+  `--self-test` **wie sie kommt und umbenannt mit „ (1)“** (liest sie ihren Namen?); macOS `QuickDesk-macOS-<arm64|x64>.zip` (`scripts/package-quickdesk-macos.sh`, `QuickDesk.app` mit `ditto --keepParent`),
+  danach der **Test des Plans**: Ordner in `QuickDesk_<code>.app` umbenennen → `codesign --verify --deep --strict` → `spctl -a -vv` → das umbenannte Programm starten (sein Selbsttest liest den Namen des Ordners).
+  **Signatur:** ad hoc (wie der Agent) – für Authenticode (Windows) und Developer ID + Notarisierung (Mac) gibt es noch kein Zertifikat; `QUICKDESK_SIGN_IDENTITY` nimmt eine Developer-ID, dann verlangt der Test auch
+  ein „akzeptiert“ von `spctl`. Mit ad hoc sagt `spctl` „rejected“ – das wird gezeigt, nicht als Fehler gewertet. Veröffentlicht wird vom Hauptzweig (Release-Kanal) in die rollende Pre-Release **`quickdesk-latest`** des
+  ThixDesk-Repos: `QuickDesk.exe`, die zwei Mac-Zips und `quickdesk.json` (`version`, je System `file`/`sha256`/`size`; Schlüssel `windows`, `macos-arm64`, `macos-x64`).
+- **Matgate 0.67.0:** `GET /desk/quick/{Einladung}/{windows|macos|macos-x64}` (anonym – wer den Code hat; unbekannte/abgelaufene Einladung 404, QuickDesk aus 403, Release nicht lesbar oder Datei passt nicht zum
+  Manifest 503, Adresse zu lang 400) liefert die Datei **umbenannt** mit `Content-Disposition: attachment; filename="QuickDesk_<code>.exe"` (Mac: das Zip im Speicher neu gebaut, `QuickDesk.app/` und die
+  AppleDouble-Kopien unter `__MACOSX/` heißen jetzt `QuickDesk_<code>.app`; Inhalt, Unix-Rechte, Daten bleiben – das Programm bleibt ausführbar). Quelle `MATGATE_QUICKDESK_URL` (Adresse oder Ordner; Standard die
+  Release `quickdesk-latest` des ThixDesk-Repos), Manifest 30 Minuten geglaubt (`MATGATE_QUICKDESK_CACHE_SECONDS`), Datei gegen `sha256` und Größe geprüft, im Datenordner `quickdesk/` abgelegt. Die Adresse im Namen ist
+  `MAT_PUBLIC_URL`, sonst die der Anfrage; `POST /app/api/desk/invites` und die Seite lehnen eine Adresse ab, aus der kein Dateiname unter 200 Zeichen wird (`400 address_too_long`). `downloads` der Einladung nennt jetzt
+  auch **`macos-x64`** (`macos` ist Apple Silicon). Die Seite **„QuickDesk erstellen“** (`/desk/quick`, Verwaltung → Fernwartung verlinkt sie): Notiz, Einladung, Herunterladen und Link kopieren je System, die eigenen Einladungen.
+- **ThixDesk:** „QuickDesk erstellen“ zeigt je System **Herunterladen** (in den Ordner Downloads, unter dem Namen des Servers, ohne Token; `DeskClient.DownloadQuickDeskAsync`) und **Kopieren**; Wartende Sitzungen mit
+  „Verbinden“ ohne ID gab es seit Schritt 5.
+- **Tests:** `ThixDesk.Tests` `QuickDeskNameTests` (31: normal, ` (1)`, `-1`, ` - Kopie`, Klein, kaputtes base64/JSON, http fremd, zu lang, fehlender Code, Mac-Ordner, Plan-Vektor) und der Download gegen den Fake;
+  `QuickDesk.Tests` (25: der Host gegen einen Fake-Server mit dem Handshake – Frage, Ja, Nein, Einladung ohne Kennwort aber mit Frage, falsches Kennwort erreicht die Person nicht, Abweisungen in Worten –, die Fenster
+  hell/dunkel, die Frage, Rahmen und Leiste, „Beenden“); `Matgate Desk.Tests` `QuickDeskFilesTests` (Namen, Windows als es ist, Mac-Zip mit Unix-Rechten, nicht passende Datei, die Wege auf einem echten Listener);
+  **Ende zu Ende** (opt-in, `DeskEndToEndTests.QuickDesk.cs`, Windows): Matgate nativ mit `MATGATE_QUICKDESK_URL` auf einen Ordner mit dem veröffentlichten `QuickDesk.exe` → ThixDesk erzeugt die Einladung, lädt die Datei
+  (Name wird gelesen), startet sie (Testbild `MATGATE_AGENT_SCREEN_TEST=1`), sie erscheint in den Wartenden Sitzungen, Verbinden ohne ID und ohne Kennwort, „Ablehnen“ → „Abgelehnt“, „Zulassen“ → Bild; Rahmen und Leiste
+  (sechs Fenster) während der Sitzung, danach eines.
+- **Nicht geprüft:** macOS (nur der macOS-Job der CI: Bau, `codesign`, `spctl`, Start des umbenannten Programms) – auch die Freigaben „Bildschirmaufnahme“/„Bedienungshilfen“ und der Rahmen auf dem Mac; die echte
+  Bildschirmaufnahme von QuickDesk (diese Sitzung hat keinen Bildschirm: Ende zu Ende mit Testbild); SmartScreen/Gatekeeper mit einem echten Zertifikat; das Herunterladen von GitHub (das ThixDesk-Repo ist noch privat:
+  ein Server liest `quickdesk-latest` erst, wenn das Repo öffentlich ist oder `MATGATE_QUICKDESK_URL` woanders hin zeigt).
 
 ### Schritt 7 – `Mat.Desk.Server` herauslösen (Matgate, braucht 3, 6)
 

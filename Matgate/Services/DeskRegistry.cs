@@ -275,6 +275,17 @@ public sealed class DeskRegistry
         }
     }
 
+    // Whether an invitation (a code as typed or taken from a download address) is known and has not run out.
+    public bool IsInviteValid(string? code)
+    {
+        var normalized = NormalizeInvite(code);
+        lock (_gate)
+        {
+            var now = _clock();
+            return normalized.Length > 0 && _invites.Any(invite => invite.Expires > now && invite.Code == normalized);
+        }
+    }
+
     // What a person typed as a code ("k7q2", " K7Q2 ") in the form it is stored in.
     public static string NormalizeInvite(string? code) =>
         new string((code ?? "").Where(char.IsAsciiLetterOrDigit).ToArray()).ToUpperInvariant();

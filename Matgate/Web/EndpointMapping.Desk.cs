@@ -3,6 +3,7 @@ using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Matgate.Web;
 
@@ -14,8 +15,10 @@ namespace Matgate.Web;
 //   POST /api/desk/quick                 anonymous    a host asks for an id (ten a minute for an address; a setting of the server)
 //   GET  /api/desk/attach                WebSocket    the host's connection: Bearer mdq_... (QuickDesk) or an agent's token
 //   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this user may see
-//   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program
+//   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name)
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
+//   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles)
+//   GET  /desk/quick, POST /desk/quick   signed in    the page "QuickDesk erstellen": an invitation and its downloads
 public static partial class EndpointMapping
 {
     public static void MapDeskEndpoints(this WebApplication app)
@@ -27,6 +30,9 @@ public static partial class EndpointMapping
         app.MapPost(DeskApi.InvitesPath, DeskInviteAsync).AllowAnonymous();
         app.Map("/app/api/desk/{deskId}/screen", DeskScreenAsync).AllowAnonymous();
         app.MapPost("/admin/desk/settings", DeskSettingsSaveAsync).RequireAuthorization();
+        app.MapGet("/desk/quick/{invite}/{system}", DeskQuickDownloadAsync).AllowAnonymous();
+        app.MapGet("/desk/quick", DeskQuickPageAsync).RequireAuthorization();
+        app.MapPost("/desk/quick", DeskQuickCreateAsync).RequireAuthorization();
     }
 
     // Administration -> Remote maintenance: QuickDesk on/off/only with an invitation, and the name the apps show. Applies at once.
@@ -46,6 +52,94 @@ public static partial class EndpointMapping
 
         deskSettings.Save(form["quickDesk"].ToString(), form["displayName"].ToString());
         return Results.Redirect(EmbedAwareRedirect(context, "/admin?tab=desk"));
+    }
+
+
+    // This server's address as the person who loads QuickDesk will reach it: MAT_PUBLIC_URL where it is set (behind a proxy, in MatOS), else the address of the request.
+    // It goes into the name of the file, so it has to be the one the other computer can use.
+    private static Uri DeskPublicAddress(HttpContext context, IConfiguration configuration)
+    {
+        if (configuration[MatPlatform.MatPlatformSettings.PublicUrlVariable] is { Length: > 0 } configured
+            && Uri.TryCreate(configured.Trim(), UriKind.Absolute, out var address))
+        {
+            return address;
+        }
+
+        return new Uri($"{context.Request.Scheme}://{context.Request.Host}{context.Request.PathBase}");
+    }
+
+    // The QuickDesk program, renamed for this server and the invitation (QuickDeskFiles). Anonymous: the person who is to be supported has no account - the invitation's
+    // code is what lets them have it (the program itself is public anyway).
+    private static async Task<IResult> DeskQuickDownloadAsync(string invite, string system, HttpContext context, DeskService desk, [FromServices] QuickDeskFiles files, IConfiguration configuration, ILoggerFactory loggers)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var log = loggers.CreateLogger("Matgate.Desk");
+        if (!desk.QuickDeskAllowed)
+        {
+            return Results.Text("QuickDesk is switched off on this server.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status403Forbidden);
+        }
+
+        if (!desk.IsInviteValid(invite))
+        {
+            await Task.Delay(300, context.RequestAborted);
+            return Results.Text("This invitation is unknown or has run out. Ask your support for a new link.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status404NotFound);
+        }
+
+        var result = await files.GetAsync(system.ToLowerInvariant(), DeskPublicAddress(context, configuration), DeskRegistry.NormalizeInvite(invite), context.RequestAborted);
+        switch (result.Problem)
+        {
+            case QuickDeskFiles.Problem.UnknownSystem:
+                return Results.Text("Unknown system. Use windows, macos or macos-x64.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status404NotFound);
+            case QuickDeskFiles.Problem.NameTooLong:
+                return Results.Text("This server's address is too long for the name of a QuickDesk file.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+            case QuickDeskFiles.Problem.NotAvailable:
+                log.LogWarning("QuickDesk for {System} was asked for, but the release is not available (feed {Feed}).", system, QuickDeskFiles.Feed);
+                return Results.Text("QuickDesk is not available on this server right now.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var download = result.Download!;
+        log.LogInformation("QuickDesk {Version} for {System} handed out as {File} (invitation {Invite}) to {Address}.", download.Version, system, download.FileName, DeskRegistry.NormalizeInvite(invite), ClientAddress(context));
+        return Results.File(download.Bytes, download.ContentType, download.FileName);
+    }
+
+    private static async Task<IResult> DeskQuickPageAsync(HttpContext context, JsonDataStore store, [FromServices] HtmlViews views, DeskService desk, IConfiguration configuration)
+    {
+        var user = await RequireUserAsync(context, store);
+        if (user is null)
+        {
+            return Results.Redirect("/login");
+        }
+
+        return Results.Content(views.DeskQuickPage(context, user, DeskPublicAddress(context, configuration), desk.InvitesOf(user), null, null, desk.QuickDeskAllowed), "text/html");
+    }
+
+    private static async Task<IResult> DeskQuickCreateAsync(HttpContext context, JsonDataStore store, [FromServices] HtmlViews views, DeskService desk, IConfiguration configuration)
+    {
+        var user = await RequireUserAsync(context, store);
+        if (user is null)
+        {
+            return Results.Redirect("/login");
+        }
+
+        var form = await context.Request.ReadFormAsync(context.RequestAborted);
+        if (!ValidateCsrf(context, form))
+        {
+            return BadRequest(context, user, views);
+        }
+
+        var address = DeskPublicAddress(context, configuration);
+        var created = desk.CreateInvite(user, form["note"].ToString(), address);
+        if (created is null)
+        {
+            var de = HtmlViews.Language(context) == "de";
+            var error = de
+                ? "Die Adresse dieses Servers ist zu lang für den Namen einer QuickDesk-Datei (oder keine https-Adresse). Stell die öffentliche Adresse kürzer ein (MAT_PUBLIC_URL)."
+                : "This server's address is too long for the name of a QuickDesk file (or not an https address). Use a shorter public address (MAT_PUBLIC_URL).";
+            return Results.Content(views.DeskQuickPage(context, user, address, desk.InvitesOf(user), null, error, desk.QuickDeskAllowed), "text/html");
+        }
+
+        var invite = desk.InvitesOf(user).FirstOrDefault(candidate => candidate.Code == created.Code);
+        return Results.Content(views.DeskQuickPage(context, user, address, desk.InvitesOf(user), invite, null, desk.QuickDeskAllowed), "text/html");
     }
 
     private static IResult DeskInfo(DeskService desk) =>
@@ -122,7 +216,7 @@ public static partial class EndpointMapping
         return Results.Json(await desk.SessionsAsync(user, context.RequestAborted), DeskApi.Json);
     }
 
-    private static async Task<IResult> DeskInviteAsync(HttpContext context, DeskService desk)
+    private static async Task<IResult> DeskInviteAsync(HttpContext context, DeskService desk, IConfiguration configuration)
     {
         var (user, _) = await desk.ViewerAsync(context.Request.Headers.Authorization.ToString(), ClientAddress(context), context.RequestAborted);
         if (user is null)
@@ -140,7 +234,10 @@ public static partial class EndpointMapping
             body = null;
         }
 
-        return Results.Json(desk.CreateInvite(user, body?.Note), DeskApi.Json);
+        var created = desk.CreateInvite(user, body?.Note, DeskPublicAddress(context, configuration));
+        return created is null
+            ? Results.Json(new { error = "address_too_long" }, statusCode: StatusCodes.Status400BadRequest)
+            : Results.Json(created, DeskApi.Json);
     }
 
     // The screen of a host for an app. The sign-in is the app's token alone (no cookie counts here); the handshake with the host - the password

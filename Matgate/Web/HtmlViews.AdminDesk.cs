@@ -66,6 +66,11 @@ public sealed partial class HtmlViews
         return $$"""
             {{settings}}
             <section class="bf-section">
+                <h3>{{(de ? "QuickDesk erstellen" : "Create QuickDesk")}}</h3>
+                <p class="muted">{{(de ? "Ein Programm ohne Installation für den, den du unterstützen willst – mit der Adresse dieses Servers und deiner Einladung im Dateinamen." : "A program without installation for the person you want to support - with this server's address and your invitation in its file name.")}}</p>
+                <p><a class="button primary" href="/desk/quick" data-desk-quick-link-admin>{{Icon("plus")}}<span>{{(de ? "QuickDesk erstellen" : "Create QuickDesk")}}</span></a></p>
+            </section>
+            <section class="bf-section">
                 <h3>{{(de ? "Protokoll der Desk-Sitzungen" : "Desk sessions")}}</h3>
                 {{log}}
             </section>

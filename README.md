@@ -277,8 +277,16 @@ needed). [→ Agent documentation](agent/README.md)
   password of a session is checked by the machine alone (the server never knows it), and the person at the machine is **always**
   asked first. Installed agents with *Connect* are listed too. QuickDesk can be switched on, off or limited to invitations
   under *Administration → Remote maintenance*, where the journal of the sessions is. Both sides connect outwards, so no port is opened.
+  **QuickDesk without an app:** under *Administration → Remote maintenance → QuickDesk erstellen* (or `/desk/quick`) anybody signed in makes an invitation
+  and loads the program for Windows or the Mac (Apple Silicon, Intel). There is **one** signed QuickDesk per system; the server only hands it out
+  *renamed* – `QuickDesk_<code>.exe`, or a zip with `QuickDesk_<code>.app` –, the code being the server's address and the invitation (base64url of
+  `{"v":1,"u":"https://desk.example.com","i":"K7Q2"}`), which QuickDesk reads from its own name. `GET /desk/quick/{invitation}/{windows|macos|macos-x64}` is open to
+  whoever has the invitation's code (seven days). The program comes from the release feed `MATGATE_QUICKDESK_URL` (default:
+  `https://github.com/Real-TTX/ThixDesk/releases/download/quickdesk-latest/`; an address, or a folder with `quickdesk.json` and the files), is checked
+  against the manifest (sha256, size), kept in the data folder (`quickdesk/`) and renamed in memory. The server's own address in the name is
+  `MAT_PUBLIC_URL` where it is set, else the address of the request – it must be one the other computer can use (https; a name is shorter than 200 characters).
   Endpoints: GET /app/api/desk/info, POST /api/desk/quick (10 a minute per address), /api/desk/attach,
-  GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen; the types are in Mat.Remote.Contracts/Desk.
+  GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen, GET /desk/quick/{invitation}/{system}; the types are in Mat.Remote.Contracts/Desk.
 
 ### 🔐 Users & operation
 
@@ -540,6 +548,7 @@ Everything Matgate keeps lives under the data directory (`./data`, mounted at `/
 ├─ desk-invites.json        invitations for QuickDesk (seven days), who made them
 ├─ desk-devices.json        the fixed Desk ID of each installed agent
 ├─ desk-settings.json       QuickDesk on / off / only with an invitation, the name apps show
+├─ quickdesk/               the QuickDesk programs of the release, checked and kept (one per system)
 ├─ desk-log.json            the last 500 desk sessions (who, which machine, when, the answer at the machine)
 ├─ guacamole.properties     generated Guacamole config
 └─ user-mapping.xml         generated Guacamole mapping (no cleartext credentials)
@@ -630,7 +639,7 @@ connection, on a **folder** or on **all connections**.
 | SSH | in-process with SSH.NET, shown in xterm.js |
 | Guacamole | Matgate mints short-lived, encrypted auth tokens per launch |
 | Files | in-process **SFTP** (SSH.NET), **FTP** (FluentFTP), **SMB** (SMBLibrary) |
-| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Services/DeskService + DeskRegistry (ids, invitations, who sees what), Agent/DeskRelay (the handshake between viewer and host), Web/EndpointMapping.Desk.cs |
+| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Services/DeskService + DeskRegistry (ids, invitations, who sees what), Services/QuickDeskFiles (the QuickDesk program, renamed), Agent/DeskRelay (the handshake between viewer and host), Web/EndpointMapping.Desk.cs |
 | Agent | one Avalonia program for Windows, Linux and macOS ([details](agent/README.md)) |
 | Browser farm | a small Python control API over a pool of `Xvfb + x11vnc + browser` slots, no Docker socket |
 | Storage | JSON files; passwords encrypted with AES-GCM |
