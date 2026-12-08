@@ -12,6 +12,7 @@ Windows · Linux · macOS - one self-contained file, updated by Matgate.
 **[Linux & macOS](#-linux-and-macos)** ·
 **[The screen](#%EF%B8%8F-the-screen)** ·
 **[Configuration](#%EF%B8%8F-configuration)** ·
+**[Desk device](#%EF%B8%8F-as-a-device-for-a-desk-server-thixdesk-unbeaufsichtigter-zugriff)** ·
 **[Security](#-security)** ·
 **[← Matgate](../README.md)**
 
@@ -471,6 +472,25 @@ everything - files, terminals, screen, tunnel - also when it cannot reach the ag
   machine has one; a part of a playback device's name = into that device; `speakers` = on the machine's
   loudspeakers (an intercom rather than a microphone); `off` = nowhere.
 - `Gamepads` - `false` keeps a viewer's controllers out, driver or not.
+
+## 🖥️ As a device for a desk server (ThixDesk "Unbeaufsichtigter Zugriff")
+
+ThixDesk sets this machine up so that its owner can reach it without anybody sitting at it. That is `setup --desk`, run by the app with administrator
+rights - not meant to be typed by hand, but it can be:
+
+```
+matgate-agent setup --desk --matgate-url https://desk.example.com --name "Büro-PC" --token-file token.txt
+matgate-agent uninstall --desk
+```
+
+- The server made the device first (`POST /app/api/desk/devices`: for one user or one of their groups, with a fixed Desk-ID) and gave the token. The token is read from the
+  file and the file is deleted - **never put on a command line**, which every process of the machine can read - and it is not printed.
+- **The screen and nothing else**: no folders, no terminals, no tunnel. The agent listens on `127.0.0.1` only and no firewall rule is made; it connects to the server itself.
+  A service of the system (Windows `LocalSystem`, macOS LaunchDaemon), so the sign-in screen is shared too.
+- The settings carry `"DeskManaged": true`. `uninstall --desk` removes only such an installation (exit code 4 otherwise), and `setup --desk` does not overwrite an agent that
+  somebody set up by hand (exit code 4). A setup without `--desk` makes it an ordinary agent again.
+- Nobody is asked at the machine - the server's rights decide who may connect (the owner, or the members of the group). So the icon in the notification area says
+  **"Bildschirm wird angesehen"** while somebody looks, and Matgate's desk journal records every session.
 
 ## 🔐 Security
 
