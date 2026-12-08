@@ -423,7 +423,7 @@ Umgesetzt (Matgate-Branch `feature/quickdesk`, ThixDesk-Branch `feature/quickdes
   Zentralverzeichnis, die gepackten Daten, Unix-Rechte, „Version made by“, Daten werden unverändert kopiert, nichts wird ausgepackt oder neu gepackt und nichts im Speicher gehalten – das Programm bleibt ausführbar, auch wenn
   Matgate unter Windows läuft). **Ratenbremse:** zehn Anfragen je Minute und Adresse (`DeskDownloadLimiter`), **jede zählt, auch mit gutem Code, und zwar vor der Prüfung der Einladung** – sonst könnte einer die Einladungen
   (vier Zeichen, 31^4) erraten und sich als deren Host anmelden, um beim Supporter als „der Kunde“ in den Wartenden Sitzungen zu erscheinen. Quelle `MATGATE_QUICKDESK_URL` (Adresse oder Ordner; Standard die öffentliche
-  Release `quickdesk-latest` von `Real-TTX/Matgate`, siehe „Offen“), Manifest 30 Minuten geglaubt (`MATGATE_QUICKDESK_CACHE_SECONDS`), Datei einmal beim Ablegen (und einmal nach einem Start) gegen `sha256` und Größe
+  Release `quickdesk-latest` von `Real-TTX/Matgate`; die Release gibt es seit dem 8.12.2026), Manifest 30 Minuten geglaubt (`MATGATE_QUICKDESK_CACHE_SECONDS`), Datei einmal beim Ablegen (und einmal nach einem Start) gegen `sha256` und Größe
   geprüft, im Datenordner `quickdesk/` abgelegt und von dort gesendet. Die Adresse im Namen ist
   `MAT_PUBLIC_URL`, sonst die der Anfrage; `POST /app/api/desk/invites` und die Seite lehnen eine Adresse ab, aus der kein Dateiname unter 200 Zeichen wird (`400 address_too_long`) oder die kein https ist (`400 address_not_https`; vorher fälschlich ebenfalls `address_too_long` – ThixDesk nennt beide jetzt in Worten). `downloads` der Einladung nennt jetzt
   auch **`macos-x64`** (`macos` ist Apple Silicon). Die Seite **„QuickDesk erstellen“** (`/desk/quick`, Verwaltung → Fernwartung verlinkt sie): Notiz, Einladung, Herunterladen und Link kopieren je System, die eigenen Einladungen.
@@ -442,7 +442,7 @@ Umgesetzt (Matgate-Branch `feature/quickdesk`, ThixDesk-Branch `feature/quickdes
   entfernt; der Ende-zu-Ende-Test beendet über „Beenden“ in der Leiste statt mit Kill.
 - **Nicht geprüft:** macOS (nur der macOS-Job der CI: Bau, `codesign`, `spctl`, Start des umbenannten Programms; das von Matgate umbenannte Zip wurde auf keinem Mac entpackt – der Test entpackt es dort, wo ein `unzip` ist
   (Linux-CI), und prüft die Unix-Rechte) – auch die Freigaben „Bildschirmaufnahme“/„Bedienungshilfen“ und der Rahmen auf dem Mac; die echte Bildschirmaufnahme von QuickDesk (diese Sitzung hat keinen Bildschirm: Ende zu Ende
-  mit Testbild); SmartScreen/Gatekeeper (keine Signatur, s. „Offen“); das Herunterladen von GitHub (die Release `quickdesk-latest` gibt es noch nicht).
+  mit Testbild); SmartScreen/Gatekeeper (keine Signatur, s. „Offen“); das Herunterladen von GitHub über https auf einem echten Server (die Release `quickdesk-latest` gibt es, sie wurde nur nicht gegen MatDesk geladen).
 
 ### Schritt 7 – `Mat.Desk.Server` herauslösen (Matgate, braucht 3, 6) – **erledigt (Matgate 0.67.1, 8.12.2026)**
 
@@ -514,7 +514,7 @@ MatDesk ist als **öffentlicher Server** (`https://desk.thixapps.de`, jeder Supp
   Das ThixDesk-Browserstück des Ende-zu-Ende-Tests ist auf Matgates Seiten zugeschnitten (`/login`, `data-app-allow`); für MatDesk (E-Mail-Anmeldung, Anti-Forgery-Token) lag es nur lokal vor und ist nicht in ThixDesk.
 - **Gefunden:** die Seite von Matgate schluckt Tastendrücke für den fernen Rechner – das Kennwortfeld der Karte davor musste ihre Ereignisse vor der Seite abfangen; die Einladung lässt sich in der Bibliothek nicht zurücknehmen (sieben Tage); der Code (vier Zeichen) lässt sich raten, die Frage am Rechner und das Kennwort bleiben.
 - **Katalog:** Eintrag `matdesk` im MatOS-Store (Real-TTX/MatOS#66, beta, mit erzeugtem `MATDESK_SETUP_CODE` statt Administrator-Passwort); MatDesign `docs/APPS.md` (Real-TTX/MatDesign#14).
-- **Offen:** Ausrollen auf `desk.thixapps.de` (Stack, Route über Matcad mit WebSockets, `MAT_PUBLIC_URL`, Einrichtungscode, Paket `ghcr.io/real-ttx/matdesk` ist privat wie das Repository), die Release `quickdesk-latest` in Real-TTX/Matgate (Schritt 6, Secret `MATGATE_RELEASES_TOKEN`) und die Signatur von QuickDesk, macOS, die echte Bildschirmaufnahme, Docker-Build im Container (die CI baut ihn).
+- **Offen:** Ausrollen auf `desk.thixapps.de` (Stack, Route über Matcad mit WebSockets, `MAT_PUBLIC_URL`, Einrichtungscode, Paket `ghcr.io/real-ttx/matdesk` ist privat wie das Repository) und die Signatur von QuickDesk (die Release `quickdesk-latest` in Real-TTX/Matgate gibt es seit dem 8.12.2026, mit `QuickDesk.exe`, beiden macOS-Archiven und `quickdesk.json`), macOS, die echte Bildschirmaufnahme, Docker-Build im Container (die CI baut ihn).
 
 ### Schritt 9 – Ausbau (einzeln, je nach Bedarf)
 
