@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="Mat.Remote/Mat.Remote.csproj" />
   <Project Path="Mat.Remote.Contracts/Mat.Remote.Contracts.csproj" />
+  <Project Path="Mat.Desk.Server/Mat.Desk.Server.csproj" />
   <Project Path="Matgate/Matgate.csproj" />
   <Project Path="agent/Mat.Agent/Mat.Agent.csproj" />
   <Project Path="agent/Matgate.Agent/Matgate.Agent.csproj" />

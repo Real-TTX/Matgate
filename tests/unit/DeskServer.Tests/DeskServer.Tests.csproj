@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the library Mat.Desk.Server on its own (docs/thixdesk-plan.md, step 7): a server that is not Matgate - an IDeskStore and an IDeskDirectory in memory,
+       the ways of the Desk-API from MapDeskApi on a real listener. What MatDesk will do with it. Nothing of Matgate is referenced.
+
+         dotnet test tests/unit/DeskServer.Tests -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Mat.Desk.Server.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Mat.Desk.Server\Mat.Desk.Server.csproj" />
+    <ProjectReference Include="..\..\..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

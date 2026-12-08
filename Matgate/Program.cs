@@ -168,14 +168,8 @@ builder.Services.AddHostedService<Matgate.Agent.AgentAutoUpdater>();
 builder.Services.AddSingleton<IFileGatewayService, FileGatewayService>();
 builder.Services.AddSingleton<WorkspaceService>();
 builder.Services.AddSingleton<WebsiteProxyService>();
-builder.Services.AddSingleton<AppDeviceStore>();
-builder.Services.AddSingleton<DeskRegistry>();
-builder.Services.AddSingleton<DeskSettingsStore>();
-builder.Services.AddSingleton<DeskQuickLimiter>();
-builder.Services.AddSingleton<DeskDownloadLimiter>();
-builder.Services.AddSingleton<QuickDeskFiles>();
-builder.Services.AddSingleton<DeskService>();
-builder.Services.AddSingleton<Matgate.Agent.DeskRelay>();
+// The desk side (the library Mat.Desk.Server: ids, invitations, the passing on between host and viewer, the tokens of apps, QuickDesk) with Matgate's files, users and rights.
+builder.Services.AddMatgateDesk();
 
 // The platform contract of the Mat apps (MatDesign docs/PLATFORM.md): GET /api describes Matgate and what it adds to the home screen of
 // a shell such as MatOS (Matgate, its Terminal and its views SSH, Remote Desktop and VNC), GET /api/health, the values for MAT_API_KEY, and the

@@ -14,7 +14,7 @@ namespace Matgate.Web;
 // files the terminal page needs. Files go through the normal file manager (IFileGatewayService).
 public static partial class EndpointMapping
 {
-    private static readonly Regex SessionIdPattern = new("^[A-Za-z0-9-]{8,64}$", RegexOptions.Compiled);
+    private static readonly Regex SessionIdPattern = ScreenOps.SessionIdPattern;
 
     private static void MapAgentEndpoints(WebApplication app)
     {
@@ -59,7 +59,7 @@ public static partial class EndpointMapping
     // cannot reach. It shows its token; the agent connection with that token is the one it is - compared in
     // constant time, and a wrong one gets nothing but the status, a little late. From then on Matgate uses this
     // connection for that agent - files, terminals, screen, tunnel - until it ends.
-    private static async Task AgentAttachAsync(HttpContext context, JsonDataStore store, AgentClientPool agents, ILoggerFactory loggers)
+    internal static async Task AgentAttachAsync(HttpContext context, JsonDataStore store, AgentClientPool agents, ILoggerFactory loggers)
     {
         if (!context.WebSockets.IsWebSocketRequest)
         {

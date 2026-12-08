@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mat.Desk.Server;
 using Matgate.Models;
 using Matgate.Services;
 
@@ -80,7 +81,7 @@ public sealed partial class HtmlViews
         var removeLabel = de ? "Abmelden" : "Sign out";
         var rows = string.Join("", devices.Select(device =>
         {
-            var app = AppDeviceStore.Apps.TryGetValue(device.App, out var appName) ? appName : device.App;
+            var app = AppClients.Allowed.TryGetValue(device.App, out var appName) ? appName : device.App;
             var confirm = de ? $"„{device.Name}“ abmelden? {app} braucht dort danach eine neue Anmeldung." : $"Sign out \"{device.Name}\"? {app} needs a new sign-in there afterwards.";
             return $$"""
                 <tr data-app-device="{{A(device.Id)}}">

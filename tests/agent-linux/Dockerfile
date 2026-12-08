@@ -4,7 +4,8 @@
 # runs as "demo", with a window manager and a window - what the agent shows as the machine's screen.
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
-COPY Matgate/Agent/AgentWire.cs Matgate/Agent/AgentWire.cs
+COPY Mat.Desk.Server/Wire/AgentWire.cs Mat.Desk.Server/Wire/AgentWire.cs
+COPY Mat.Remote.Contracts Mat.Remote.Contracts
 COPY Mat.Remote/Video/OpenH264.cs Mat.Remote/Video/OpenH264.cs
 COPY agent/Mat.Agent agent/Mat.Agent
 COPY agent/Matgate.Agent agent/Matgate.Agent

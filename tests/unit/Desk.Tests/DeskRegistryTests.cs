@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
+using Mat.Desk.Server;
 using Matgate.Agent;
 using Matgate.Models;
 using Matgate.Services;
@@ -71,7 +72,7 @@ public sealed class DeskRegistryTests
         Assert.Equal(server, rig.Registry.DeviceOf("111111111"));
 
         // After a restart (the file is read again) the id is the same.
-        var again = new DeskRegistry(rig.Folder, () => rig.Now);
+        var again = new DeskRegistry(new DeskJsonStore(rig.Folder), () => rig.Now);
         Assert.Equal("111111111", again.DeviceId(server));
     }
 
@@ -143,10 +144,10 @@ public sealed class DeskRegistryTests
         Assert.Equal(invite.Code, host?.Invite);
 
         // Read again from the file: still there. After seven days it is gone, and a host with it gets nothing.
-        var again = new DeskRegistry(rig.Folder, () => rig.Now);
+        var again = new DeskRegistry(new DeskJsonStore(rig.Folder), () => rig.Now);
         Assert.Single(again.InvitesOf(user));
         rig.Now = Rig.Start.AddDays(7).AddSeconds(1);
-        var late = new DeskRegistry(rig.Folder, () => rig.Now);
+        var late = new DeskRegistry(new DeskJsonStore(rig.Folder), () => rig.Now);
         Assert.Empty(late.InvitesOf(user));
         Assert.Equal(DeskRegistry.RegisterProblem.InviteUnknown, late.Register(Request(invite.Code), DeskApi.QuickOn, "a").Problem);
     }
@@ -178,7 +179,7 @@ public sealed class DeskRegistryTests
         var (invited, _, _) = await rig.ConnectHostAsync(invite.Code);
         var (open, _, _) = await rig.ConnectHostAsync();
 
-        IEnumerable<string> Seen(MatgateUser user) => rig.Registry.SessionsFor(user, [], rig.Agents).Select(entry => entry.DeskId);
+        IEnumerable<string> Seen(MatgateUser user) => rig.Registry.SessionsFor(Rig.Person(user), []).Select(entry => entry.DeskId);
 
         Assert.Equal([invited.DeskId], Seen(anna));
         // Someone else's invitation is invisible, and so is a host that came without one.
@@ -187,7 +188,7 @@ public sealed class DeskRegistryTests
         Assert.Equal(both.Order(), Seen(admin).Order());
         Assert.Equal(both.Order(), Seen(lead).Order());
 
-        var entry = rig.Registry.SessionsFor(anna, [], rig.Agents).Single();
+        var entry = rig.Registry.SessionsFor(Rig.Person(anna), []).Single();
         Assert.Equal(("quick", "KUNDE-PC", "windows", invite.Code, false), (entry.Kind, entry.Name, entry.Os, entry.Invite, entry.Busy));
     }
 
@@ -199,28 +200,39 @@ public sealed class DeskRegistryTests
         var invite = rig.Registry.CreateInvite(anna.Id, null);
         rig.Registry.Register(Request(invite.Code), DeskApi.QuickOn, "a");
 
-        Assert.Empty(rig.Registry.SessionsFor(anna, [], rig.Agents));
+        Assert.Empty(rig.Registry.SessionsFor(Rig.Person(anna), []));
         await rig.ConnectHostAsync(invite.Code);
-        Assert.Single(rig.Registry.SessionsFor(anna, [], rig.Agents));
+        Assert.Single(rig.Registry.SessionsFor(Rig.Person(anna), []));
     }
 
+    // The device part of the list is Matgate's (MatgateDeskDirectory: its users, its rights, its pool of agents); the library puts it into the list with the id.
     [Fact]
     public async Task An_installed_device_is_listed_for_whoever_may_connect_to_it_while_it_is_online()
     {
         using var rig = new Rig();
+        var store = Stores.DataStore(rig.Folder);
+        var directory = new MatgateDeskDirectory(store, rig.Agents);
         var server = new ServerEndpoint { Name = "Buchhaltung", Protocol = ServerProtocol.Agent, IsEnabled = true };
         var connect = Rig.User("connect");
-        connect.Access = new UserAccess(
-            [new ReachingGrant(new AccessGrant { TargetKind = AccessTargetKind.Server, TargetId = server.Id, Level = AccessLevel.Connect }, null)],
-            new Dictionary<string, FolderDefinition>());
         var watch = Rig.User("watch");
-        watch.Access = new UserAccess(
-            [new ReachingGrant(new AccessGrant { TargetKind = AccessTargetKind.Server, TargetId = server.Id, Level = AccessLevel.ReadOnly }, null)],
-            new Dictionary<string, FolderDefinition>());
         var nobody = Rig.User("nobody");
+        var root = Rig.User("root", admin: true);
+        await store.UpdateUsersAsync(users => users.AddRange([connect, watch, nobody, root]));
+        await store.UpdateServersAsync(servers => servers.Add(server));
+        await store.UpdateGrantsAsync(grants =>
+        {
+            grants.Add(new AccessGrant { TargetKind = AccessTargetKind.Server, TargetId = server.Id, PrincipalKind = AccessPrincipalKind.User, PrincipalId = connect.Id, Level = AccessLevel.Connect });
+            grants.Add(new AccessGrant { TargetKind = AccessTargetKind.Server, TargetId = server.Id, PrincipalKind = AccessPrincipalKind.User, PrincipalId = watch.Id, Level = AccessLevel.ReadOnly });
+        });
+
+        async Task<IReadOnlyList<DeskSessionEntry>> ListedAsync(MatgateUser user)
+        {
+            var person = Rig.Person(user);
+            return rig.Registry.SessionsFor(person, await directory.OnlineDevicesAsync(person, CancellationToken.None));
+        }
 
         // Offline: nobody sees it.
-        Assert.Empty(rig.Registry.SessionsFor(connect, [server], rig.Agents));
+        Assert.Empty(await ListedAsync(connect));
 
         var pair = await SocketPair.CreateAsync();
         using var _ = pair;
@@ -230,19 +242,20 @@ public sealed class DeskRegistryTests
         var link = await linking;
         rig.Agents.Attach(server.Id, link);
 
-        var entry = Assert.Single(rig.Registry.SessionsFor(connect, [server], rig.Agents));
+        var entry = Assert.Single(await ListedAsync(connect));
         Assert.Equal(("device", "Buchhaltung", rig.Registry.DeviceId(server.Id)), (entry.Kind, entry.Name, entry.DeskId));
         Assert.Equal(DeskApi.IdLength, entry.DeskId.Length);
         // Watching only is no "Connect"; no entry at all is none.
-        Assert.Empty(rig.Registry.SessionsFor(watch, [server], rig.Agents));
-        Assert.Empty(rig.Registry.SessionsFor(nobody, [server], rig.Agents));
+        Assert.Empty(await ListedAsync(watch));
+        Assert.Empty(await ListedAsync(nobody));
         // An administrator may connect to everything.
-        Assert.Single(rig.Registry.SessionsFor(Rig.User("root", admin: true), [server], rig.Agents));
+        Assert.Single(await ListedAsync(root));
 
         // A connection that is switched off, or is no agent, is no device.
-        server.IsEnabled = false;
-        Assert.Empty(rig.Registry.SessionsFor(connect, [server], rig.Agents));
+        await store.UpdateServersAsync(servers => servers.Single(candidate => candidate.Id == server.Id).IsEnabled = false);
+        Assert.Empty(await ListedAsync(connect));
     }
+
 
     [Fact]
     public async Task Only_one_viewer_has_a_host_at_a_time()
@@ -284,7 +297,7 @@ public sealed class DeskRegistryTests
         Assert.Equal(DeskApi.QuickOn, rig.Settings.Current.QuickDesk);
 
         rig.Settings.Save(DeskApi.QuickInvite, "  Support Schmoldt IT\n");
-        var again = new DeskSettingsStore(rig.Folder);
+        var again = new DeskSettingsStore(new DeskJsonStore(rig.Folder));
         Assert.Equal((DeskApi.QuickInvite, "Support Schmoldt IT"), (again.Current.QuickDesk, again.Current.DisplayName));
 
         rig.Settings.Save("something else", null);
@@ -295,15 +308,15 @@ public sealed class DeskRegistryTests
     public void The_journal_keeps_the_newest_sessions()
     {
         using var rig = new Rig();
-        for (var index = 0; index < DeskSettingsStore.MaxLogEntries + 20; index++)
+        for (var index = 0; index < DeskJsonStore.MaxLogEntries + 20; index++)
         {
-            rig.Settings.Record(new DeskLogEntry { Started = Rig.Start.AddMinutes(index), DeskId = index.ToString(), Outcome = "accepted" });
+            rig.Store.Record(new DeskLogEntry { Started = Rig.Start.AddMinutes(index), DeskId = index.ToString(), Outcome = "accepted" });
         }
 
-        var recent = rig.Settings.Recent(1000);
-        Assert.Equal(DeskSettingsStore.MaxLogEntries, recent.Count);
-        Assert.Equal((DeskSettingsStore.MaxLogEntries + 19).ToString(), recent[0].DeskId);
-        Assert.Equal(new DeskSettingsStore(rig.Folder).Recent(1).Single().DeskId, recent[0].DeskId);
+        var recent = rig.Store.Recent(1000);
+        Assert.Equal(DeskJsonStore.MaxLogEntries, recent.Count);
+        Assert.Equal((DeskJsonStore.MaxLogEntries + 19).ToString(), recent[0].DeskId);
+        Assert.Equal(new DeskJsonStore(rig.Folder).Recent(1).Single().DeskId, recent[0].DeskId);
     }
 
     [Fact]

@@ -24,4 +24,9 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- What Matgate's files looked like before the desk side became the library Mat.Desk.Server (written by that version): they must be read as they were. -->
+    <None Include="OldFormat\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

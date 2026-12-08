@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Mat.Desk.Server: the server side of the Desk-API v1 (docs/thixdesk-plan.md), as Matgate and MatDesk both use it - taken out of Matgate in step 7.
+
+      ids of hosts (DeskRegistry), invitations, the connection of a host (AgentLink, the "attach" side), the passing on between host and viewer (DeskRelay),
+      the tokens of apps (AppDeviceStore: PKCE sign-in, mgd_ tokens), the QuickDesk program handed out under the name of an invitation (QuickDeskFiles) and
+      the throttles of the open ways (DeskQuickLimiter, DeskDownloadLimiter).
+
+    What the library does not know is where things are kept and who the people are: the host program gives it
+      IDeskStore      invitations, the fixed ids of devices, the settings, the tokens of apps   (Matgate: JSON files in its data folder, as before)
+      IDeskAudit      the journal of desk sessions
+      IDeskDirectory  the people (by id) and the installed devices they may see and use
+    and AddDeskServer / MapDeskApi (DeskEndpoints) put the services and the ways of the Desk-API into the host program's web application.
+
+    The wire (AgentWire, AgentFrame, AgentLink, ScreenOps) keeps its namespace Matgate.Agent: AgentWire.cs is compiled into the agent as well (agent/Mat.Agent links it),
+    and Matgate's other agent code (files, terminals, tunnel) uses these types by that name.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Mat.Desk.Server</RootNamespace>
+    <VersionPrefix>0.1.0</VersionPrefix>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The types of the Desk-API: paths, requests, answers, the handshake. -->
+    <ProjectReference Include="..\Mat.Remote.Contracts\Mat.Remote.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

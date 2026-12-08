@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using Mat.Desk.Server;
 using Matgate.Models;
 using Matgate.Services;
 
@@ -16,10 +17,8 @@ public static partial class EndpointMapping
     {
         app.MapGet("/app/authorize", AppAuthorizeAsync).RequireAuthorization();
         app.MapPost("/app/authorize", AppAuthorizeAnswerAsync).RequireAuthorization();
-        app.MapPost("/app/api/token", AppTokenAsync).RequireRateLimiting("login");
         app.MapGet("/app/api/me", AppMeAsync);
         app.MapGet("/app/api/library", AppLibraryAsync);
-        app.MapPost("/app/api/logout", AppLogoutAsync);
         app.Map("/app/api/relay/{id:guid}", AppRelayAsync);
         app.MapGet("/app/api/relay/{id:guid}/latency", AppRelayLatencyAsync);
         // Stage 3 (EndpointMapping.AppScreen.cs): a session on Matgate, and writing connections back.
@@ -53,7 +52,7 @@ public static partial class EndpointMapping
             return Results.Content(views.AppAuthorizeProblem(context, user, problem), "text/html");
         }
 
-        return Results.Content(views.AppAuthorize(context, user, request, AppDeviceStore.Apps[request.Client]), "text/html");
+        return Results.Content(views.AppAuthorize(context, user, request, AppClients.Allowed[request.Client]), "text/html");
     }
 
     // The answer: back to the app with a one-time code (allowed) or with "access_denied".
@@ -107,7 +106,7 @@ public static partial class EndpointMapping
     private static string? AppRequestProblem(HttpContext context, HtmlViews.AppAuthorizeRequest request, string method)
     {
         var de = HtmlViews.Language(context) == "de";
-        if (!AppDeviceStore.Apps.ContainsKey(request.Client))
+        if (!AppClients.Allowed.ContainsKey(request.Client))
         {
             return de ? "Diese App kennt Matgate nicht." : "Matgate does not know this app.";
         }
@@ -125,39 +124,6 @@ public static partial class EndpointMapping
         return request.State.Length > 200 || request.Device.Length > 200
             ? (de ? "Die Anfrage der App ist zu lang." : "The app's request is too long.")
             : null;
-    }
-
-    public sealed record AppTokenRequest(string? Code, string? CodeVerifier, string? RedirectUri);
-
-    // The app trades its code for its token.
-    private static async Task<IResult> AppTokenAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
-    {
-        AppTokenRequest? body;
-        try
-        {
-            body = await context.Request.ReadFromJsonAsync<AppTokenRequest>(context.RequestAborted);
-        }
-        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
-        {
-            body = null;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var pending = devices.RedeemCode(body?.Code, body?.CodeVerifier, body?.RedirectUri, now);
-        var user = pending is null ? null : await store.FindUserByIdAsync(pending.UserId, context.RequestAborted);
-        if (pending is null || user is not { IsEnabled: true })
-        {
-            return Results.Json(new { error = "invalid_grant" }, statusCode: StatusCodes.Status400BadRequest);
-        }
-
-        var issued = devices.AddDevice(pending, ClientAddress(context), now);
-        AppLog(context).LogInformation("App sign-in: {App} on {Device} signed in for {User}.", issued.Device.App, issued.Device.Name, user.UserName);
-        return Results.Json(new
-        {
-            token = issued.Token,
-            deviceId = issued.Device.Id,
-            user = AppUser(user),
-        });
     }
 
     private static async Task<IResult> AppMeAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
@@ -187,20 +153,6 @@ public static partial class EndpointMapping
         }
 
         return Results.Json(library, AppLibrary.JsonOptions);
-    }
-
-    // The app signs itself out: its device goes, its token with it.
-    private static async Task<IResult> AppLogoutAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices)
-    {
-        var (user, device) = await AppUserAsync(context, store, devices, anyApp: true);
-        if (user is null || device is null)
-        {
-            return Results.Unauthorized();
-        }
-
-        devices.Remove(user.Id, device.Id);
-        AppLog(context).LogInformation("App sign-in: {App} on {Device} signed out for {User}.", device.App, device.Name, user.UserName);
-        return Results.NoContent();
     }
 
     // Account -> Security -> Devices: signs a device out.
