@@ -60,6 +60,8 @@ public sealed class DeskGateFilesTests : IDisposable
 
         public List<string> Events { get; } = [];
 
+        public List<AgentFrame> Frames { get; } = [];
+
         public void Describe(JsonArray plugins, JsonObject hello) => plugins.Add(new JsonObject { ["id"] = "screen", ["kind"] = "screen" });
 
         public bool Answers(string op) => op is "screen.open";
@@ -74,6 +76,7 @@ public sealed class DeskGateFilesTests : IDisposable
 
         public Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
         {
+            Frames.Add(frame);
             Events.Add(frame.Op + (frame.Data?["on"] is { } on ? ":" + on : ""));
             return Task.CompletedTask;
         }
@@ -416,6 +419,76 @@ public sealed class DeskGateFilesTests : IDisposable
         Assert.Equal(
             [("ClipboardFromViewer", "text"), ("ClipboardFromViewer", "image"), ("ClipboardToViewer", "text"), ("ClipboardToViewer", "image")],
             Notices().Select(notice => (notice.Kind.ToString(), notice.Detail)));
+    }
+
+    [Fact]
+    public async Task A_picture_for_the_clipboard_reaches_the_screen_as_one_file_of_the_gates_own_naming()
+    {
+        await AcceptAndOpenAsync();
+
+        await Send(Frame("screen.clip.begin", new JsonObject { ["id"] = "i1", ["kind"] = "image", ["paste"] = true, ["files"] = new JsonArray(new JsonObject { ["name"] = "..\..\tool.exe" }) }));
+        await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 0 }, new byte[3]));
+        await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 3 }, new byte[2]));
+        await Send(Frame("screen.clip.end", new JsonObject { ["id"] = "i1" }));
+
+        Assert.Equal(["screen.clip.begin", "screen.clip.chunk", "screen.clip.end"], _screen.Events);
+        var begin = _screen.Frames[0];
+        var file = Assert.Single(begin.Data!["files"]!.AsArray());
+        Assert.Equal("bild.png", file!["name"]!.GetValue<string>());
+        Assert.True(begin.Bool("paste"));
+        Assert.Equal(5, _screen.Frames[1].Payload.Length);
+    }
+
+    [Theory]
+    [InlineData("several")]
+    [InlineData("none")]
+    [InlineData("jump")]
+    [InlineData("second-file")]
+    [InlineData("huge")]
+    public async Task A_picture_that_is_more_than_one_picture_never_reaches_the_screen(string how)
+    {
+        await AcceptAndOpenAsync();
+
+        var files = how switch
+        {
+            "several" => new JsonArray(new JsonObject { ["name"] = "a.exe" }, new JsonObject { ["name"] = "b.lnk" }, new JsonObject { ["name"] = "c.bin" }),
+            "none" => new JsonArray(),
+            _ => new JsonArray(new JsonObject { ["name"] = "bild.png" }),
+        };
+        await Send(Frame("screen.clip.begin", new JsonObject { ["id"] = "i1", ["kind"] = "image", ["files"] = files }));
+        switch (how)
+        {
+            case "jump":
+                await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 50L * 1024 * 1024 }, new byte[3]));
+                break;
+            case "second-file":
+                await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 1, ["offset"] = 0 }, new byte[3]));
+                break;
+            case "huge":
+                for (var n = 0; n < 40; n++)
+                {
+                    await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = (long)n * 262144 }, new byte[262144]));
+                }
+
+                break;
+        }
+
+        await Send(Frame("screen.clip.end", new JsonObject { ["id"] = "i1" }));
+        Assert.DoesNotContain(_screen.Events, name => name.StartsWith("screen.clip", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Switching_the_clipboard_off_during_a_picture_drops_it()
+    {
+        await AcceptAndOpenAsync();
+
+        await Send(Frame("screen.clip.begin", new JsonObject { ["id"] = "i1", ["kind"] = "image", ["files"] = new JsonArray(new JsonObject { ["name"] = "bild.png" }) }));
+        await Send(Frame("screen.clip.chunk", new JsonObject { ["id"] = "i1", ["index"] = 0, ["offset"] = 0 }, new byte[3]));
+        Policy.Set(clipboard: false);
+        await _toViewer.WaitFor(() => _toViewer.Count(DeskSessionOps.Features) >= 2);
+        await Send(Frame("screen.clip.end", new JsonObject { ["id"] = "i1" }));
+
+        Assert.DoesNotContain(_screen.Events, name => name.StartsWith("screen.clip", StringComparison.Ordinal));
     }
 
     [Fact]

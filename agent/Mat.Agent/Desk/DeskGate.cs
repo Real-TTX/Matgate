@@ -23,7 +23,7 @@ public sealed class DeskGate : IAgentPlugin
     private readonly DeskPolicy _policy;
     private readonly DeskFiles _files;
     private readonly Action<DeskNotice> _notice;
-    private readonly HashSet<string> _imageUploads = [];
+    private readonly Dictionary<string, ImageUpload> _imageUploads = [];
     private Func<AgentFrame, Task>? _send;
     private Func<AgentFrame, Task>? _guardOf;
     private Func<AgentFrame, Task>? _guard;
@@ -143,24 +143,25 @@ public sealed class DeskGate : IAgentPlugin
                     return false;
                 }
 
-                // Pictures only: files on the clipboard would be files in a folder of the machine that the person did not ask for.
-                if (frame.Text("kind") != "image" || !_policy.Clipboard || id.Length is 0 or > 64)
+                // Pictures only, and the gate keeps the picture itself: the viewer names no file and no place on the machine (the screen plugin
+                // gets one finished PNG under a name of the gate's own), and the size is limited.
+                if (frame.Text("kind") != "image" || !_policy.Clipboard || id.Length is 0 or > 64 || frame.Data?["files"] is not JsonArray { Count: 1 })
                 {
                     return false;
                 }
 
                 lock (_imageUploads)
                 {
-                    if (_imageUploads.Count >= 4)
+                    if (_imageUploads.Count >= 4 && !_imageUploads.ContainsKey(id))
                     {
                         return false;
                     }
 
-                    _imageUploads.Add(id);
+                    _imageUploads[id] = new ImageUpload(frame.Bool("paste"));
                 }
 
                 _notice(new DeskNotice(DeskNoticeKind.ClipboardFromViewer, "image"));
-                return true;
+                return false;
 
             case "screen.clip.chunk":
                 id = frame.Text("id") ?? "";
@@ -170,10 +171,8 @@ public sealed class DeskGate : IAgentPlugin
                     return false;
                 }
 
-                lock (_imageUploads)
-                {
-                    return _policy.Clipboard && _imageUploads.Contains(id);
-                }
+                ImageChunk(id, frame);
+                return false;
 
             case "screen.clip.end":
                 id = frame.Text("id") ?? "";
@@ -183,10 +182,8 @@ public sealed class DeskGate : IAgentPlugin
                     return false;
                 }
 
-                lock (_imageUploads)
-                {
-                    return _imageUploads.Remove(id) && _policy.Clipboard;
-                }
+                await ImageEndAsync(id, session, send);
+                return false;
 
             case "screen.audio":
                 return Sound(frame.Bool("on"));
@@ -218,6 +215,69 @@ public sealed class DeskGate : IAgentPlugin
         {
             _audio = false;
             _notice(new DeskNotice(DeskNoticeKind.SoundStopped));
+        }
+    }
+
+    // ---- pictures for the clipboard
+
+    // The most a picture for the clipboard may be (the viewer sends at most 3 MB).
+    private const int MaxImageBytes = 8 * 1024 * 1024;
+
+    private sealed class ImageUpload(bool paste)
+    {
+        public bool Paste { get; } = paste;
+
+        public MemoryStream Data { get; } = new();
+    }
+
+    // A piece of the picture: the one file, the next bytes in order, within the limit. Anything else ends the upload (nothing of it is kept).
+    private void ImageChunk(string id, AgentFrame frame)
+    {
+        lock (_imageUploads)
+        {
+            if (!_policy.Clipboard || !_imageUploads.TryGetValue(id, out var upload))
+            {
+                return;
+            }
+
+            var payload = frame.Payload.Span;
+            if (DeskFiles.WholeNumber(frame.Data?["index"]) != 0 || DeskFiles.WholeNumber(frame.Data?["offset"]) != upload.Data.Length || upload.Data.Length + payload.Length > MaxImageBytes)
+            {
+                _imageUploads.Remove(id);
+                return;
+            }
+
+            upload.Data.Write(payload);
+        }
+    }
+
+    // The picture is complete: the screen plugin gets it as one upload of one file of the gate's own naming, and puts it on the clipboard.
+    private async Task ImageEndAsync(string id, string session, Func<AgentFrame, Task> send)
+    {
+        ImageUpload? upload;
+        lock (_imageUploads)
+        {
+            if (!_imageUploads.Remove(id, out upload) || !_policy.Clipboard || upload.Data.Length == 0)
+            {
+                return;
+            }
+        }
+
+        var guard = Guard(send);
+        await _screen.EventAsync(Piece("screen.clip.begin", new JsonObject
+        {
+            ["kind"] = "image",
+            ["paste"] = upload.Paste,
+            ["files"] = new JsonArray(new JsonObject { ["name"] = "bild.png", ["size"] = upload.Data.Length }),
+        }), guard);
+        await _screen.EventAsync(Piece("screen.clip.chunk", new JsonObject { ["index"] = 0, ["offset"] = 0 }, upload.Data.ToArray()), guard);
+        await _screen.EventAsync(Piece("screen.clip.end", new JsonObject()), guard);
+
+        AgentFrame Piece(string op, JsonObject data, byte[]? payload = null)
+        {
+            data["session"] = session;
+            data["id"] = id;
+            return new AgentFrame { Kind = "evt", Op = op, Data = data, Payload = payload ?? [] };
         }
     }
 
@@ -274,6 +334,24 @@ public sealed class DeskGate : IAgentPlugin
         catch (DeskFileException exception)
         {
             await RefuseAsync(session, id, exception, send);
+            return;
+        }
+
+        if (!_policy.Files)
+        {
+            // Switched off while the files were being put in place: they do not stay.
+            foreach (var file in saved)
+            {
+                try
+                {
+                    File.Delete(file.Path);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            await RefuseAsync(session, id, new DeskFileException(DeskFileRefusals.Off, "The person at this machine does not take files."), send);
             return;
         }
 
@@ -359,7 +437,19 @@ public sealed class DeskGate : IAgentPlugin
 
             if (!_policy.Files)
             {
-                _files.DiscardAll();
+                // What was on its way stops, and the viewer is told - it would otherwise send the rest for nothing.
+                foreach (var id in _files.DiscardAll())
+                {
+                    await RefuseAsync(session, id, new DeskFileException(DeskFileRefusals.Off, "The person at this machine does not take files."), send);
+                }
+            }
+
+            if (!_policy.Clipboard)
+            {
+                lock (_imageUploads)
+                {
+                    _imageUploads.Clear();
+                }
             }
 
             if (!_policy.Audio && _audio)

@@ -119,20 +119,29 @@ public sealed class DeskFiles
 
         try
         {
-            if (index < 0 || index >= transfer.Items.Count || bytes.Length > MaxChunkBytes)
+            // Cleanup (the session ends, files are switched off) runs on another thread: a part is never created after it.
+            lock (transfer)
             {
-                throw new DeskFileException(DeskFileRefusals.Invalid, "A piece of no file.");
-            }
+                if (transfer.Discarded)
+                {
+                    throw new DeskFileException(DeskFileRefusals.Invalid, "This transfer is not open.");
+                }
 
-            var item = transfer.Items[index];
-            if (offset != item.Written || item.Written + bytes.Length > item.Size)
-            {
-                throw new DeskFileException(DeskFileRefusals.Invalid, $"“{item.Name}” does not arrive as announced.");
-            }
+                if (index < 0 || index >= transfer.Items.Count || bytes.Length > MaxChunkBytes)
+                {
+                    throw new DeskFileException(DeskFileRefusals.Invalid, "A piece of no file.");
+                }
 
-            item.Stream ??= Create(transfer, item);
-            item.Stream.Write(bytes);
-            item.Written += bytes.Length;
+                var item = transfer.Items[index];
+                if (offset != item.Written || item.Written + bytes.Length > item.Size)
+                {
+                    throw new DeskFileException(DeskFileRefusals.Invalid, $"“{item.Name}” does not arrive as announced.");
+                }
+
+                item.Stream ??= Create(transfer, item);
+                item.Stream.Write(bytes);
+                item.Written += bytes.Length;
+            }
         }
         catch (Exception exception) when (exception is DeskFileException or IOException or UnauthorizedAccessException)
         {
@@ -154,25 +163,33 @@ public sealed class DeskFiles
         var saved = new List<Saved>();
         try
         {
-            foreach (var item in transfer.Items)
+            lock (transfer)
             {
-                if (item.Written != item.Size)
+                if (transfer.Discarded)
                 {
-                    throw new DeskFileException(DeskFileRefusals.Invalid, $"“{item.Name}” is not complete.");
+                    throw new DeskFileException(DeskFileRefusals.Invalid, "This transfer is not open.");
                 }
 
-                // A file of no bytes never got a chunk.
-                item.Stream ??= Create(transfer, item);
-                item.Stream.Dispose();
-                item.Stream = null;
-            }
+                foreach (var item in transfer.Items)
+                {
+                    if (item.Written != item.Size)
+                    {
+                        throw new DeskFileException(DeskFileRefusals.Invalid, $"“{item.Name}” is not complete.");
+                    }
 
-            foreach (var item in transfer.Items)
-            {
-                var path = Place(item.PartPath!, transfer.Folder, item.Name);
-                item.PartPath = null;
-                MarkFromInternet(path);
-                saved.Add(new Saved(Path.GetFileName(path), path, item.Size));
+                    // A file of no bytes never got a chunk.
+                    item.Stream ??= Create(transfer, item);
+                    item.Stream.Dispose();
+                    item.Stream = null;
+                }
+
+                foreach (var item in transfer.Items)
+                {
+                    var path = Place(item.PartPath!, transfer.Folder, item.Name);
+                    item.PartPath = null;
+                    MarkFromInternet(path);
+                    saved.Add(new Saved(Path.GetFileName(path), path, item.Size));
+                }
             }
         }
         catch (Exception exception) when (exception is DeskFileException or IOException or UnauthorizedAccessException)
@@ -205,7 +222,7 @@ public sealed class DeskFiles
     }
 
     // The session is over, or files were switched off: nothing is kept.
-    public void DiscardAll()
+    public IReadOnlyList<string> DiscardAll()
     {
         List<Transfer> all;
         lock (_gate)
@@ -218,6 +235,8 @@ public sealed class DeskFiles
         {
             Cleanup(transfer);
         }
+
+        return [.. all.Select(transfer => transfer.Id)];
     }
 
     // A JSON number as a whole number (a viewer's JavaScript may send 5 or 5.0), or -1.
@@ -321,6 +340,9 @@ public sealed class DeskFiles
         public string Folder { get; } = folder;
 
         public List<Item> Items { get; } = items;
+
+        // Set under the transfer's lock by Cleanup: nothing is created for a transfer that was thrown away.
+        public bool Discarded { get; set; }
     }
 
     private static FileStream Create(Transfer transfer, Item item)
@@ -387,21 +409,25 @@ public sealed class DeskFiles
 
     private static void Cleanup(Transfer transfer)
     {
-        foreach (var item in transfer.Items)
+        lock (transfer)
         {
-            try
+            transfer.Discarded = true;
+            foreach (var item in transfer.Items)
             {
-                item.Stream?.Dispose();
-            }
-            catch (IOException)
-            {
-            }
+                try
+                {
+                    item.Stream?.Dispose();
+                }
+                catch (IOException)
+                {
+                }
 
-            item.Stream = null;
-            if (item.PartPath is not null)
-            {
-                TryDelete(item.PartPath);
-                item.PartPath = null;
+                item.Stream = null;
+                if (item.PartPath is not null)
+                {
+                    TryDelete(item.PartPath);
+                    item.PartPath = null;
+                }
             }
         }
     }
