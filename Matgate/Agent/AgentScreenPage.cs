@@ -25,6 +25,9 @@ public static class AgentScreenPage
             .desk-mode[data-mode="control"] { background: rgba(79, 138, 108, .18); border-color: #4f8a6c; color: #9fe0bd; }
             button.desk-request { border-color: #f0a92b; color: #f6c36a; flex: 0 0 auto; }
             button.desk-request[disabled] { cursor: default; opacity: .7; }
+            /* Step 11 B: "Offer permanent access" - only in a running QuickDesk session, only where the server says it can. */
+            button.desk-permanent { border-color: #9333ea; color: #d2b0f7; flex: 0 0 auto; }
+            button.desk-permanent[disabled] { cursor: default; opacity: .7; }
             .stats { color: #8fa39a; flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
             button, select { background: #1b2420; border: 1px solid #33413a; border-radius: 6px; color: inherit; cursor: pointer; font: inherit; min-height: 28px; padding: 2px 8px; }
             button:hover, select:hover { background: #24302a; }
@@ -142,6 +145,7 @@ public static class AgentScreenPage
             <strong>__TITLE__</strong>
             <span id="desk-mode" class="desk-mode hidden" role="status" data-mode=""></span>
             <button id="desk-request" type="button" class="desk-request hidden"></button>
+            <button id="desk-permanent" type="button" class="desk-permanent hidden"></button>
             <span id="status" class="status"></span>
             <span id="stats" class="stats wide"></span>
             <select id="monitor" class="hidden"></select>
@@ -317,7 +321,7 @@ public static class AgentScreenPage
             let deskMode = '';
             let deskAsking = false;
             let deskMessageTimer = 0;
-            const viewSends = new Set(['screen.ack', 'screen.key', 'screen.config', 'screen.audio', 'screen.windows', 'desk.requestControl']);
+            const viewSends = new Set(['screen.ack', 'screen.key', 'screen.config', 'screen.audio', 'screen.windows', 'desk.requestControl', 'desk.offerPermanent']);
             const send = (op, data, payload) => {
                 if (deskMode === 'view' && !viewSends.has(op)) {
                     return;
@@ -933,10 +937,109 @@ public static class AgentScreenPage
                 send('desk.requestControl', {});
             });
 
+            // Step 11 B, "Dauerhaften Zugriff anbieten" (docs/thixdesk-plan.md): in a running QuickDesk session the supporter offers that the PC stays reachable without asking. The person at the PC
+            // decides in a dialog of their own; here only what became of the offer is shown (desk.permanent from the server). The host program of this page switches the button on once it knows
+            // the session is a QuickDesk's and the server lists the feature quickdesk-unattended: window.__screen.allowPermanent(true). Without it the button stays away.
+            let permanentAllowed = false;
+            let permanentBusy = false;
+            const permanentWords = {
+                asked: () => deskText('permAsked', 'The question is on the customer\'s screen - waiting for the answer ...'),
+                granted: () => deskText('permGranted', 'The customer agreed - permanent access is being set up on the PC ...'),
+                registered: () => deskText('permRegistered', 'Permanent access is being installed ...'),
+                done: () => deskText('permDone', 'Permanent access is set up. The PC is now in your devices.'),
+                declined: () => deskText('permDeclined', 'The customer said no.'),
+                timeout: () => deskText('permTimeout', 'Nobody at the PC answered.'),
+            };
+            const permanentFailures = {
+                cancelled: 'permCancelled',
+                install_failed: 'permFailed',
+                session_ended: 'permEnded',
+                off: 'permOff',
+                limit: 'permLimit',
+                not_allowed: 'permNotAllowed',
+            };
+            const permanentRefusals = {
+                off: 'permOff',
+                not_supported: 'permNotSupported',
+                not_a_quickdesk: 'permNotQuick',
+                host_unsupported: 'permHostUnsupported',
+                no_pckey: 'permNoKey',
+                not_allowed: 'permNotAllowed',
+                limit: 'permLimit',
+                pending: 'permPending',
+                pause: 'permPause',
+                too_many: 'permTooMany',
+                not_accepted: 'permNotAccepted',
+            };
+            const permanentFallback = {
+                permCancelled: 'The installation was not allowed at the PC (the question for administrator rights was cancelled). Nothing was left behind.',
+                permFailed: 'The installation on the PC failed - nothing was left behind.',
+                permEnded: 'The session ended before the installation was done.',
+                permOff: 'Permanent access from QuickDesk is switched off on this server.',
+                permLimit: 'This account has as many devices as it may.',
+                permNotAllowed: 'Your account may not set up devices.',
+                permNotSupported: 'This server does not set up devices.',
+                permNotQuick: 'Only a QuickDesk session can be offered permanent access.',
+                permHostUnsupported: 'This QuickDesk is too old to be asked.',
+                permNoKey: 'This PC gives no machine id, so permanent access cannot be tied to it.',
+                permPending: 'A question is open on the PC already.',
+                permPause: 'The customer just said no - try again in a moment.',
+                permTooMany: 'Too many offers - try again later.',
+                permNotAccepted: 'The session is not open yet.',
+            };
+            const showPermanent = () => {
+                const button = $('desk-permanent');
+                button.classList.toggle('hidden', !permanentAllowed);
+                button.disabled = permanentBusy;
+                button.textContent = permanentBusy ? deskText('permWaiting', 'Offer made ...') : deskText('permOffer', 'Offer permanent access');
+            };
+            window.__screen.allowPermanent = (on) => {
+                permanentAllowed = !!on;
+                showPermanent();
+            };
+            $('desk-permanent').addEventListener('click', () => {
+                if (!permanentAllowed || permanentBusy) {
+                    return;
+                }
+                permanentBusy = true;
+                showPermanent();
+                send('desk.offerPermanent', {});
+            });
+            const onPermanent = (data) => {
+                const state = data.state || '';
+                const reason = data.reason || '';
+                let message = '';
+                if (state === 'failed') {
+                    const key = permanentFailures[reason] || 'permFailed';
+                    message = deskText(key, permanentFallback[key]);
+                }
+                else if (state === 'refused') {
+                    const key = permanentRefusals[reason] || 'permNotAllowed';
+                    message = deskText(key, permanentFallback[key]);
+                }
+                else if (permanentWords[state]) {
+                    message = permanentWords[state]();
+                }
+                // The offer is over for good (no, no answer, done, failed, refused): another may be made; it is still on its way while it is asked, granted or registered.
+                permanentBusy = state === 'asked' || state === 'granted' || state === 'registered';
+                showPermanent();
+                window.__screen.permanent = { state, reason, deskId: data.deskId || '' };
+                if (message) {
+                    setStatus(message, state === 'declined' || state === 'timeout' || state === 'failed' || state === 'refused');
+                    window.clearTimeout(deskMessageTimer);
+                    if (!permanentBusy) {
+                        deskMessageTimer = window.setTimeout(() => setStatus(''), 12000);
+                    }
+                }
+            };
+
             const handle = (op, data, payload) => {
                 switch (op) {
                     case 'desk.mode':
                         showDeskMode(data.mode, data.reason);
+                        break;
+                    case 'desk.permanent':
+                        onPermanent(data);
                         break;
                     case 'screen.auth':
                         askCredentials(data);

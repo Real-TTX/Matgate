@@ -25,6 +25,8 @@ public sealed class ScreenPlugin : IAgentScreen
     // The sessions that only watch (screen.open { viewOnly } from the server for a viewer it holds to watching, switched by screen.mode { viewOnly }): nothing of what such a viewer sends
     // reaches the machine - mouse, keys, clipboard, files, windows - and it cannot change the machine's resolution (ViewOnly). A desk host's gate does this itself, before it gets here.
     private readonly ConcurrentDictionary<string, bool> _viewOnly = new();
+    // Step 11 B: who looks, per session, as the server named them in screen.open for an installed device (the person at the PC sees it in the red bar); not for any other viewer.
+    private readonly ConcurrentDictionary<string, string> _names = new();
     private ScreenSession? _session;
 
     // inThisProcess: the helper itself, which always does the work here.
@@ -56,6 +58,10 @@ public sealed class ScreenPlugin : IAgentScreen
             }
         }
     }
+
+    public string? ViewerName => IsViewed ? _names.Values.FirstOrDefault() : null;
+
+    public bool ViewerControls => IsViewed && _names.Keys.Any(id => !_viewOnly.ContainsKey(id));
 
     // "ok", or why the browser's microphone cannot be one here: "nodevice" (no virtual audio cable), "off".
     public string MicrophoneState => ScreenPlatform.Current.MicrophoneState(_config.Microphone);
@@ -93,6 +99,15 @@ public sealed class ScreenPlugin : IAgentScreen
         if (string.IsNullOrWhiteSpace(id) || id.Length > 64)
         {
             id = Guid.NewGuid().ToString("N");
+        }
+
+        if (request.Text("viewer") is { } viewerName && DeskViewerName(viewerName) is { Length: > 0 } cleanName)
+        {
+            _names[id] = cleanName;
+        }
+        else
+        {
+            _names.TryRemove(id, out _);
         }
 
         if (request.Bool("viewOnly"))
@@ -165,6 +180,11 @@ public sealed class ScreenPlugin : IAgentScreen
 
     public void Event(AgentFrame frame)
     {
+        if (frame.Op == "screen.close" && frame.Text("session") is { } closing)
+        {
+            _names.TryRemove(closing, out _);
+        }
+
         var watched = frame.Text("session") is { } watchedId && _viewOnly.ContainsKey(watchedId);
         if (frame.Op == ViewOnly.ModeEvent)
         {
@@ -308,9 +328,17 @@ public sealed class ScreenPlugin : IAgentScreen
     }
 
     // Matgate's connection went away: a screen nobody can see any more stops.
+    // What a viewer is called on the person's screen: no control characters, no format characters (U+202E reverses text), no line breaks, 60 characters. Empty when nothing is left.
+    private static string DeskViewerName(string text)
+    {
+        var clean = new string(text.Where(character => !char.IsControl(character) && char.GetUnicodeCategory(character) is not System.Globalization.UnicodeCategory.Format).ToArray()).Trim();
+        return clean.Length > 60 ? clean[..60].Trim() : clean;
+    }
+
     public void DetachAll(Func<AgentFrame, Task> send)
     {
         _viewOnly.Clear();
+        _names.Clear();
         if (_helper)
         {
             foreach (var viewer in _viewers.Values.Where(viewer => Equals(viewer.Send, send)).ToList())

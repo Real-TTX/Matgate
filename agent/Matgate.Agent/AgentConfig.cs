@@ -63,6 +63,14 @@ public sealed class AgentConfig : AgentCoreConfig
     // is taken away by "uninstall --desk" - an agent somebody set up by hand is not the app's to remove. A setup by hand (without --desk) clears it.
     public bool DeskManaged { get; set; }
 
+    // Step 11 B: where a DeskManaged device came from (DeviceOrigins: "thixdesk", "quickdesk"), who set it up (the supporter's shown name) and for which server (its display name) - what the Programs
+    // list, the tray and the notice on the PC while somebody looks say: "Fernwartung durch <supporter> (<server>)". Empty on a device from before.
+    public string DeskOrigin { get; set; } = "";
+
+    public string DeskSupporter { get; set; } = "";
+
+    public string DeskServerName { get; set; } = "";
+
     public static AgentConfig LoadOrCreate(string path, out bool created)
     {
         created = !File.Exists(path);

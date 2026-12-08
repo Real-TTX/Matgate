@@ -76,6 +76,13 @@ public sealed class DeskHostOptions
     public TimeSpan ControlRequestTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
     public TimeSpan ControlRefusedPause { get; init; } = TimeSpan.FromSeconds(10);
+
+    // Step 11 B, "Dauerhafter Zugriff aus QuickDesk": the program offers it only when it has both. ConfirmPermanent is the question to the person at the PC when a supporter offers it (a dialog of its
+    // own, default "No"; DeskPermanentRequest says who, which server); InstallPermanent runs the installer after their yes - with the permit the server then gives (Matgate.Agent.Install.PermanentInstaller is
+    // the shared way, with the question for administrator rights) - and says how it ended. Nothing happens without the person's yes, and the host never offers it by itself.
+    public Func<DeskPermanentRequest, Task<bool>>? ConfirmPermanent { get; init; }
+
+    public Func<DeskPermanentGrant, CancellationToken, Task<DeskPermanentResult>>? InstallPermanent { get; init; }
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
@@ -103,11 +110,20 @@ public sealed class DeskHost
         _handshake.Changed += () => Changed?.Invoke();
         var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
         Policy = new DeskPolicy(options.AllowClipboard, options.AllowFiles, options.AllowAudio);
-        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake, Policy, new DeskFiles(options.DownloadsFolder), notice => Notice?.Invoke(notice));
+        if (options is { ConfirmPermanent: { } confirmPermanent, InstallPermanent: { } installPermanent })
+        {
+            Permanent = new DeskPermanentHost(confirmPermanent, installPermanent, _handshake.IsAccepted);
+            Permanent.Changed += () => Changed?.Invoke();
+        }
+
+        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake, Policy, new DeskFiles(options.DownloadsFolder), notice => Notice?.Invoke(notice), Permanent);
     }
 
     // What the person at the machine lets a viewer do (the clipboard, the sound, files): changeable at any time, also while somebody watches.
     public DeskPolicy Policy { get; }
+
+    // Step 11 B: permanent access offered by the supporter (null when the program does not offer the feature). Its Step/Supporter/Result are for the window.
+    public DeskPermanentHost? Permanent { get; }
 
     // A viewer used the clipboard or the sound, or sent a file (any thread). The host shows it to the person; nothing of it happens unnoticed.
     public event Action<DeskNotice>? Notice;

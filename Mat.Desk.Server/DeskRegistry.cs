@@ -58,6 +58,9 @@ public sealed class QuickHost
     // The hash of the PC's key when the host registered with one (its id is then the PC's fixed id), else null.
     public string? PcKeyHash { get; internal set; }
 
+    // The hash of the key the host registered with, whether or not the id is kept (PcKeyHash is null when it is not): what a permit for permanent access is bound to (step 11 B).
+    public string? BoundKeyHash { get; internal set; }
+
     // The key of a PC whose id is not in the table yet: it is entered when this host connects (an id that nobody ever connected with is not kept - DeskRegistry.Attach).
     internal string? PendingKeyHash { get; set; }
 
@@ -297,6 +300,7 @@ public sealed class DeskRegistry
                 now)
             {
                 PcKeyHash = kept ? keyHash : null,
+                BoundKeyHash = keyHash,
                 PendingKeyHash = pendingKey,
             };
             if (pendingKey is not null)
@@ -879,7 +883,7 @@ public sealed class DeskRegistry
     // ---- running sessions (for the pages of the host program and the journal)
 
     // A viewer takes the host and a session starts (waiting for the answer of the host: Mode is null). Null when somebody else has it. It gives it back with EndViewer.
-    public DeskActiveSession? BeginSession(string deskId, string hostName, string viewer)
+    public DeskActiveSession? BeginSession(string deskId, string hostName, string viewer, Guid viewerId = default)
     {
         lock (_gate)
         {
@@ -888,7 +892,7 @@ public sealed class DeskRegistry
                 return null;
             }
 
-            var session = new DeskActiveSession { DeskId = deskId, HostName = hostName, Viewer = viewer, Started = _clock() };
+            var session = new DeskActiveSession { DeskId = deskId, HostName = hostName, Viewer = viewer, ViewerId = viewerId, Started = _clock() };
             _sessions[deskId] = session;
             Touch(deskId, session.Started);
             return session;

@@ -35,13 +35,26 @@ public static class AgentStatus
     // Somebody watches this machine's screen right now (the tray says so, whoever sits at the machine sees it). Not the session's details: who watches is in Matgate's journal.
     public static Func<bool> Viewed { get; set; } = () => false;
 
-    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started, bool Viewed = false);
+    // Step 11 B: see Snapshot. Not set (nothing shown) for an agent that is not such a device.
+    public static Func<bool> Desk { get; set; } = () => false;
+
+    public static Func<string?> Viewer { get; set; } = () => null;
+
+    public static Func<bool> Controls { get; set; } = () => false;
+
+    public static Func<string?> Supporter { get; set; } = () => null;
+
+    public static Func<string?> ServerName { get; set; } = () => null;
+
+    // Step 11 B: a device that an app or a QuickDesk session set up (DeskManaged) shows the person at the PC who looks: Desk says it is such a device, Viewer is the name of whoever looks (the account's shown
+    // name - no secret), Controls whether they steer, Supporter/ServerName who set it up and for which server. The tray draws the red frame and the bar from these (Ui/ViewerOverlay).
+    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started, bool Viewed = false, bool Desk = false, string? Viewer = null, bool Controls = false, string? Supporter = null, string? ServerName = null);
 
     private static readonly DateTimeOffset Started = DateTimeOffset.Now;
 
     public static Snapshot Current() => new(
         typeof(AgentStatus).Assembly.GetName().Version?.ToString() ?? "0",
-        Port, Mode, OpenTerminals(), Started, Viewed());
+        Port, Mode, OpenTerminals(), Started, Viewed(), Desk(), Desk() ? Viewer() : null, Desk() && Controls(), Desk() ? Supporter() : null, Desk() ? ServerName() : null);
 
     public static void StartServer(CancellationToken stopping)
     {

@@ -10,7 +10,8 @@ namespace Mat.Desk.Server;
 
 // Who looks (a signed-in user of an app) and at what (a connection to a host: a QuickDesk host that registered, or an installed
 // agent), as the desk endpoint found them.
-public sealed record DeskViewer(Guid UserId, string UserName, string DisplayName);
+// Address (step 11): where the viewer came from, for the journal of permanent access.
+public sealed record DeskViewer(Guid UserId, string UserName, string DisplayName, string Address = "");
 
 // WatchOnly: the viewer may only watch whatever it asks for (its rights on the device). SupportsViewMode: the host can be asked for the mode "view" (a device always: the server
 // holds it to it, and the agent too; a QuickDesk host when its program says so in its hello).
@@ -24,7 +25,7 @@ public sealed record DeskScreenRequest(string Session, string Picture, string Qu
 // connection like any other (AgentLink); the viewer speaks the screen wire of the browser's agent screen. In between the server passes the
 // handshake on and does not look into it: the password is the host's to check, and so is asking the person at the machine. Only after
 // the host said "desk.accepted" does the server open the screen - until then no input of the viewer reaches the host.
-public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings, IDeskAudit audit, DeskServerOptions options, ILogger<DeskRelay> logger)
+public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings, IDeskAudit audit, DeskServerOptions options, ILogger<DeskRelay> logger, DeskPermanentAccess? permanent = null)
 {
     private const string Accepted = "accepted";
 
@@ -88,7 +89,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         };
 
         await using var queue = new ViewerQueue(socket);
-        if (registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName) is null)
+        if (registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName, viewer.UserId) is null)
         {
             queue.Post(Denied(request.Session, DeskDeniedReasons.Busy));
             entry.Outcome = DeskDeniedReasons.Busy;
@@ -104,12 +105,12 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         var greeted = 0;
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var deadlines = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var listener = new HostListener(request.Session, queue, decision, state);
+        var listener = new HostListener(request.Session, queue, decision, state, permanent is null ? null : frame => permanent.OnHostFrameAsync(request.Session, frame, link));
         link.ListenScreen(request.Session, listener);
         try
         {
             _ = HelloDeadlineAsync(() => Volatile.Read(ref greeted) == 1, queue, reading, deadlines.Token);
-            _ = OpenWhenAcceptedAsync(link, request, state, queue, decision, reading, () => Interlocked.Exchange(ref opened, 1), cancellationToken);
+            _ = OpenWhenAcceptedAsync(link, request, state, queue, decision, reading, () => Interlocked.Exchange(ref opened, 1), viewer.DisplayName, cancellationToken);
             while (socket.State is WebSocketState.Open or WebSocketState.CloseSent)
             {
                 AgentFrame? frame;
@@ -192,6 +193,25 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     continue;
                 }
 
+                if (frame.Op == DeskOps.OfferPermanent)
+                {
+                    // Step 11 B: the supporter offers permanent access. Only in an accepted session; what is checked and what is asked is DeskPermanentAccess's.
+                    if (permanent is null)
+                    {
+                        queue.Post(Message(DeskOps.Permanent, new DeskPermanentState(request.Session, DeskPermanentStates.Refused, DeskPermanentRefusals.NotSupported)));
+                    }
+                    else if (decision.Result != Accepted)
+                    {
+                        queue.Post(Message(DeskOps.Permanent, new DeskPermanentState(request.Session, DeskPermanentStates.Refused, DeskPermanentRefusals.NotAccepted)));
+                    }
+                    else
+                    {
+                        await permanent.OfferAsync(viewer, target, link, request.Session, () => !reading.IsCancellationRequested && socket.State == WebSocketState.Open && link.IsOpen, queue.Post, cancellationToken);
+                    }
+
+                    continue;
+                }
+
                 var watching = target.WatchOnly || state.Mode == DeskModes.View;
                 if (Volatile.Read(ref opened) == 1 && ScreenOps.Allowed(frame.Op, watching) && ScreenOps.SizeAllowed(frame))
                 {
@@ -219,6 +239,11 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         {
             deadlines.Cancel();
             link.StopListeningScreen(request.Session, listener);
+            if (permanent is not null)
+            {
+                await permanent.ViewerLeftAsync(request.Session, link);
+            }
+
             if (link.IsOpen)
             {
                 try
@@ -297,7 +322,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     }
 
     // The answer of the host decides: accepted -> the screen opens; anything else ends the session after the viewer has been told.
-    private async Task OpenWhenAcceptedAsync(AgentLink link, DeskScreenRequest request, SessionState state, ViewerQueue queue, Decision decision, CancellationTokenSource reading, Func<int> markOpen, CancellationToken cancellationToken)
+    private async Task OpenWhenAcceptedAsync(AgentLink link, DeskScreenRequest request, SessionState state, ViewerQueue queue, Decision decision, CancellationTokenSource reading, Func<int> markOpen, string viewerName, CancellationToken cancellationToken)
     {
         var outcome = await decision.Outcome;
         if (outcome == "none")
@@ -332,6 +357,12 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 ["fitWidth"] = request.FitWidth,
                 ["fitHeight"] = request.FitHeight,
             };
+            if (state.Target.Kind == "device")
+            {
+                // Step 11: whoever sits at an installed device sees who looks (the agent's tray shows it: a red frame and "Name sieht diesen PC"). Names are cleaned: no control characters, 60 at most.
+                data["viewer"] = DeskSettings.CleanName(viewerName);
+            }
+
             if (viewing)
             {
                 data["viewOnly"] = true;
@@ -503,7 +534,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
     // What the host says about this session: the handshake and, once accepted, the screen. The viewer sees the handshake as the host said it - except the mode: the viewer is told the
     // one that counts; the host's picture is held back until it has said yes.
-    private sealed class HostListener(string session, ViewerQueue queue, Decision decision, SessionState state) : IAgentScreenListener
+    private sealed class HostListener(string session, ViewerQueue queue, Decision decision, SessionState state, Func<AgentFrame, Task>? onPermanent = null) : IAgentScreenListener
     {
         public Task OnFrameAsync(AgentFrame frame)
         {
@@ -539,6 +570,9 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     }
 
                     break;
+                case DeskOps.PermanentReply or DeskOps.PermitResult:
+                    // Step 11 B: the host answers the question about permanent access, or says how the installation ended; the server (DeskPermanentAccess) acts on it, the viewer sees only its state.
+                    return decision.Result == Accepted && onPermanent is not null ? onPermanent(frame) : Task.CompletedTask;
                 case DeskOps.Denied:
                     var denied = frame.Text("reason");
                     denied = denied is DeskDeniedReasons.Password or DeskDeniedReasons.Declined or DeskDeniedReasons.Busy ? denied : DeskDeniedReasons.Declined;

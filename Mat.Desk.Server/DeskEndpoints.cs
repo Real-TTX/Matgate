@@ -25,9 +25,11 @@ namespace Mat.Desk.Server;
 //   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this person may see
 //   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
 //   GET  /app/api/desk/groups            Bearer mgd_  the groups this person belongs to
-//   GET  /app/api/desk/devices           Bearer mgd_  the installed devices this person registered (DeviceEntry)
+//   GET  /app/api/desk/devices           Bearer mgd_  the installed devices this person registered (DeviceEntry: with Origin, Supporter, Created, LastSeen); ?scope=all: an administrator gets every account's (Owner), 403 for anybody else
+//   POST /api/desk/permit                anonymous    step 11 B: the installer trades the one-time permit that a QuickDesk session produced for the device (PermitRequest -> PermitResponse; 403 permit_invalid, 410 session_ended, 403 unattended_off, 403 not_allowed, 409 too_many_devices, 429, 501)
+//   POST /api/desk/permit/undo           anonymous    step 11 B: the installation failed after that: the device is taken back (permit and agent token together; 204/404)
 //   POST /app/api/desk/devices           Bearer mgd_  register a device for the agent an app installs as a service (DeviceRequest -> DeviceResponse with the agent token; 409 too_many_devices, 403 not_allowed, 404 unknown_group/unknown_device, 501 not_supported)
-//   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404)
+//   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404); ?scope=all: an administrator takes any (403 for anybody else). An agent that is online and that an app set up removes itself (desk.uninstall).
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host); ?mode=view|control (the mode in desk.hello counts first)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
 //
@@ -51,6 +53,8 @@ public static class DeskEndpoints
         services.TryAddSingleton(_ => new DeskDownloadLimiter());
         services.TryAddSingleton<QuickDeskFiles>();
         services.TryAddSingleton<DeskService>();
+        services.TryAddSingleton(_ => new DeskPermits());
+        services.TryAddSingleton<DeskPermanentAccess>();
         services.TryAddSingleton<DeskRelay>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DeskIdCleanup>());
         return services;
@@ -66,6 +70,8 @@ public static class DeskEndpoints
         app.MapPost(DeskApi.InvitesPath, InviteAsync).AllowAnonymous();
         app.MapGet(DeskApi.GroupsPath, GroupsAsync).AllowAnonymous();
         app.MapGet(DeskApi.DevicesPath, DevicesAsync).AllowAnonymous();
+        app.MapPost(DeskApi.PermitPath, PermitAsync).AllowAnonymous();
+        app.MapPost(DeskApi.PermitUndoPath, PermitUndoAsync).AllowAnonymous();
         app.MapPost(DeskApi.DevicesPath, RegisterDeviceAsync).AllowAnonymous();
         app.MapDelete("/app/api/desk/devices/{deskId}", RemoveDeviceAsync).AllowAnonymous();
         app.Map("/app/api/desk/{deskId}/screen", ScreenAsync).AllowAnonymous();
@@ -282,7 +288,65 @@ public static class DeskEndpoints
         }
 
         context.Response.Headers.CacheControl = "no-store";
+        if (context.Request.Query["scope"] == "all")
+        {
+            return await desk.AllDevicesAsync(person, context.RequestAborted) is { } every
+                ? Results.Json(every, DeskApi.Json)
+                : Results.Json(new { error = "forbidden" }, statusCode: StatusCodes.Status403Forbidden);
+        }
+
         return Results.Json(await desk.DevicesAsync(person, context.RequestAborted), DeskApi.Json);
+    }
+
+    // The installer on the PC of a person who agreed in a QuickDesk session: the permit for the device (DeskPermanentAccess). The answer carries the agent's token - shown this once - so it is never cached.
+    private static async Task<IResult> PermitAsync(HttpContext context, DeskPermanentAccess permanent, DeskServerOptions options, ILoggerFactory loggers)
+    {
+        PermitRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<PermitRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        var address = options.ClientAddress(context);
+        var result = await permanent.RedeemAsync(body, address, context.RequestAborted);
+        if (result.Outcome != DeskPermanentAccess.RedeemOutcome.Done)
+        {
+            loggers.CreateLogger("Matgate.Desk").LogWarning("Desk permit refused ({Outcome}) for the installer at {Address}.", result.Outcome, address);
+        }
+
+        return result.Outcome switch
+        {
+            DeskPermanentAccess.RedeemOutcome.Done => Results.Json(result.Response, DeskApi.Json),
+            DeskPermanentAccess.RedeemOutcome.TooManyRequests => Results.Json(new { error = "too_many_requests" }, statusCode: StatusCodes.Status429TooManyRequests),
+            DeskPermanentAccess.RedeemOutcome.Invalid => Results.Json(new { error = PermitErrors.Invalid }, statusCode: StatusCodes.Status403Forbidden),
+            DeskPermanentAccess.RedeemOutcome.SessionEnded => Results.Json(new { error = PermitErrors.SessionEnded }, statusCode: StatusCodes.Status410Gone),
+            DeskPermanentAccess.RedeemOutcome.Off => Results.Json(new { error = PermitErrors.Off }, statusCode: StatusCodes.Status403Forbidden),
+            DeskPermanentAccess.RedeemOutcome.NotAllowed => Results.Json(new { error = PermitErrors.NotAllowed }, statusCode: StatusCodes.Status403Forbidden),
+            DeskPermanentAccess.RedeemOutcome.TooManyDevices => Results.Json(new { error = PermitErrors.TooManyDevices }, statusCode: StatusCodes.Status409Conflict),
+            DeskPermanentAccess.RedeemOutcome.NotSupported => Results.Json(new { error = "not_supported" }, statusCode: StatusCodes.Status501NotImplemented),
+            _ => Results.Json(new { error = "bad_request" }, statusCode: StatusCodes.Status400BadRequest),
+        };
+    }
+
+    private static async Task<IResult> PermitUndoAsync(HttpContext context, DeskPermanentAccess permanent, DeskServerOptions options)
+    {
+        PermitUndoRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<PermitUndoRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return await permanent.UndoAsync(body, options.ClientAddress(context), context.RequestAborted) ? Results.NoContent() : Results.NotFound();
     }
 
     // An app is about to install the agent as a service on its computer: the server makes the device and assigns it to the person (or a group of theirs). The answer carries the
@@ -306,7 +370,7 @@ public static class DeskEndpoints
         }
 
         context.Response.Headers.CacheControl = "no-store";
-        var result = await desk.RegisterDeviceAsync(person, body, context.RequestAborted);
+        var result = await desk.RegisterDeviceAsync(person, body, context.RequestAborted, options.ClientAddress(context));
         var log = loggers.CreateLogger("Matgate.Desk");
         switch (result.Outcome)
         {
@@ -336,7 +400,13 @@ public static class DeskEndpoints
             return Results.Unauthorized();
         }
 
-        if (!await desk.RemoveDeviceAsync(person, deskId, context.RequestAborted))
+        var all = context.Request.Query["scope"] == "all";
+        if (all && !person.IsAdmin)
+        {
+            return Results.Json(new { error = "forbidden" }, statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        if (!await desk.RemoveDeviceAsync(person, deskId, context.RequestAborted, options.ClientAddress(context), all))
         {
             return Results.NotFound();
         }
@@ -428,7 +498,7 @@ public static class DeskEndpoints
             int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
             DeskModes.Normalize(query["mode"].ToString()),
             query["mode"].ToString().Length > 0);
-        var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName);
+        var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName, options.ClientAddress(context));
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);
     }

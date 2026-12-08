@@ -13,7 +13,7 @@ namespace Matgate.Web;
 // stay at the addresses they always had. What is Matgate's own is here: the settings form of Administration -> Remote maintenance and the page "QuickDesk erstellen"
 // (the pages need Matgate's sign-in, its look and its language). Matgate tells the library what it needs in MatgateDesk.AddMatgateDesk.
 //
-//   POST /admin/desk/settings            admin        QuickDesk on/off/only with an invitation, the name the apps show
+//   POST /admin/desk/settings            admin        QuickDesk on/off/only with an invitation, the name the apps show, devices per account, permanent access from QuickDesk
 //   GET  /desk/quick, POST /desk/quick   signed in    the page "QuickDesk erstellen": an invitation and its downloads
 public static partial class EndpointMapping
 {
@@ -42,7 +42,14 @@ public static partial class EndpointMapping
             return BadRequest(context, currentUser, views);
         }
 
-        deskSettings.Save(form["quickDesk"].ToString(), form["displayName"].ToString());
+        deskSettings.Save(new DeskSettings
+        {
+            QuickDesk = form["quickDesk"].ToString(),
+            DisplayName = form["displayName"].ToString(),
+            MaxDevicesPerAccount = int.TryParse(form["maxDevices"], out var maxDevices) ? maxDevices : deskSettings.Current.MaxDevicesPerAccount,
+            // A checkbox: sent when ticked, absent when not (the form always has it, so absent means off).
+            QuickDeskUnattended = form["quickDeskUnattended"].ToString() == "on",
+        });
         return Results.Redirect(EmbedAwareRedirect(context, "/admin?tab=desk"));
     }
 

@@ -73,7 +73,7 @@ public static class MatgateDesk
 public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool agents) : IDeskDirectory
 {
     public static DeskPerson PersonOf(MatgateUser user) =>
-        new(user.Id, user.UserName, user.DisplayName ?? "", user.IsEnabled, user.IsAdmin || user.CanSeeAllDesk);
+        new(user.Id, user.UserName, user.DisplayName ?? "", user.IsEnabled, user.IsAdmin || user.CanSeeAllDesk, user.IsAdmin);
 
     public async Task<DeskPerson?> FindPersonAsync(Guid userId, CancellationToken cancellationToken) =>
         await store.FindUserByIdAsync(userId, cancellationToken) is { } user ? PersonOf(user) : null;
@@ -143,6 +143,13 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
 
     public bool SupportsDevices => true;
 
+    // The right to have a device made for oneself: the same as for a connection of one's own in the browser (administrators have it).
+    public async Task<bool> MayRegisterDeviceAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        await store.FindUserByIdAsync(person.Id, cancellationToken) is { } user && (user.IsAdmin || user.CanCreateServers);
+
+    // The agent of a device while it is connected: the library tells it to remove itself before the device is taken away (step 11).
+    public AgentLink? DeviceLink(Guid deviceKey) => agents.AttachedLink(deviceKey);
+
     // Whether the agent of a device is connected (the PC's QuickDesk host with the same id is then turned away: 409 id_in_use).
     public bool IsDeviceOnline(Guid deviceKey) => agents.IsAttached(deviceKey);
 
@@ -196,14 +203,16 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                 existing.Name = request.Name;
                 existing.DeskRegisteredOs = request.Os;
                 existing.DeskInstallId = request.InstallId;
+                existing.DeskOrigin = request.Origin;
+                existing.DeskSupporter = request.Supporter;
                 existing.OwnerUserId = group is null ? person.Id : null;
-                existing.Notes = NoteOf(person, group);
+                existing.Notes = NoteOf(person, group, request.Origin);
                 existing.UpdatedAt = DateTimeOffset.UtcNow;
                 key = existing.Id;
                 return;
             }
 
-            if (mine.Count >= DeskDeviceLimits.PerPerson)
+            if (mine.Count >= Math.Max(1, request.Limit))
             {
                 outcome = DeskDeviceRegistrationOutcome.TooMany;
                 return;
@@ -222,7 +231,9 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                 DeskRegisteredById = person.Id,
                 DeskRegisteredOs = request.Os,
                 DeskInstallId = request.InstallId,
-                Notes = NoteOf(person, group),
+                DeskOrigin = request.Origin,
+                DeskSupporter = request.Supporter,
+                Notes = NoteOf(person, group, request.Origin),
             };
             servers.Add(device);
             key = device.Id;
@@ -264,10 +275,66 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
         var devices = new List<DeskOwnDevice>();
         foreach (var server in servers)
         {
-            devices.Add(new DeskOwnDevice(server.Id, server.Name, server.DeskRegisteredOs, agents.IsAttached(server.Id), await GroupNameOfAsync(server.Id, cancellationToken), server.DeskInstallId));
+            devices.Add(Describe(server, await GroupNameOfAsync(server.Id, cancellationToken), ""));
         }
 
         return devices;
+    }
+
+    // Every device of every account (an administrator's overview).
+    public async Task<IReadOnlyList<DeskOwnDevice>> AllDevicesAsync(DeskPerson administrator, CancellationToken cancellationToken)
+    {
+        if (!administrator.IsAdmin)
+        {
+            return [];
+        }
+
+        var servers = (await store.GetServersAsync(cancellationToken)).Where(server => server.Protocol == ServerProtocol.Agent && server.DeskRegisteredById is not null).ToList();
+        var names = new Dictionary<Guid, string>();
+        var devices = new List<DeskOwnDevice>();
+        foreach (var server in servers)
+        {
+            var owner = server.DeskRegisteredById!.Value;
+            if (!names.TryGetValue(owner, out var ownerName))
+            {
+                ownerName = (await store.FindUserByIdAsync(owner, cancellationToken))?.UserName ?? "?";
+                names[owner] = ownerName;
+            }
+
+            devices.Add(Describe(server, await GroupNameOfAsync(server.Id, cancellationToken), ownerName));
+        }
+
+        return devices;
+    }
+
+    private DeskOwnDevice Describe(ServerEndpoint server, string? groupName, string owner) =>
+        new(server.Id, server.Name, server.DeskRegisteredOs, agents.IsAttached(server.Id), groupName, server.DeskInstallId)
+        {
+            Origin = server.DeskOrigin,
+            Supporter = server.DeskSupporter,
+            Owner = owner,
+            Created = server.CreatedAt,
+            LastSeen = agents.IsAttached(server.Id) ? DateTimeOffset.UtcNow : server.DeskLastSeen,
+        };
+
+    // An administrator takes any device away: the same as the owner does (the connection and the rights on it go, the agent is let go).
+    public async Task<bool> RemoveAnyDeviceAsync(DeskPerson administrator, Guid deviceKey, CancellationToken cancellationToken)
+    {
+        if (!administrator.IsAdmin)
+        {
+            return false;
+        }
+
+        var removed = false;
+        await store.UpdateServersAsync(servers => removed = servers.RemoveAll(server => server.Id == deviceKey && server.Protocol == ServerProtocol.Agent && server.DeskRegisteredById is not null) > 0, cancellationToken);
+        if (!removed)
+        {
+            return false;
+        }
+
+        await store.UpdateGrantsAsync(grants => grants.RemoveAll(grant => grant.TargetKind == AccessTargetKind.Server && grant.TargetId == deviceKey), cancellationToken);
+        agents.DetachAll(deviceKey);
+        return true;
     }
 
     public async Task<bool> RemoveDeviceAsync(DeskPerson person, Guid deviceKey, CancellationToken cancellationToken)
@@ -284,8 +351,9 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
         return true;
     }
 
-    private static string NoteOf(DeskPerson person, UserGroup? group) =>
-        "Set up by ThixDesk (Unbeaufsichtigter Zugriff) for " + (group is null ? person.UserName : "the group " + group.Name) + ".";
+    private static string NoteOf(DeskPerson person, UserGroup? group, string origin) =>
+        (origin == Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk ? "Set up from a QuickDesk session (Dauerhafter Zugriff) for " : "Set up by ThixDesk (Unbeaufsichtigter Zugriff) for ")
+        + (group is null ? person.UserName : "the group " + group.Name) + ".";
 
     // The group a device was shared with (a device of one person alone has none).
     private async Task<string?> GroupNameOfAsync(Guid deviceKey, CancellationToken cancellationToken)

@@ -40,6 +40,14 @@ public sealed partial class HtmlViews
             "Desk device registered" => de ? "Gerät eingerichtet" : "Device set up",
             "Desk device renewed" => de ? "Gerät erneuert" : "Device renewed",
             "Desk device removed" => de ? "Gerät entfernt" : "Device removed",
+            "Desk permanent access offered" => de ? "Dauerhaften Zugriff angeboten" : "Permanent access offered",
+            "Desk permanent access granted" => de ? "Dauerhafter Zugriff erlaubt (am Rechner)" : "Permanent access allowed (at the machine)",
+            "Desk permanent access declined" => de ? "Dauerhafter Zugriff abgelehnt (am Rechner)" : "Permanent access declined (at the machine)",
+            "Desk permanent access timeout" => de ? "Dauerhafter Zugriff: keine Antwort" : "Permanent access: no answer",
+            "Desk permanent access cancelled" => de ? "Dauerhafter Zugriff: Angebot zurückgezogen" : "Permanent access: offer withdrawn",
+            "Desk permanent access installed" => de ? "Dauerhafter Zugriff eingerichtet" : "Permanent access set up",
+            "Desk permanent access failed" => de ? "Dauerhafter Zugriff fehlgeschlagen (" + entry.Outcome + ")" : "Permanent access failed (" + entry.Outcome + ")",
+            "Desk permanent access refused" => de ? "Dauerhaftes Angebot nicht weitergegeben (" + entry.Outcome + ")" : "Permanent offer not passed on (" + entry.Outcome + ")",
             _ => null,
         };
 
@@ -64,6 +72,11 @@ public sealed partial class HtmlViews
                         {{Mode(DeskApi.QuickInvite, de ? "Nur mit Einladung" : "Only with an invitation", de ? "nur Programme, die ein Benutzer mit seiner Einladung erzeugt hat" : "only programs a user made with their invitation")}}
                         {{Mode(DeskApi.QuickOff, de ? "Aus" : "Off", de ? "kein Rechner bekommt eine ID" : "no machine gets an ID")}}
                     </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>{{(de ? "Dauerhafter Zugriff" : "Permanent access")}}</legend>
+                        <label class="check"><input type="checkbox" name="quickDeskUnattended" value="on"{{Checked(desk.Settings.QuickDeskUnattended)}}> <span>{{(de ? "Dauerhafter Zugriff aus QuickDesk" : "Permanent access from QuickDesk")}} <span class="muted">– {{(de ? "ein Supporter darf in einer laufenden Sitzung anbieten, dass dieser Rechner künftig ohne Nachfrage erreichbar ist; der Kunde entscheidet am Rechner" : "a supporter may offer, in a running session, that the machine stays reachable without asking; the customer decides at the machine")}}</span></span></label>
+                        <label class="bf-field"><span>{{(de ? "Geräte je Konto (höchstens)" : "Devices per account (at most)")}}</span><input type="number" name="maxDevices" min="1" max="{{DeskApi.MaxDevicesPerAccountLimit}}" value="{{desk.Settings.MaxDevicesPerAccount}}" data-desk-max-devices><small class="muted">{{(de ? "Gilt für den unbeaufsichtigten Zugriff aus ThixDesk und den dauerhaften Zugriff aus QuickDesk." : "Applies to unattended access from ThixDesk and permanent access from QuickDesk.")}}</small></label>
+                    </fieldset>
                     <div class="bf-fields">
                         <label class="bf-field"><span>{{(de ? "Anzeigename" : "Display name")}}</span><input type="text" name="displayName" value="{{A(desk.Settings.DisplayName)}}" maxlength="60" placeholder="Matgate" autocomplete="off"><small class="muted">{{(de ? "So nennen die Apps diesen Server, und so sieht ihn die Person am Rechner („… möchte zugreifen“)." : "What the apps call this server, and what the person at the machine sees (\"... wants to access\").")}}</small></label>
                     </div>
@@ -85,6 +98,32 @@ public sealed partial class HtmlViews
         var headers = $$"""<th data-sortable>{{(de ? "Zeit" : "Time")}}</th><th data-sortable>{{(de ? "Wer" : "Who")}}</th><th data-sortable>{{(de ? "Rechner" : "Machine")}}</th><th data-sortable>{{(de ? "Art" : "Kind")}}</th><th data-sortable>{{(de ? "Modus" : "Mode")}}</th><th data-sortable>{{(de ? "Ergebnis" : "Result")}}</th>""";
         var log = DataTable(de ? "Sitzungen suchen..." : "Search sessions...", headers, rows, de ? "Noch keine Desk-Sitzung." : "No desk session yet.", 6, 15, "", "");
 
+        string Origin(string origin) => origin switch
+        {
+            DeviceOrigins.ThixDesk => "ThixDesk",
+            DeviceOrigins.QuickDesk => "QuickDesk",
+            _ => de ? "von Hand" : "by hand",
+        };
+
+        var deviceRows = string.Join("", desk.Devices.Select(device => $$"""
+            <tr data-desk-device>
+                <td>{{E(device.Name)}} <span class="muted">{{E(device.Os)}}</span></td>
+                <td>{{E(DeskApi.FormatId(device.DeskId))}}</td>
+                <td><span class="badge" data-desk-origin="{{A(device.Origin ?? "")}}">{{E(Origin(device.Origin ?? ""))}}</span></td>
+                <td>{{E(string.IsNullOrEmpty(device.Supporter) ? device.Owner ?? "" : device.Supporter)}} <span class="muted">{{E(device.Owner ?? "")}}</span></td>
+                <td><span class="badge">{{E(device.Online ? (de ? "online" : "online") : (de ? "offline" : "offline"))}}</span></td>
+                <td data-sort-value="{{(device.LastSeen is { } seen ? seen.UtcDateTime.ToString("O") : "")}}">{{E(device.LastSeen is { } at ? When(at) : "–")}}</td>
+            </tr>
+            """));
+        var deviceHeaders = $$"""<th data-sortable>{{(de ? "Gerät" : "Device")}}</th><th data-sortable>ID</th><th data-sortable>{{(de ? "Herkunft" : "Origin")}}</th><th data-sortable>{{(de ? "Supporter" : "Supporter")}}</th><th data-sortable>{{(de ? "Zustand" : "State")}}</th><th data-sortable>{{(de ? "Zuletzt gesehen" : "Last seen")}}</th>""";
+        var devices = $$"""
+            <section class="bf-section" data-desk-devices>
+                <h3>{{(de ? "Geräte (dauerhafter Zugriff)" : "Devices (permanent access)")}}</h3>
+                <p class="muted">{{(de ? "Rechner, die ohne Nachfrage erreichbar sind: von ThixDesk („Unbeaufsichtigter Zugriff“) oder aus einer QuickDesk-Sitzung eingerichtet. Entfernt wird ein Gerät unter Verbindungen; ein eingerichteter Agent deinstalliert sich dann selbst." : "Machines that can be reached without asking: set up by ThixDesk (\"unattended access\") or from a QuickDesk session. A device is removed under Connections; an agent that was set up removes itself then.")}}</p>
+                {{DataTable(de ? "Geräte suchen..." : "Search devices...", deviceHeaders, deviceRows, de ? "Noch kein Gerät eingerichtet." : "No device set up yet.", 6, 15, "", "")}}
+            </section>
+            """;
+
         var live = desk.Active.Count == 0
             ? ""
             : $$"""
@@ -99,6 +138,7 @@ public sealed partial class HtmlViews
         return $$"""
             {{settings}}
             {{live}}
+            {{devices}}
             <section class="bf-section">
                 <h3>{{(de ? "QuickDesk erstellen" : "Create QuickDesk")}}</h3>
                 <p class="muted">{{(de ? "Ein Programm ohne Installation für den, den du unterstützen willst – mit der Adresse dieses Servers und deiner Einladung im Dateinamen." : "A program without installation for the person you want to support - with this server's address and your invitation in its file name.")}}</p>

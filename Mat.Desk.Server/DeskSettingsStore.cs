@@ -1,7 +1,7 @@
 namespace Mat.Desk.Server;
 
-// The server's desk settings (QuickDesk on/off/only with an invitation, the name an app shows): read once from the IDeskStore, written whole when saved.
-// The journal of desk sessions is the IDeskAudit's.
+// The server's desk settings (QuickDesk on/off/only with an invitation, the name an app shows, how many devices an account may have, whether permanent access may be offered from
+// QuickDesk): read once from the IDeskStore, written whole when saved. The journal of desk sessions is the IDeskAudit's.
 public sealed class DeskSettingsStore
 {
     private readonly object _gate = new();
@@ -11,8 +11,7 @@ public sealed class DeskSettingsStore
     public DeskSettingsStore(IDeskStore store)
     {
         _store = store;
-        _settings = store.LoadSettings();
-        _settings.QuickDesk = DeskSettings.NormalizeMode(_settings.QuickDesk);
+        _settings = Normalize(store.LoadSettings());
     }
 
     public DeskSettings Current
@@ -21,17 +20,50 @@ public sealed class DeskSettingsStore
         {
             lock (_gate)
             {
-                return new DeskSettings { QuickDesk = _settings.QuickDesk, DisplayName = _settings.DisplayName };
+                return Copy(_settings);
             }
         }
     }
 
+    // The two settings of before (QuickDesk, display name); what the newer settings are stays as it was.
     public void Save(string? quickDesk, string? displayName)
     {
         lock (_gate)
         {
-            _settings = new DeskSettings { QuickDesk = DeskSettings.NormalizeMode(quickDesk), DisplayName = DeskSettings.CleanName(displayName) };
-            _store.SaveSettings(_settings);
+            _settings = Normalize(new DeskSettings
+            {
+                QuickDesk = quickDesk ?? "",
+                DisplayName = displayName ?? "",
+                MaxDevicesPerAccount = _settings.MaxDevicesPerAccount,
+                QuickDeskUnattended = _settings.QuickDeskUnattended,
+            });
+            _store.SaveSettings(Copy(_settings));
         }
     }
+
+    // All of them (step 11): the form of the host program's settings page.
+    public void Save(DeskSettings settings)
+    {
+        lock (_gate)
+        {
+            _settings = Normalize(settings);
+            _store.SaveSettings(Copy(_settings));
+        }
+    }
+
+    private static DeskSettings Normalize(DeskSettings settings) => new()
+    {
+        QuickDesk = DeskSettings.NormalizeMode(settings.QuickDesk),
+        DisplayName = DeskSettings.CleanName(settings.DisplayName),
+        MaxDevicesPerAccount = DeskSettings.NormalizeMaxDevices(settings.MaxDevicesPerAccount),
+        QuickDeskUnattended = settings.QuickDeskUnattended,
+    };
+
+    private static DeskSettings Copy(DeskSettings settings) => new()
+    {
+        QuickDesk = settings.QuickDesk,
+        DisplayName = settings.DisplayName,
+        MaxDevicesPerAccount = settings.MaxDevicesPerAccount,
+        QuickDeskUnattended = settings.QuickDeskUnattended,
+    };
 }

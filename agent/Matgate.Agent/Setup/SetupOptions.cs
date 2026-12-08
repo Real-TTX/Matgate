@@ -62,6 +62,18 @@ public sealed class SetupOptions
     // be read by every process on a machine. Null: whatever is there stays (a fresh one on the first installation).
     public string? Token { get; set; }
 
+    // Step 11 B, "Dauerhafter Zugriff aus QuickDesk": the one-time permit (read from --permit-file, the file is deleted) that the elevated setup trades for the device and its token at MatgateUrl
+    // (POST /api/desk/permit) - in the elevated process, so that nothing exists on the server unless the installation runs. With a Token (ThixDesk) it is not used.
+    public string? Permit { get; set; }
+
+    // Who set the device up and for which server (what the Programs list says: "Matgate Agent – Fernwartung durch <Supporter> (<ServerName>)"), and where it came from (DeviceOrigins).
+    // The permit's answer fills them when the server knows better. Null: whatever is there stays.
+    public string? Supporter { get; set; }
+
+    public string? ServerName { get; set; }
+
+    public string? Origin { get; set; }
+
     // The name Matgate shows. Null: whatever is there stays.
     public string? Name { get; set; }
 

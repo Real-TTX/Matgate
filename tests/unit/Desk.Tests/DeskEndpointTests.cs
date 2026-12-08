@@ -153,7 +153,7 @@ public sealed partial class DeskEndpointTests : IAsyncLifetime
 
         Assert.NotNull(info);
         Assert.Equal((1, "matgate", "Matgate", true, DeskApi.QuickOn), (info.Api, info.Kind, info.Name, info.QuickDesk, info.QuickDeskMode));
-        Assert.Equal(["screen", "clipboard", "audio", "files", "h264", "viewmode", "pcid", "unattended"], info.Features);
+        Assert.Equal(["screen", "clipboard", "audio", "files", "h264", "viewmode", "pcid", "unattended", "quickdesk-unattended"], info.Features);
         Assert.False(string.IsNullOrEmpty(info.Version));
 
         _settings.Save(DeskApi.QuickOff, "Support Schmoldt IT");

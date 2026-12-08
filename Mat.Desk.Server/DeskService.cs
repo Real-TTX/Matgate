@@ -51,11 +51,17 @@ public sealed class DeskService(
             current.DisplayName.Length > 0 ? current.DisplayName : options.DefaultName,
             version,
             current.QuickDesk != DeskApi.QuickOff,
-            directory.SupportsDevices ? [.. DeskApi.Features, DeskApi.FeatureUnattended] : DeskApi.Features)
+            !directory.SupportsDevices ? DeskApi.Features
+                : current.QuickDeskUnattended && current.QuickDesk != DeskApi.QuickOff
+                    ? [.. DeskApi.Features, DeskApi.FeatureUnattended, DeskApi.FeatureQuickDeskUnattended]
+                    : [.. DeskApi.Features, DeskApi.FeatureUnattended])
         {
             QuickDeskMode = current.QuickDesk,
         };
     }
+
+    // The settings, as the host program's settings page shows them (step 11).
+    public DeskSettings Settings => settings.Current;
 
     // POST /api/desk/quick: the throttle first (it counts every try, also the refused ones), then the server's setting and the invitation.
     public QuickResult RegisterQuick(QuickRequest request, string address)
@@ -168,7 +174,7 @@ public sealed class DeskService(
             QuickDeskFiles.Systems.ToDictionary(system => system, system => $"/desk/quick/{invite.Code}/{system}")), QuickDeskFiles.Problem.None);
     }
 
-    // ---- installed devices that an app sets up (step 9.3: "Unbeaufsichtigter Zugriff")
+    // ---- installed devices that an app sets up (step 9.3: "Unbeaufsichtigter Zugriff") and that a QuickDesk session makes (step 11 B: "Dauerhafter Zugriff")
 
     public bool SupportsDevices => directory.SupportsDevices;
 
@@ -183,14 +189,23 @@ public sealed class DeskService(
         NotAllowed,
     }
 
-    public sealed record DeviceResult(DeviceOutcome Outcome, DeviceResponse? Response = null);
+    // How long the agent has to take the instruction to remove itself before its connection is let go.
+    public static readonly TimeSpan UninstallGrace = TimeSpan.FromMilliseconds(300);
+
+    // Key: the key of the connection the host program made (step 11: the permit's undo needs it).
+    public sealed record DeviceResult(DeviceOutcome Outcome, DeviceResponse? Response = null, Guid Key = default);
 
     public async Task<IReadOnlyList<DeskGroupEntry>> GroupsAsync(DeskPerson person, CancellationToken cancellationToken) =>
         (await directory.GroupsOfAsync(person, cancellationToken)).Select(group => new DeskGroupEntry(group.Id, DeskSettings.CleanName(group.Name))).ToList();
 
-    // Registers the device (or gives the person's own one a new token): its fixed id is made here, the assignment and the token by the host program. The registration goes
-    // into the journal - a device that can be connected to without anybody at the machine is something an administrator wants to find again.
-    public async Task<DeviceResult> RegisterDeviceAsync(DeskPerson person, DeviceRequest? request, CancellationToken cancellationToken)
+    // Registers the device (or gives the person's own one a new token) for an app (ThixDesk: origin "thixdesk"). The rules are the library's, the same for every host program (step 11 A): the name
+    // and the system are cleaned, the limit of the account (DeskSettings.MaxDevicesPerAccount) is passed on to the host program, the registration goes into the journal with the address it came from.
+    public Task<DeviceResult> RegisterDeviceAsync(DeskPerson person, DeviceRequest? request, CancellationToken cancellationToken, string address = "")
+        => MakeDeviceAsync(person, request, DeviceOrigins.ThixDesk, address, cancellationToken);
+
+    // The one way a device is made, whoever asked (the person's app, or a permit that a QuickDesk session produced): its fixed id is made here, the assignment and the token by the host program. The
+    // registration goes into the journal - a device that can be connected to without anybody at the machine is something an administrator wants to find again.
+    internal async Task<DeviceResult> MakeDeviceAsync(DeskPerson person, DeviceRequest? request, string origin, string address, CancellationToken cancellationToken, Guid? replaceKeyOverride = null)
     {
         if (!directory.SupportsDevices)
         {
@@ -203,8 +218,8 @@ public sealed class DeskService(
             return new DeviceResult(DeviceOutcome.BadRequest);
         }
 
-        Guid? replace = null;
-        if (!string.IsNullOrWhiteSpace(request.ReplaceDeskId))
+        Guid? replace = replaceKeyOverride;
+        if (replace is null && !string.IsNullOrWhiteSpace(request.ReplaceDeskId))
         {
             if (DeskApi.ParseId(request.ReplaceDeskId) is not { } deskId || registry.DeviceOf(deskId) is not { } key)
             {
@@ -221,7 +236,10 @@ public sealed class DeskService(
 
         var os = new string((request.Os ?? "").Where(char.IsAsciiLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
         var installId = new string((request.InstallId ?? "").Where(char.IsAsciiLetterOrDigit).Take(64).ToArray()).ToLowerInvariant();
-        var registration = await directory.RegisterDeviceAsync(person, new DeskDeviceRequest(name, os, request.GroupId, replace, installId), cancellationToken);
+        var registration = await directory.RegisterDeviceAsync(
+            person,
+            new DeskDeviceRequest(name, os, request.GroupId, replace, installId, DeviceOrigins.Normalize(origin), DeskSettings.CleanName(person.ShownName), settings.Current.MaxDevicesPerAccount),
+            cancellationToken);
         switch (registration.Outcome)
         {
             case DeskDeviceRegistrationOutcome.TooMany:
@@ -247,16 +265,25 @@ public sealed class DeskService(
             HostName = registration.Name,
             HostKind = "device",
             Outcome = registration.GroupName is null ? "user" : "group",
+            Address = address.Length > 0 ? address : null,
+            Origin = DeviceOrigins.Normalize(origin) is { Length: > 0 } known ? known : null,
         });
         return new DeviceResult(
             DeviceOutcome.Done,
-            new DeviceResponse(id, registration.Token, registration.Name, registration.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group, registration.GroupName));
+            new DeviceResponse(id, registration.Token, registration.Name, registration.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group, registration.GroupName),
+            registration.Key);
     }
 
-    public async Task<IReadOnlyList<DeviceEntry>> DevicesAsync(DeskPerson person, CancellationToken cancellationToken)
-    {
-        var own = await directory.OwnDevicesAsync(person, cancellationToken);
-        return own
+    // The person's own devices (online or not).
+    public async Task<IReadOnlyList<DeviceEntry>> DevicesAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        ToEntries(await directory.OwnDevicesAsync(person, cancellationToken), all: false);
+
+    // Every account's devices for an administrator (DeviceEntry.Owner says whose); null for a person who is no administrator.
+    public async Task<IReadOnlyList<DeviceEntry>?> AllDevicesAsync(DeskPerson person, CancellationToken cancellationToken) =>
+        person.IsAdmin ? ToEntries(await directory.AllDevicesAsync(person, cancellationToken), all: true) : null;
+
+    private List<DeviceEntry> ToEntries(IReadOnlyList<DeskOwnDevice> devices, bool all) =>
+        devices
             .Select(device => new DeviceEntry(
                 registry.DeviceId(device.Key),
                 device.Name,
@@ -264,20 +291,59 @@ public sealed class DeskService(
                 device.Online,
                 device.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group,
                 device.GroupName,
-                device.InstallId.Length == 0 ? null : device.InstallId))
+                device.InstallId.Length == 0 ? null : device.InstallId)
+            {
+                Origin = device.Origin.Length == 0 ? null : device.Origin,
+                Supporter = device.Supporter.Length == 0 ? null : device.Supporter,
+                Owner = all && device.Owner.Length > 0 ? device.Owner : null,
+                Created = device.Created,
+                LastSeen = device.LastSeen,
+            })
             .ToList();
-    }
 
-    // Takes one of the person's own devices away. False: it is not theirs (or not there) - the answer is the same.
-    public async Task<bool> RemoveDeviceAsync(DeskPerson person, string? deskId, CancellationToken cancellationToken)
+    // Takes one of the person's own devices away - or, with all = true and an administrator, any device. False: it is not theirs (or not there) - the answer is the same. The agent of the device is
+    // told to remove itself first when it is online (desk.uninstall: an agent that an app set up does; any other ignores it), then its token stops working.
+    public async Task<bool> RemoveDeviceAsync(DeskPerson person, string? deskId, CancellationToken cancellationToken, string address = "", bool all = false)
     {
         if (!directory.SupportsDevices || registry.DeviceOf(DeskApi.ParseId(deskId)) is not { } key)
         {
             return false;
         }
 
-        var name = (await directory.OwnDevicesAsync(person, cancellationToken)).FirstOrDefault(device => device.Key == key)?.Name;
-        if (name is null || !await directory.RemoveDeviceAsync(person, key, cancellationToken))
+        if (all && !person.IsAdmin)
+        {
+            return false;
+        }
+
+        var candidates = all ? await directory.AllDevicesAsync(person, cancellationToken) : await directory.OwnDevicesAsync(person, cancellationToken);
+        var device = candidates.FirstOrDefault(candidate => candidate.Key == key);
+        if (device is null)
+        {
+            return false;
+        }
+
+        return await TakeDeviceAwayAsync(person, key, device.Name, device.Origin, DeskApi.ParseId(deskId)!, address, all, cancellationToken);
+    }
+
+    internal async Task<bool> TakeDeviceAwayAsync(DeskPerson person, Guid key, string name, string origin, string deskId, string address, bool any, CancellationToken cancellationToken, bool tellAgent = true)
+    {
+        var instructed = false;
+        if (tellAgent && directory.DeviceLink(key) is { IsOpen: true } link)
+        {
+            try
+            {
+                await link.SendEventAsync(DeskOps.Uninstall, new System.Text.Json.Nodes.JsonObject { ["reason"] = "removed" });
+                instructed = true;
+                // The host program lets go of the connection when it removes the device, and a connection that is cut off can lose what is on its way: the agent gets a moment to take it.
+                await Task.Delay(UninstallGrace, cancellationToken);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.Net.WebSockets.WebSocketException or ObjectDisposedException)
+            {
+                // the agent is gone already: its token stops working all the same
+            }
+        }
+
+        if (!(any ? await directory.RemoveAnyDeviceAsync(person, key, cancellationToken) : await directory.RemoveDeviceAsync(person, key, cancellationToken)))
         {
             return false;
         }
@@ -291,10 +357,12 @@ public sealed class DeskService(
             Ended = now,
             UserId = person.Id,
             UserName = person.UserName,
-            DeskId = DeskApi.ParseId(deskId)!,
+            DeskId = deskId,
             HostName = name,
             HostKind = "device",
-            Outcome = "none",
+            Outcome = instructed ? "uninstall" : "none",
+            Address = address.Length > 0 ? address : null,
+            Origin = DeviceOrigins.Normalize(origin) is { Length: > 0 } known ? known : null,
         });
         return true;
     }

@@ -104,6 +104,7 @@ public static partial class EndpointMapping
 
         agents.Attach(match.Id, link);
         await RememberAgentPlatformAsync(store, match, link.Hello, context.RequestAborted);
+        await RememberDeskSeenAsync(store, match);
         try
         {
             await link.Completion.WaitAsync(context.RequestAborted);
@@ -115,6 +116,32 @@ public static partial class EndpointMapping
         {
             agents.Detach(match.Id, link);
             link.Dispose();
+            await RememberDeskSeenAsync(store, match);
+        }
+    }
+
+    // A device that an app or a QuickDesk session made: the last time its agent was connected (when it attached, and when it let go), for the list of devices. Not for any other agent.
+    private static async Task RememberDeskSeenAsync(JsonDataStore store, ServerEndpoint server)
+    {
+        if (server.DeskRegisteredById is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            await store.UpdateServersAsync(servers =>
+            {
+                if (servers.FirstOrDefault(candidate => candidate.Id == server.Id) is { } stored)
+                {
+                    stored.DeskLastSeen = now;
+                }
+            }, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // the list of devices shows a time that is a little old: nothing to stop for
         }
     }
 

@@ -27,6 +27,11 @@ public interface IAgentScreen
     // Somebody watches this machine's screen right now (a session is open). The agent's tray says so: a machine that is shared without anybody sitting at it must
     // show, when somebody looks.
     bool IsViewed => false;
+
+    // Step 11 B: who looks (the shown name the server gave with screen.open for an installed device; null when none or not named) and whether they steer. For the notice on the PC.
+    string? ViewerName => null;
+
+    bool ViewerControls => false;
 }
 
 // A system the agent does not show the screen of (yet).

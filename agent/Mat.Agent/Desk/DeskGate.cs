@@ -27,14 +27,16 @@ public sealed class DeskGate : IAgentPlugin
     private readonly DeskPolicy _policy;
     private readonly DeskFiles _files;
     private readonly Action<DeskNotice> _notice;
+    private readonly DeskPermanentHost? _permanent;
     private readonly Dictionary<string, ImageUpload> _imageUploads = [];
     private Func<AgentFrame, Task>? _send;
     private Func<AgentFrame, Task>? _guardOf;
     private Func<AgentFrame, Task>? _guard;
     private bool _audio;
 
-    public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null)
+    public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null, DeskPermanentHost? permanent = null)
     {
+        _permanent = permanent;
         _screen = screen;
         _handshake = handshake;
         _policy = policy ?? new DeskPolicy();
@@ -43,6 +45,7 @@ public sealed class DeskGate : IAgentPlugin
         // A session that was accepted has ended (bye, lost connection): the screen of that viewer stops.
         _handshake.AcceptedEnded = async session =>
         {
+            _permanent?.SessionEnded(session);
             _files.DiscardAll();
             lock (_imageUploads)
             {
@@ -66,7 +69,7 @@ public sealed class DeskGate : IAgentPlugin
     {
         _screen.Describe(plugins, hello);
         // A server asks this host for the mode "view" only when it says it knows it (an older host would let a watcher steer).
-        hello["deskFeatures"] = new JsonArray(DeskApi.HostFeatureViewMode);
+        hello["deskFeatures"] = _permanent is null ? new JsonArray(DeskApi.HostFeatureViewMode) : new JsonArray(DeskApi.HostFeatureViewMode, DeskApi.HostFeaturePermanent);
     }
 
     public bool Answers(string op) => _screen.Answers(op);
@@ -105,6 +108,18 @@ public sealed class DeskGate : IAgentPlugin
     public async Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
     {
         _send = send;
+        if (_permanent is not null && DeskPermanentHost.TakesEvent(frame.Op))
+        {
+            // Step 11 B: the question about permanent access and the permit. Outside the handshake: the person's yes is asked for here, and only here.
+            await _permanent.EventAsync(frame, send);
+            return;
+        }
+
+        if (frame.Op == DeskOps.Bye)
+        {
+            _permanent?.SessionEnded(frame.Text("session"));
+        }
+
         if (DeskHandshake.TakesEvent(frame.Op))
         {
             await _handshake.EventAsync(frame, send);
@@ -151,6 +166,7 @@ public sealed class DeskGate : IAgentPlugin
 
     public void Detached(Func<AgentFrame, Task> send)
     {
+        _permanent?.SessionEnded(null);
         _handshake.AbortAsync().GetAwaiter().GetResult();
         _files.DiscardAll();
         StopSound();

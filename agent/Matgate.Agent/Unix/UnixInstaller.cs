@@ -34,6 +34,37 @@ public static class UnixInstaller
 
     public static bool IsRoot => Machine.IsRoot;
 
+    // Step 11 B, macOS: there is no list of programs to remove it from, so a device that a supporter set up leaves a script a person can double-click - in the Applications folder, named for what it
+    // is - that removes the agent again (after the password question). "Fernwartung entfernen - durch <Supporter>.command". Not on Linux (a desk device is offered for Windows and macOS).
+    public static string RemovalScriptPath => "/Applications/Fernwartung entfernen (Matgate Agent).command";
+
+    private static void WriteRemovalScript(SetupOptions options, Action<string> log)
+    {
+        if (!Mac || !options.Desk || options.Supporter is not { Length: > 0 } supporter)
+        {
+            return;
+        }
+
+        try
+        {
+            var who = supporter.Replace("'", "") + (string.IsNullOrWhiteSpace(options.ServerName) ? "" : " (" + options.ServerName.Replace("'", "") + ")");
+            var script = $$"""
+                #!/bin/bash
+                # Matgate Agent - Fernwartung durch {{who}}
+                # Dieses Programm entfernt die Fernwartung wieder: der Rechner ist danach nicht mehr ohne Nachfrage erreichbar.
+                /usr/bin/osascript -e 'do shell script "\"{{InstalledProgram}}\" uninstall --desk" with administrator privileges' && echo "Die Fernwartung wurde entfernt."
+
+                """;
+            File.WriteAllText(RemovalScriptPath, script);
+            File.SetUnixFileMode(RemovalScriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            log($"  Zum Entfernen: \"{RemovalScriptPath}\" (Doppelklick im Ordner Programme).");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            log("  Skript zum Entfernen konnte nicht angelegt werden: " + exception.Message);
+        }
+    }
+
     // The icon in the notification area starts with whoever signs in: Linux through the desktop's autostart
     // folder, macOS as a LaunchAgent of the signed-in session.
     public static string TrayAutostartPath => Mac ? $"/Library/LaunchAgents/{LaunchLabel}.tray.plist" : "/etc/xdg/autostart/matgate-agent-tray.desktop";
@@ -144,6 +175,26 @@ public static class UnixInstaller
             config.Roots = [];
             config.Tunnel = false;
             config.TunnelAllow = [];
+            if (options.Origin is not null)
+            {
+                config.DeskOrigin = options.Origin;
+            }
+
+            if (options.Supporter is not null)
+            {
+                config.DeskSupporter = options.Supporter;
+            }
+
+            if (options.ServerName is not null)
+            {
+                config.DeskServerName = options.ServerName;
+            }
+        }
+        else
+        {
+            config.DeskOrigin = "";
+            config.DeskSupporter = "";
+            config.DeskServerName = "";
         }
 
         if (options.Logo is { Length: > 0 } picture)
@@ -190,6 +241,7 @@ public static class UnixInstaller
             Run(log, "systemctl", "enable", "--now", ServiceName);
         }
 
+        WriteRemovalScript(options, log);
         var listening = WaitForAgent(config.Port);
         log(listening ? $"The agent runs and waits for Matgate on port {config.Port}." : $"Installed, but the agent does not answer on port {config.Port} yet - see {Path.Combine(DataFolder, "agent.log")}.");
         return new SetupResult(config.Token, fingerprint, config.Port, listening);
@@ -205,6 +257,7 @@ public static class UnixInstaller
 
         Remove(UnitPath);
         Remove(TrayAutostartPath);
+        Remove(RemovalScriptPath);
         if (!Mac)
         {
             Run(log, "systemctl", "daemon-reload");

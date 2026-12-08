@@ -39,10 +39,29 @@ public interface IDeskDirectory
 
     // Takes one of the person's own devices away (its token stops working, its assignment goes); false when it is not theirs or not there.
     Task<bool> RemoveDeviceAsync(DeskPerson person, Guid deviceKey, CancellationToken cancellationToken) => Task.FromResult(false);
+
+    // ---- Step 11: what the library shares between hosts (limit per account, origin, permanent access from QuickDesk, uninstall on removal) and asks the host program for ----
+    // The library does the rules (the limit of an account, the journal, the permit, what the installer is told); the host program keeps the devices and says who owns what. A host program
+    // that does not implement these gets the defaults: no overview for administrators, no uninstall instruction, and everybody who may sign in may register a device.
+
+    // Whether this person may have a device registered for themselves at all (Matgate: the right "create connections"; MatDesk: every active account). Asked before a supporter's offer
+    // reaches the person at the PC, so that nobody is asked a question whose answer cannot be carried out.
+    Task<bool> MayRegisterDeviceAsync(DeskPerson person, CancellationToken cancellationToken) => Task.FromResult(SupportsDevices);
+
+    // Every device of every account, for the administrator's overview (DeskPerson.IsAdmin; DeskOwnDevice.Owner says whose). Empty: this host program has no overview.
+    Task<IReadOnlyList<DeskOwnDevice>> AllDevicesAsync(DeskPerson administrator, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DeskOwnDevice>>([]);
+
+    // An administrator takes any device away (same effects as RemoveDeviceAsync); false when it is not there.
+    Task<bool> RemoveAnyDeviceAsync(DeskPerson administrator, Guid deviceKey, CancellationToken cancellationToken) => Task.FromResult(false);
+
+    // The connection of the device's agent while it is attached (null when offline): the library sends it desk.uninstall before the device is taken away, so that an agent that an app set up
+    // removes itself.
+    AgentLink? DeviceLink(Guid deviceKey) => null;
 }
 
-// Who signs in with an app. SeesAllSessions: may see every QuickDesk host, not only those of their own invitations (administrators, and who has the right).
-public sealed record DeskPerson(Guid Id, string UserName, string DisplayName, bool IsEnabled, bool SeesAllSessions)
+// Who signs in with an app. SeesAllSessions: may see every QuickDesk host, not only those of their own invitations (administrators, and who has the right). IsAdmin (step 11): may see and
+// remove every device (the overview, DeskService.AllDevicesAsync) - a host program that does not set it has no such overview.
+public sealed record DeskPerson(Guid Id, string UserName, string DisplayName, bool IsEnabled, bool SeesAllSessions, bool IsAdmin = false)
 {
     // What the host shows the person at the machine ("Max Mustermann wants to access"): the display name, else the user name.
     public string ShownName => string.IsNullOrWhiteSpace(DisplayName) ? UserName : DisplayName;
@@ -75,7 +94,10 @@ public sealed record DeskGroup(Guid Id, string Name);
 
 // What the person asked to register. Name and Os are cleaned by the library. GroupId: for this group (the person must be a member); ReplaceKey: the key of the person's own
 // device that gets a new token (DeskDeviceRegistration.Key of the first time).
-public sealed record DeskDeviceRequest(string Name, string Os, Guid? GroupId, Guid? ReplaceKey, string InstallId = "");
+// Step 11: Origin (DeviceOrigins - how the device is made: an app of the person's own, or a QuickDesk session the person at the PC agreed in), Supporter (the shown name of the person, for the
+// device list and what the PC shows), Limit (how many devices this person may have - DeskSettings.MaxDevicesPerAccount; the host program checks it where it writes, so that two requests at the
+// same moment cannot both pass: TooMany when it has that many already, not counting the one ReplaceKey names).
+public sealed record DeskDeviceRequest(string Name, string Os, Guid? GroupId, Guid? ReplaceKey, string InstallId = "", string Origin = "", string Supporter = "", int Limit = DeskDeviceLimits.PerPerson);
 
 public enum DeskDeviceRegistrationOutcome
 {
@@ -98,10 +120,23 @@ public enum DeskDeviceRegistrationOutcome
 public sealed record DeskDeviceRegistration(DeskDeviceRegistrationOutcome Outcome, Guid Key = default, string Token = "", string Name = "", string? GroupName = null);
 
 // A device the person registered, for their list. Online: its agent is connected right now.
-public sealed record DeskOwnDevice(Guid Key, string Name, string Os, bool Online, string? GroupName, string InstallId = "");
+// Step 11: Origin ("" for a device from before), Supporter (the shown name of the account that set it up), Owner (its user name - the administrator's overview), Created and LastSeen (the last time
+// its agent was connected: set it when it attaches and when it detaches; null when never or unknown).
+public sealed record DeskOwnDevice(Guid Key, string Name, string Os, bool Online, string? GroupName, string InstallId = "")
+{
+    public string Origin { get; init; } = "";
+
+    public string Supporter { get; init; } = "";
+
+    public string Owner { get; init; } = "";
+
+    public DateTimeOffset? Created { get; init; }
+
+    public DateTimeOffset? LastSeen { get; init; }
+}
 
 public static class DeskDeviceLimits
 {
-    // The devices one person may have registered through an app.
-    public const int PerPerson = 10;
+    // The devices one person may have registered when the server has not set another (DeskSettings.MaxDevicesPerAccount). It was ten up to step 10.
+    public const int PerPerson = Mat.Remote.Contracts.Desk.DeskApi.DefaultMaxDevicesPerAccount;
 }

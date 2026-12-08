@@ -22,7 +22,10 @@ internal sealed class AgentTray
     private readonly IClassicDesktopStyleApplicationLifetime _lifetime;
     private readonly MatTrayMenu _menu;
     private readonly MatTray _tray;
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    // Step 11 B: the red frame and the bar while somebody looks at a device that an app or a QuickDesk session set up.
+    private readonly ViewerOverlay _overlay = new();
+    private int _ticks;
     private MatInfoWindow? _info;
     private ConnectionWindow? _connection;
     private AgentStatus.Snapshot? _status;
@@ -127,6 +130,13 @@ internal sealed class AgentTray
     private void Refresh()
     {
         Look();
+        // The notice on the PC follows every look at the agent (every two seconds); the rest of the icon is redrawn every fourth second as before.
+        _overlay.Update(_status);
+        if (++_ticks % 2 != 0)
+        {
+            return;
+        }
+
         Describe();
         if (_state.Kind == MatStateKind.Running)
         {
@@ -234,6 +244,11 @@ internal sealed class AgentTray
             // Worth knowing before a restart - it ends them.
             facts.Add(new("Terminals", status.Terminals == 0 ? "keine offen" : $"{status.Terminals} offen"));
             facts.Add(new("Bildschirm", status.Viewed ? "wird gerade angesehen" : "niemand sieht zu"));
+            // Step 11 B: a PC that was set up for remote maintenance says by whom (and how to remove it).
+            if (status.Desk && ViewerOverlay.DescribeOrigin(status.Supporter, status.ServerName) is { } origin)
+            {
+                facts.Add(new("Fernwartung", origin + " - entfernen: Windows unter Programme und Features, macOS mit dem Skript im Ordner Programme"));
+            }
         }
 
         facts.Add(new("Datenordner", InstallFolders.Data, IsMono: true));

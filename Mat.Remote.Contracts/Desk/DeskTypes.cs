@@ -84,7 +84,56 @@ public sealed record DeviceRequest(string? Name, string? Os, string? Version, Gu
 public sealed record DeviceResponse(string DeskId, string AgentToken, string Name, string Assigned, string? GroupName);
 
 // What GET /app/api/desk/devices lists: the devices this person registered (online or not). Assigned as in DeviceResponse.
-public sealed record DeviceEntry(string DeskId, string Name, string Os, bool Online, string Assigned, string? GroupName, string? InstallId = null);
+// Step 11: Origin (DeviceOrigins - empty for a device made before), Supporter (the shown name of the account that set it up), Created, LastSeen (the last time its agent was
+// connected; null when it never was or the host program does not know) and - only in the administrator's overview (GET ...?scope=all) - Owner (the user name of the account it belongs to).
+// All of them are left out of the JSON when null.
+public sealed record DeviceEntry(string DeskId, string Name, string Os, bool Online, string Assigned, string? GroupName, string? InstallId = null)
+{
+    public string? Origin { get; init; }
+
+    public string? Supporter { get; init; }
+
+    public string? Owner { get; init; }
+
+    public DateTimeOffset? Created { get; init; }
+
+    public DateTimeOffset? LastSeen { get; init; }
+}
+
+// Where an installed device came from: ThixDesk's "Unbeaufsichtigter Zugriff" (the person's own app) or QuickDesk's "Dauerhafter Zugriff" (a supporter offered it in a running session and
+// the person at the PC agreed). The server sets it from how the device was made - the client does not say.
+public static class DeviceOrigins
+{
+    public const string ThixDesk = "thixdesk";
+    public const string QuickDesk = "quickdesk";
+
+    public static string Normalize(string? origin) => origin is ThixDesk or QuickDesk ? origin : "";
+}
+
+// POST /api/desk/permit (anonymous - the permit is the key; ten a minute for an address like POST /api/desk/quick): the installer (matgate-agent setup --desk --permit-file) that QuickDesk
+// started with the administrator's rights trades the one-time permit - which the server gave the host after the person at the PC said yes (desk.permit) - for the device. The server makes
+// the device for the supporter's account (Origin "quickdesk") exactly as POST /app/api/desk/devices does for ThixDesk: fixed Desk-ID of this PC, token of the agent (shown once).
+// PcKey must be the key of the PC that is in the session (PcKey.Compute for this server) - the permit is bound to it. InstallId as in DeviceRequest.
+// Errors: 400 bad_request, 403 permit_invalid (unknown, used, run out, another PC's key - all the same), 410 session_ended (the session has ended: nothing is set up), 403 unattended_off (the
+// administrator switched "Dauerhafter Zugriff aus QuickDesk" off meanwhile), 403 not_allowed (the supporter may not make devices), 409 too_many_devices, 429 too_many_requests, 501 not_supported.
+public sealed record PermitRequest(string? Permit, string? Name, string? Os, string? Version, string? InstallId, string? PcKey);
+
+// The answer: the device (DeskId, the token of the agent - shown once - and its name) and what the Programs list and the notice on the PC say: Supporter (shown name) and Server (the
+// server's display name).
+public sealed record PermitResponse(string DeskId, string AgentToken, string Name, string Supporter, string Server);
+
+// POST /api/desk/permit/undo (anonymous - the permit and the agent's token together are the key): the installation failed after the permit was traded; the device is taken away again
+// (204; 404 when there is nothing to undo - unknown, too late (15 minutes), or not this token).
+public sealed record PermitUndoRequest(string? Permit, string? AgentToken);
+
+public static class PermitErrors
+{
+    public const string Invalid = "permit_invalid";
+    public const string SessionEnded = "session_ended";
+    public const string Off = "unattended_off";
+    public const string NotAllowed = "not_allowed";
+    public const string TooManyDevices = "too_many_devices";
+}
 
 // What GET /app/api/desk/groups lists: the groups this person belongs to, for the choice at the registration.
 public sealed record DeskGroupEntry(Guid Id, string Name);
@@ -120,8 +169,85 @@ public static class DeskOps
     // desk.accepted (reason "start") with the mode the session starts in, so that a page that only sees the frames after the acceptance knows it.
     public const string Mode = "desk.mode";
 
+    // ---- step 11 B: "Dauerhaften Zugriff anbieten" (docs/thixdesk-plan.md) ----
+    // viewer -> server (DeskOfferPermanent): in a running, accepted session with a QuickDesk host the supporter offers permanent access. The server checks everything it can know (setting, rights, limit,
+    // the host's feature) and answers the viewer with desk.permanent; only then does it pass the offer on to the host:
+    // server -> host (DeskPermanentOffer): the question for the person at the PC. Nothing happens without their yes.
+    public const string OfferPermanent = "desk.offerPermanent";
+
+    // host -> server (DeskPermanentReply): the person's answer.
+    public const string PermanentReply = "desk.permanentReply";
+
+    // server -> host (DeskPermit): after a yes, the one-time permit for the installer. server -> host (DeskPermanentCancel): the question is void (the supporter left, the time ran out).
+    public const string Permit = "desk.permit";
+    public const string PermanentCancel = "desk.permanentCancel";
+
+    // host -> server (DeskPermitResult): how the installation ended on the PC (cancelled at the question for administrator rights, failed, done).
+    public const string PermitResult = "desk.permitResult";
+
+    // server -> viewer (DeskPermanentState): where the offer is.
+    public const string Permanent = "desk.permanent";
+
+    // server -> the agent of an installed device (event, no session): the device was taken away on the server - an agent that an app set up (DeskManaged) removes itself.
+    public const string Uninstall = "desk.uninstall";
+
     public const string Prefix = "desk.";
 }
+
+// desk.offerPermanent from the viewer: nothing but the session (the session is the one it is in).
+public sealed record DeskOfferPermanent(string Session);
+
+// desk.offerPermanent to the host: who offers (Supporter: the shown name of the account - the server says it, the viewer cannot claim it), which server (its display name), and Offer: the
+// number the answer has to carry (one question at a time per host).
+public sealed record DeskPermanentOffer(string Session, string Offer, string Supporter, string Server);
+
+public sealed record DeskPermanentReply(string Session, string Offer, bool Allow);
+
+public sealed record DeskPermanentCancel(string Session, string Offer);
+
+// desk.permit to the host: the one-time permit (DeskApi.PermitPrefix + 43 characters; 10 minutes, once, for this session, this PC and this supporter), what the installer shows in the Programs list.
+public sealed record DeskPermit(string Session, string Offer, string Permit, int ExpiresIn, string Supporter, string Server);
+
+public sealed record DeskPermitResult(string Session, string Offer, bool Ok, string? Reason = null);
+
+// desk.permanent to the viewer. State: "asked" (the question is on the PC's screen), "granted" (the person said yes; the installation starts), "registered" (the installer traded the permit: the
+// device exists, DeskId says which), "done" (the host reports the agent installed), "declined" (the person said no), "timeout" (nobody answered), "failed" (Reason: "cancelled" - the question for
+// administrator rights was declined -, "install_failed", "session_ended", "permit_invalid"), "refused" (nothing was asked; Reason: DeskPermanentRefusals).
+public sealed record DeskPermanentState(string Session, string State, string? Reason = null, string? DeskId = null);
+
+public static class DeskPermanentStates
+{
+    public const string Asked = "asked";
+    public const string Granted = "granted";
+    public const string Registered = "registered";
+    public const string Done = "done";
+    public const string Declined = "declined";
+    public const string Timeout = "timeout";
+    public const string Failed = "failed";
+    public const string Refused = "refused";
+}
+
+// Why an offer was not even passed on: "off" (the administrator switched it off), "not_supported" (this server takes no devices), "not_a_quickdesk" (not a QuickDesk host: a device needs no
+// offer), "host_unsupported" (an older program that cannot ask), "no_pckey" (no machine id: the permit could not be bound to the PC), "not_allowed" (the supporter's rights do not allow devices),
+// "limit" (the account has as many devices as it may), "pending" (a question is open already), "pause" (the person said no a moment ago: try again later), "too_many" (three offers in this
+// session), "not_accepted" (the session was not accepted yet).
+public static class DeskPermanentRefusals
+{
+    public const string Off = "off";
+    public const string NotSupported = "not_supported";
+    public const string NotAQuickDesk = "not_a_quickdesk";
+    public const string HostUnsupported = "host_unsupported";
+    public const string NoPcKey = "no_pckey";
+    public const string NotAllowed = "not_allowed";
+    public const string Limit = "limit";
+    public const string Pending = "pending";
+    public const string Pause = "pause";
+    public const string TooMany = "too_many";
+    public const string NotAccepted = "not_accepted";
+}
+
+// desk.uninstall to an agent: the device was taken away (Reason "removed").
+public sealed record DeskUninstall(string Reason);
 
 // The viewer's first message. The server adds what the host may trust and the viewer cannot claim: the name of the supporter,
 // the server's name, and whether the supporter made the invitation this host started with (then no password, the question stays).
