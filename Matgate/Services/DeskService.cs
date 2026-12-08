@@ -117,21 +117,20 @@ public sealed class DeskService(
         return registry.SessionsFor(user, servers, agents);
     }
 
-    // An invitation of this user, with the downloads that carry it (the server hands the host program out under them: QuickDeskFiles). Null when the file's name
-    // would be too long for this server's address (the address goes into the name; a longer one is refused here, not when somebody loads it).
-    public InviteResponse? CreateInvite(MatgateUser user, string? note, Uri publicAddress)
+    // An invitation of this user, with the downloads that carry it (the server hands the host program out under them: QuickDeskFiles). No invitation (and nothing kept) when the address cannot go into a file name: not https, or too long (the address goes into the name; it is refused here, not when somebody loads it).
+    public (InviteResponse? Invite, QuickDeskFiles.Problem Problem) CreateInvite(MatgateUser user, string? note, Uri publicAddress)
     {
-        if (!QuickDeskFiles.IsAddressOk(publicAddress) || !QuickDeskFiles.CanName(publicAddress, new string('A', DeskApi.InviteLength)))
+        if (QuickDeskFiles.AddressProblem(publicAddress, new string('A', DeskApi.InviteLength)) is var problem and not QuickDeskFiles.Problem.None)
         {
-            return null;
+            return (null, problem);
         }
 
         var invite = registry.CreateInvite(user.Id, note);
-        return new InviteResponse(
+        return (new InviteResponse(
             invite.Code,
             invite.Note.Length > 0 ? invite.Note : null,
             invite.Expires,
-            QuickDeskFiles.Systems.ToDictionary(system => system, system => $"/desk/quick/{invite.Code}/{system}"));
+            QuickDeskFiles.Systems.ToDictionary(system => system, system => $"/desk/quick/{invite.Code}/{system}")), QuickDeskFiles.Problem.None);
     }
 
     // The invitations of a user that still count, newest first (the page "QuickDesk erstellen").

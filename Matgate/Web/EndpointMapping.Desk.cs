@@ -15,9 +15,9 @@ namespace Matgate.Web;
 //   POST /api/desk/quick                 anonymous    a host asks for an id (ten a minute for an address; a setting of the server)
 //   GET  /api/desk/attach                WebSocket    the host's connection: Bearer mdq_... (QuickDesk) or an agent's token
 //   GET  /app/api/desk/sessions          Bearer mgd_  the hosts this user may see
-//   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name)
+//   POST /app/api/desk/invites           Bearer mgd_  a code for a QuickDesk program (400 address_too_long: the address would not fit in the file's name; 400 address_not_https: it is not an https address)
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host)
-//   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles)
+//   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
 //   GET  /desk/quick, POST /desk/quick   signed in    the page "QuickDesk erstellen": an invitation and its downloads
 public static partial class EndpointMapping
 {
@@ -70,10 +70,20 @@ public static partial class EndpointMapping
 
     // The QuickDesk program, renamed for this server and the invitation (QuickDeskFiles). Anonymous: the person who is to be supported has no account - the invitation's
     // code is what lets them have it (the program itself is public anyway).
-    private static async Task<IResult> DeskQuickDownloadAsync(string invite, string system, HttpContext context, DeskService desk, [FromServices] QuickDeskFiles files, IConfiguration configuration, ILoggerFactory loggers)
+    private static async Task<IResult> DeskQuickDownloadAsync(string invite, string system, HttpContext context, DeskService desk, [FromServices] QuickDeskFiles files, [FromServices] DeskDownloadLimiter limiter, IConfiguration configuration, ILoggerFactory loggers)
     {
         context.Response.Headers.CacheControl = "no-store";
         var log = loggers.CreateLogger("Matgate.Desk");
+
+        // Every request counts, a good code as much as a wrong one, before anything else: the answer must not tell a known invitation from an unknown one to somebody who is
+        // trying codes (DeskDownloadLimiter).
+        if (!limiter.TryAcquire(ClientAddress(context)))
+        {
+            log.LogWarning("Too many QuickDesk downloads from {Address}.", ClientAddress(context));
+            context.Response.Headers.RetryAfter = "60";
+            return Results.Text("Too many requests. Try again in a minute.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status429TooManyRequests);
+        }
+
         if (!desk.QuickDeskAllowed)
         {
             return Results.Text("QuickDesk is switched off on this server.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status403Forbidden);
@@ -92,6 +102,8 @@ public static partial class EndpointMapping
                 return Results.Text("Unknown system. Use windows, macos or macos-x64.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status404NotFound);
             case QuickDeskFiles.Problem.NameTooLong:
                 return Results.Text("This server's address is too long for the name of a QuickDesk file.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
+            case QuickDeskFiles.Problem.NotHttps:
+                return Results.Text("QuickDesk needs the https address of this server (MAT_PUBLIC_URL).", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status400BadRequest);
             case QuickDeskFiles.Problem.NotAvailable:
                 log.LogWarning("QuickDesk for {System} was asked for, but the release is not available (feed {Feed}).", system, QuickDeskFiles.Feed);
                 return Results.Text("QuickDesk is not available on this server right now.", "text/plain", System.Text.Encoding.UTF8, StatusCodes.Status503ServiceUnavailable);
@@ -99,7 +111,10 @@ public static partial class EndpointMapping
 
         var download = result.Download!;
         log.LogInformation("QuickDesk {Version} for {System} handed out as {File} (invitation {Invite}) to {Address}.", download.Version, system, download.FileName, DeskRegistry.NormalizeInvite(invite), ClientAddress(context));
-        return Results.File(download.Bytes, download.ContentType, download.FileName);
+        // The file goes out from the data folder (a Windows file as it is, the Mac zip written renamed on the way): nothing is held in memory.
+        return download.Rename is null
+            ? Results.File(System.IO.Path.GetFullPath(download.Path), download.ContentType, download.FileName)
+            : Results.Stream(output => download.WriteAsync(output, context.RequestAborted), download.ContentType, download.FileName);
     }
 
     private static async Task<IResult> DeskQuickPageAsync(HttpContext context, JsonDataStore store, [FromServices] HtmlViews views, DeskService desk, IConfiguration configuration)
@@ -128,13 +143,17 @@ public static partial class EndpointMapping
         }
 
         var address = DeskPublicAddress(context, configuration);
-        var created = desk.CreateInvite(user, form["note"].ToString(), address);
+        var (created, problem) = desk.CreateInvite(user, form["note"].ToString(), address);
         if (created is null)
         {
             var de = HtmlViews.Language(context) == "de";
-            var error = de
-                ? "Die Adresse dieses Servers ist zu lang für den Namen einer QuickDesk-Datei (oder keine https-Adresse). Stell die öffentliche Adresse kürzer ein (MAT_PUBLIC_URL)."
-                : "This server's address is too long for the name of a QuickDesk file (or not an https address). Use a shorter public address (MAT_PUBLIC_URL).";
+            var error = problem == QuickDeskFiles.Problem.NotHttps
+                ? (de
+                    ? "QuickDesk braucht die https-Adresse dieses Servers. Stell die öffentliche Adresse ein (MAT_PUBLIC_URL), so wie der Kunde sie erreicht."
+                    : "QuickDesk needs the https address of this server. Set the public address (MAT_PUBLIC_URL) the way the customer reaches it.")
+                : de
+                    ? "Die Adresse dieses Servers ist zu lang für den Namen einer QuickDesk-Datei. Stell die öffentliche Adresse kürzer ein (MAT_PUBLIC_URL)."
+                    : "This server's address is too long for the name of a QuickDesk file. Use a shorter public address (MAT_PUBLIC_URL).";
             return Results.Content(views.DeskQuickPage(context, user, address, desk.InvitesOf(user), null, error, desk.QuickDeskAllowed), "text/html");
         }
 
@@ -234,9 +253,9 @@ public static partial class EndpointMapping
             body = null;
         }
 
-        var created = desk.CreateInvite(user, body?.Note, DeskPublicAddress(context, configuration));
+        var (created, problem) = desk.CreateInvite(user, body?.Note, DeskPublicAddress(context, configuration));
         return created is null
-            ? Results.Json(new { error = "address_too_long" }, statusCode: StatusCodes.Status400BadRequest)
+            ? Results.Json(new { error = problem == QuickDeskFiles.Problem.NotHttps ? "address_not_https" : "address_too_long" }, statusCode: StatusCodes.Status400BadRequest)
             : Results.Json(created, DeskApi.Json);
     }
 

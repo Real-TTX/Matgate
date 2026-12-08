@@ -140,6 +140,7 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         builder.Services.AddSingleton<DeskRegistry>();
         builder.Services.AddSingleton<DeskSettingsStore>();
         builder.Services.AddSingleton<DeskQuickLimiter>();
+        builder.Services.AddSingleton<DeskDownloadLimiter>();
         builder.Services.AddSingleton<AgentClientPool>();
         builder.Services.AddSingleton<QuickDeskFiles>();
         builder.Services.AddSingleton<HtmlViews>();
@@ -180,6 +181,77 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         return result.Download!;
     }
 
+    // What a download writes to the response (the Mac zip, renamed on the way).
+    private static async Task<byte[]> Written(QuickDeskFiles.Download download)
+    {
+        using var output = new MemoryStream();
+        await download.WriteAsync(output, CancellationToken.None);
+        return output.ToArray();
+    }
+
+    // The renamed zip of an in-memory zip, written to a stream that cannot seek (as a response is).
+    private static async Task<byte[]> Renamed(byte[] zip, string appName)
+    {
+        var rename = ZipFolderRename.Read(new MemoryStream(zip), appName);
+        using var output = new MemoryStream();
+        await rename.WriteAsync(new MemoryStream(zip), new ForwardOnly(output), CancellationToken.None);
+        return output.ToArray();
+    }
+
+    // "Version made by" of every entry in the central directory: 0 says MS-DOS (unzip then ignores the unix permissions), 3 says unix.
+    private static List<byte> MadeBy(byte[] zip)
+    {
+        var made = new List<byte>();
+        for (var at = 0; at <= zip.Length - 46; at++)
+        {
+            if (zip[at] == 0x50 && zip[at + 1] == 0x4b && zip[at + 2] == 0x01 && zip[at + 3] == 0x02)
+            {
+                made.Add(zip[at + 5]);
+                at += 45 + BitConverter.ToUInt16(zip, at + 28);
+            }
+        }
+
+        return made;
+    }
+
+    private sealed class ForwardOnly(Stream inner) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+    }
+
+    // A zip as a streaming writer makes it (a stream that cannot seek: every entry has a data descriptor), with a big, hard-to-pack entry and a comment-less end.
+    private static byte[] DescriptorZip()
+    {
+        using var output = new MemoryStream();
+        using (var zip = new ZipArchive(new ForwardOnly(output), ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in new[]
+            {
+                ("QuickDesk.app/Contents/MacOS/QuickDesk", RandomNumberGenerator.GetBytes(70_000)),
+                ("QuickDesk.app/Contents/Resources/a.txt", Encoding.UTF8.GetBytes(new string('a', 5000))),
+                ("QuickDesk.app/Contents/Empty", Array.Empty<byte>()),
+                ("Readme.txt", Encoding.UTF8.GetBytes("kept")),
+            })
+            {
+                var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+                entry.ExternalAttributes = 0x81ED << 16;
+                using var stream = entry.Open();
+                stream.Write(content);
+            }
+        }
+
+        return output.ToArray();
+    }
+
     // ---- the name
 
     [Fact]
@@ -214,7 +286,7 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         var download = Ok(await Files().GetAsync(QuickDeskFiles.Windows, new Uri("https://desk.rltx.de"), "K7Q2", CancellationToken.None));
 
         Assert.Equal($"QuickDesk_{PlanCode}.exe", download.FileName);
-        Assert.Equal(_exe, download.Bytes);
+        Assert.Equal(_exe, File.ReadAllBytes(download.Path));
         Assert.Equal("1.2.3", download.Version);
     }
 
@@ -228,7 +300,8 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         Assert.Equal($"QuickDesk_{PlanCode}.zip", download.FileName);
         var app = $"QuickDesk_{PlanCode}.app";
         using var original = new ZipArchive(new MemoryStream(_zip), ZipArchiveMode.Read);
-        using var renamed = new ZipArchive(new MemoryStream(download.Bytes), ZipArchiveMode.Read);
+        var renamedBytes = await Written(download);
+        using var renamed = new ZipArchive(new MemoryStream(renamedBytes), ZipArchiveMode.Read);
         Assert.Equal(original.Entries.Count, renamed.Entries.Count);
         Assert.DoesNotContain(renamed.Entries, entry => entry.FullName.StartsWith("QuickDesk.app", StringComparison.Ordinal) || entry.FullName.Contains("/QuickDesk.app", StringComparison.Ordinal) || entry.FullName.Contains("._QuickDesk.app", StringComparison.Ordinal));
         foreach (var (before, after) in original.Entries.Zip(renamed.Entries))
@@ -261,7 +334,8 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         var server = new Uri("https://desk.rltx.de");
 
         Assert.Equal(QuickDeskFiles.Problem.UnknownSystem, (await Files().GetAsync("linux", server, "K7Q2", CancellationToken.None)).Problem);
-        Assert.Equal(QuickDeskFiles.Problem.NameTooLong, (await Files().GetAsync(QuickDeskFiles.Windows, new Uri("http://desk.example.com"), "K7Q2", CancellationToken.None)).Problem);
+        Assert.Equal(QuickDeskFiles.Problem.NotHttps, (await Files().GetAsync(QuickDeskFiles.Windows, new Uri("http://desk.example.com"), "K7Q2", CancellationToken.None)).Problem);
+        Assert.Equal(QuickDeskFiles.Problem.NameTooLong, (await Files().GetAsync(QuickDeskFiles.Windows, new Uri("https://" + new string('a', 60) + "." + new string('b', 60) + ".example.com/" + new string('c', 60)), "K7Q2", CancellationToken.None)).Problem);
 
         // The file does not match the hash of the manifest: the rolling release moved on between the two - nothing is sent.
         WriteManifest("1.2.4", exeHash: new string('A', 64));
@@ -269,6 +343,77 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
 
         File.Delete(Path.Combine(_release, "quickdesk.json"));
         Assert.Equal(QuickDeskFiles.Problem.NotAvailable, (await Files().GetAsync(QuickDeskFiles.Windows, server, "K7Q2", CancellationToken.None)).Problem);
+    }
+
+    // ---- the Mac zip, renamed on its bytes
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Renaming_copies_the_packed_data_the_made_by_byte_and_the_permissions_as_they_are(bool withDescriptors)
+    {
+        var zip = withDescriptors ? DescriptorZip() : MacZip();
+        var renamed = await Renamed(zip, "QuickDesk_abc.app");
+
+        using var before = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
+        using var after = new ZipArchive(new MemoryStream(renamed), ZipArchiveMode.Read);
+        Assert.Equal(before.Entries.Count, after.Entries.Count);
+        foreach (var (a, b) in before.Entries.Zip(after.Entries))
+        {
+            Assert.Equal(a.FullName.Replace("QuickDesk.app", "QuickDesk_abc.app", StringComparison.Ordinal), b.FullName);
+            Assert.Equal(a.ExternalAttributes, b.ExternalAttributes);
+            Assert.Equal(a.Crc32, b.Crc32);
+            Assert.Equal(a.CompressedLength, b.CompressedLength);
+            Assert.Equal(a.Length, b.Length);
+            using var left = a.Open();
+            using var right = b.Open();
+            using var leftBytes = new MemoryStream();
+            using var rightBytes = new MemoryStream();
+            left.CopyTo(leftBytes);
+            right.CopyTo(rightBytes);
+            Assert.Equal(leftBytes.ToArray(), rightBytes.ToArray());
+        }
+
+        // Not packed again: the size changes by the longer name (twice per renamed entry, local header and central directory), nothing else.
+        var renamedEntries = before.Entries.Count(entry => entry.FullName.Contains("QuickDesk.app", StringComparison.Ordinal));
+        Assert.Equal(zip.Length + (2 * renamedEntries * ("QuickDesk_abc.app".Length - "QuickDesk.app".Length)), renamed.Length);
+
+        // "Made by" says what it said (a zip written on Windows says MS-DOS here, and the unix permissions in the attributes stay what they were).
+        Assert.Equal(MadeBy(zip), MadeBy(renamed));
+    }
+
+    [Fact]
+    public async Task What_unzip_extracts_keeps_the_program_executable()
+    {
+        // The test of the real thing, where an unzip exists (Linux, macOS): a zip written on any system, renamed, unpacked by the tool the customer's Mac uses (Archive Utility
+        // reads the same fields).
+        if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/unzip"))
+        {
+            return;
+        }
+
+        var renamed = await Renamed(DescriptorZip(), "QuickDesk_abc.app");
+        var folder = Path.Combine(_folder, "unzipped");
+        Directory.CreateDirectory(folder);
+        var zipPath = Path.Combine(_folder, "renamed.zip");
+        await File.WriteAllBytesAsync(zipPath, renamed);
+        using (var unzip = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/unzip", ["-q", zipPath, "-d", folder]) { RedirectStandardError = true }))
+        {
+            await unzip!.WaitForExitAsync();
+            Assert.Equal(0, unzip.ExitCode);
+        }
+
+        var program = Path.Combine(folder, "QuickDesk_abc.app", "Contents", "MacOS", "QuickDesk");
+        Assert.True(File.Exists(program));
+        Assert.True(File.GetUnixFileMode(program).HasFlag(UnixFileMode.UserExecute));
+        Assert.False(Directory.Exists(Path.Combine(folder, "QuickDesk.app")));
+    }
+
+    [Fact]
+    public void A_zip_that_cannot_be_renamed_in_is_refused_before_anything_is_sent()
+    {
+        Assert.Throws<InvalidDataException>(() => ZipFolderRename.Read(new MemoryStream("this is no zip at all"u8.ToArray()), "x.app"));
+        Assert.Throws<InvalidDataException>(() => ZipFolderRename.Read(new MemoryStream([]), "x.app"));
     }
 
     // ---- GET /desk/quick/{invite}/{system}
@@ -349,5 +494,38 @@ public sealed class QuickDeskFilesTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
         Assert.Equal("address_too_long", (await refused.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>());
         Assert.Empty(longRegistry.InvitesOf(longAnna.Id));
+    }
+
+    [Fact]
+    public async Task Trying_codes_is_slowed_for_an_address_and_a_good_code_is_turned_away_the_same_way()
+    {
+        var (http, registry, _, anna, _) = await StartAsync();
+        var code = registry.CreateInvite(anna.Id, null).Code;
+
+        for (var count = 0; count < DeskDownloadLimiter.PerMinute; count++)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync($"/desk/quick/ZZ{count:00}/windows")).StatusCode);
+        }
+
+        // Past the limit nothing tells a live invitation from a dead one any more: both get the same answer.
+        var wrong = await http.GetAsync("/desk/quick/ZZZZ/windows");
+        var good = await http.GetAsync($"/desk/quick/{code}/windows");
+        Assert.Equal(HttpStatusCode.TooManyRequests, wrong.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, good.StatusCode);
+        Assert.Equal("60", good.Headers.RetryAfter?.ToString());
+    }
+
+    [Fact]
+    public async Task An_invitation_for_an_address_that_is_not_https_says_so()
+    {
+        var (http, registry, _, anna, devices) = await StartAsync("http://192.168.1.20:7000");
+        var request = new HttpRequestMessage(HttpMethod.Post, DeskApi.InvitesPath) { Content = JsonContent.Create(new InviteRequest("x"), options: DeskApi.Json) };
+        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + Token(devices, anna));
+
+        var refused = await http.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("address_not_https", (await refused.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>());
+        Assert.Empty(registry.InvitesOf(anna.Id));
     }
 }

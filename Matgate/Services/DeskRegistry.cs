@@ -488,6 +488,7 @@ public sealed class DeskQuickLimiter
 
     private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _recent = new(StringComparer.Ordinal);
     private readonly Func<DateTimeOffset> _clock;
+    private readonly int _perMinute;
 
     public DeskQuickLimiter()
         : this(null)
@@ -495,8 +496,14 @@ public sealed class DeskQuickLimiter
     }
 
     public DeskQuickLimiter(Func<DateTimeOffset>? clock)
+        : this(clock, PerMinute)
+    {
+    }
+
+    public DeskQuickLimiter(Func<DateTimeOffset>? clock, int perMinute)
     {
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _perMinute = perMinute;
     }
 
     // True: this one may go on (and counts).
@@ -511,7 +518,7 @@ public sealed class DeskQuickLimiter
                 queue.Dequeue();
             }
 
-            if (queue.Count >= PerMinute)
+            if (queue.Count >= _perMinute)
             {
                 return false;
             }
@@ -536,4 +543,27 @@ public sealed class DeskQuickLimiter
 
         return true;
     }
+}
+
+// GET /desk/quick/{invite}/{system} is open to everybody too, and it tells a known invitation from an unknown one - so every request counts, whatever the code,
+// before anything is looked at: ten a minute for an address (the same number as for POST /api/desk/quick). Without it a stranger could try the four-character
+// codes until one is alive, and with it sign in as that invitation's host (who then shows up for the supporter as the customer).
+public sealed class DeskDownloadLimiter
+{
+    public const int PerMinute = 10;
+
+    private readonly DeskQuickLimiter _limiter;
+
+    public DeskDownloadLimiter()
+        : this(null)
+    {
+    }
+
+    public DeskDownloadLimiter(Func<DateTimeOffset>? clock)
+    {
+        _limiter = new DeskQuickLimiter(clock, PerMinute);
+    }
+
+    // True: this one may go on (and counts).
+    public bool TryAcquire(string address) => _limiter.TryAcquire(address);
 }

@@ -281,9 +281,9 @@ needed). [→ Agent documentation](agent/README.md)
   and loads the program for Windows or the Mac (Apple Silicon, Intel). There is **one** signed QuickDesk per system; the server only hands it out
   *renamed* – `QuickDesk_<code>.exe`, or a zip with `QuickDesk_<code>.app` –, the code being the server's address and the invitation (base64url of
   `{"v":1,"u":"https://desk.example.com","i":"K7Q2"}`), which QuickDesk reads from its own name. `GET /desk/quick/{invitation}/{windows|macos|macos-x64}` is open to
-  whoever has the invitation's code (seven days). The program comes from the release feed `MATGATE_QUICKDESK_URL` (default:
-  `https://github.com/Real-TTX/ThixDesk/releases/download/quickdesk-latest/`; an address, or a folder with `quickdesk.json` and the files), is checked
-  against the manifest (sha256, size), kept in the data folder (`quickdesk/`) and renamed in memory. The server's own address in the name is
+  whoever has the invitation's code (seven days) - **ten requests a minute per address, a good code or a wrong one (429)**, so that nobody can find a live invitation by trying. The program comes from the release feed `MATGATE_QUICKDESK_URL` (default:
+  `https://github.com/Real-TTX/Matgate/releases/download/quickdesk-latest/` - this repository's public release, which ThixDesk's CI fills; an address, or a folder with `quickdesk.json` and the files), is checked
+  against the manifest (sha256, size) once when it is kept in the data folder (`quickdesk/`), and is sent from there; the Mac zip gets its app folder renamed on the way, on the zip's bytes (nothing is unpacked or packed again, nothing is held in memory). The server's own address in the name is
   `MAT_PUBLIC_URL` where it is set, else the address of the request – it must be one the other computer can use (https; a name is shorter than 200 characters).
   Endpoints: GET /app/api/desk/info, POST /api/desk/quick (10 a minute per address), /api/desk/attach,
   GET /app/api/desk/sessions, POST /app/api/desk/invites, /app/api/desk/{id}/screen, GET /desk/quick/{invitation}/{system}; the types are in Mat.Remote.Contracts/Desk.

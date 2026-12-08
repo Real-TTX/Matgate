@@ -12,7 +12,7 @@ namespace Matgate.Services;
 // invitation are in the file's name (QuickDesk_<code>.exe; for the Mac a zip with QuickDesk_<code>.app inside), and QuickDesk reads them from there. Renaming
 // breaks neither an Authenticode signature (SmartScreen's reputation hangs on the hash, which stays the same for every customer) nor the signature of a .app.
 //
-// Where the program comes from is the rolling release "quickdesk-latest" of ThixDesk, as the agent comes from "agent-latest": a manifest (quickdesk.json: version and, per
+// Where the program comes from is the rolling release "quickdesk-latest" of THIS (public) repository, as the agent comes from "agent-latest" (ThixDesk's CI puts it there; the ThixDesk repository is private): a manifest (quickdesk.json: version and, per
 // system, file, sha256 and size) and the files. The files are checked against the manifest, kept in the data folder (quickdesk/) and handed out from there.
 // MATGATE_QUICKDESK_URL names another feed - an address or a folder on this machine (the release's files in it).
 public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFiles> logger)
@@ -31,32 +31,46 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
 
     private const string ManifestName = "quickdesk.json";
 
-    // The folder name inside the Mac zip as ThixDesk's CI makes it.
-    private const string AppName = "QuickDesk.app";
-
     private static readonly TimeSpan ManifestLifetime = TimeSpan.FromSeconds(
         int.TryParse(Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_CACHE_SECONDS"), out var seconds) ? seconds : 1800);
 
     private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
     private (JsonObject? Manifest, DateTimeOffset CheckedAt)? _manifest;
 
     // The release's feed - GitHub's rolling release unless configured (an address, or a folder on this machine).
     public static string Feed => Environment.GetEnvironmentVariable("MATGATE_QUICKDESK_URL") is { Length: > 0 } url
         ? url
-        : "https://github.com/Real-TTX/ThixDesk/releases/download/quickdesk-latest/";
+        : "https://github.com/Real-TTX/Matgate/releases/download/quickdesk-latest/";
 
     private static string CacheFolder => Path.Combine(Environment.GetEnvironmentVariable("MATGATE_DATA_DIR") is { Length: > 0 } data ? data : Path.GetTempPath(), "quickdesk");
 
-    // What a download is: its name and what is in it.
-    public sealed record Download(string FileName, string ContentType, byte[] Bytes, string Version);
+    // What a download is: its name and the file it comes from (in the data folder). A Windows file goes out as it is; for the Mac the zip is written with the app folder
+    // renamed (Rename), straight to the response - nothing is held in memory.
+    public sealed record Download(string FileName, string ContentType, string Path, string Version, ZipFolderRename? Rename)
+    {
+        public async Task WriteAsync(Stream target, CancellationToken cancellationToken)
+        {
+            await using var source = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            if (Rename is null)
+            {
+                await source.CopyToAsync(target, cancellationToken);
+            }
+            else
+            {
+                await Rename.WriteAsync(source, target, cancellationToken);
+            }
+        }
+    }
 
     public enum Problem
     {
         None,
         UnknownSystem,
         NameTooLong,
+        NotHttps,
         NotAvailable,
     }
 
@@ -93,6 +107,10 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
     // Whether an invitation for this server could be given a file name at all (a long address is refused when the invitation is made, not when it is loaded).
     public static bool CanName(Uri server, string invite) => FileName(server, invite, Windows) is not null;
 
+    // Why a server's address cannot go into a QuickDesk file (None: it can): not https (and not this machine), or too long for a file name.
+    public static Problem AddressProblem(Uri server, string invite) =>
+        !IsAddressOk(server) ? Problem.NotHttps : CanName(server, invite) ? Problem.None : Problem.NameTooLong;
+
     // The program for a system, renamed for this server and invitation.
     public async Task<Result> GetAsync(string system, Uri server, string invite, CancellationToken cancellationToken)
     {
@@ -101,11 +119,12 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
             return new Result(null, Problem.UnknownSystem);
         }
 
-        if (!IsAddressOk(server) || FileName(server, invite, system) is not { } fileName)
+        if (AddressProblem(server, invite) is var problem and not Problem.None)
         {
-            return new Result(null, Problem.NameTooLong);
+            return new Result(null, problem);
         }
 
+        var fileName = FileName(server, invite, system)!;
         var package = await PackageAsync(system, cancellationToken);
         if (package is null)
         {
@@ -114,62 +133,21 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
 
         if (system == Windows)
         {
-            return new Result(new Download(fileName, "application/vnd.microsoft.portable-executable", package.Value.Bytes, package.Value.Version), Problem.None);
+            return new Result(new Download(fileName, "application/vnd.microsoft.portable-executable", package.Value.Path, package.Value.Version, null), Problem.None);
         }
 
-        var appName = fileName[..^".zip".Length] + ".app";
-        return new Result(new Download(fileName, "application/zip", RenameApp(package.Value.Bytes, appName), package.Value.Version), Problem.None);
-    }
-
-    // The Mac zip with the app folder under another name: every entry of QuickDesk.app/ (and of the AppleDouble copy under __MACOSX/) moves, nothing else changes - not the
-    // content, not the unix permissions (the program must stay executable), not the dates, not a link. The signature of the app does not depend on the folder's name.
-    public static byte[] RenameApp(byte[] zip, string appName)
-    {
-        using var source = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
-        using var output = new MemoryStream();
-        using (var target = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        // The zip is read now (its central directory), so that one this class cannot rename in is refused before the first byte goes out.
+        try
         {
-            foreach (var entry in source.Entries)
-            {
-                var copy = target.CreateEntry(Renamed(entry.FullName, appName), CompressionLevel.Optimal);
-                copy.LastWriteTime = entry.LastWriteTime;
-                copy.ExternalAttributes = entry.ExternalAttributes;
-                if (entry.FullName.EndsWith('/'))
-                {
-                    continue;
-                }
-
-                using var from = entry.Open();
-                using var to = copy.Open();
-                from.CopyTo(to);
-            }
+            await using var file = File.OpenRead(package.Value.Path);
+            var rename = ZipFolderRename.Read(file, fileName[..^".zip".Length] + ".app");
+            return new Result(new Download(fileName, "application/zip", package.Value.Path, package.Value.Version, rename), Problem.None);
         }
-
-        return output.ToArray();
-    }
-
-    private static string Renamed(string entry, string appName)
-    {
-        var rest = entry;
-        var head = "";
-        if (rest.StartsWith("__MACOSX/", StringComparison.Ordinal))
+        catch (Exception exception) when (exception is InvalidDataException or NotSupportedException or IOException)
         {
-            head = "__MACOSX/";
-            rest = rest["__MACOSX/".Length..];
+            logger.LogWarning("The QuickDesk file for {System} is not a zip that can be renamed in: {Message}", system, exception.Message);
+            return new Result(null, Problem.NotAvailable);
         }
-
-        // "QuickDesk.app/..." and the AppleDouble "._QuickDesk.app"
-        if (rest.StartsWith(AppName, StringComparison.Ordinal) && (rest.Length == AppName.Length || rest[AppName.Length] == '/'))
-        {
-            return head + appName + rest[AppName.Length..];
-        }
-
-        if (rest.StartsWith("._" + AppName, StringComparison.Ordinal) && rest.Length == AppName.Length + 2)
-        {
-            return head + "._" + appName;
-        }
-
-        return entry;
     }
 
     // ---- where the program comes from
@@ -213,8 +191,9 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
     }
 
     // The file of the release for a system, checked against the manifest and kept in the data folder; null when there is none (the release has no such system, cannot be read, or
-    // does not match its manifest).
-    private async Task<(byte[] Bytes, string Version)?> PackageAsync(string system, CancellationToken cancellationToken)
+    // does not match its manifest). The hash is taken once: when the file is written, and again the first time a file found in the folder is used after a start - not
+    // for every download (which would read the whole file each time).
+    private async Task<(string Path, string Version)?> PackageAsync(string system, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -232,12 +211,18 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
 
             Directory.CreateDirectory(CacheFolder);
             var path = Path.Combine(CacheFolder, $"quickdesk-{system}-{new string(version.Where(char.IsAsciiLetterOrDigit).ToArray())}.bin");
-            if (File.Exists(path))
+            if (File.Exists(path) && new FileInfo(path).Length == size)
             {
-                var cached = await File.ReadAllBytesAsync(path, cancellationToken);
-                if (Convert.ToHexString(SHA256.HashData(cached)) == sha256)
+                if (_verified.Contains(path))
                 {
-                    return (cached, version);
+                    return (path, version);
+                }
+
+                await using var kept = File.OpenRead(path);
+                if (Convert.ToHexString(await SHA256.HashDataAsync(kept, cancellationToken)) == sha256)
+                {
+                    _verified.Add(path);
+                    return (path, version);
                 }
             }
 
@@ -260,14 +245,33 @@ public sealed class QuickDeskFiles(IHttpClientFactory http, ILogger<QuickDeskFil
                 return null;
             }
 
-            await File.WriteAllBytesAsync(path, bytes, cancellationToken);
-            // One kept per system.
-            foreach (var old in Directory.GetFiles(CacheFolder, $"quickdesk-{system}-*").Where(candidate => candidate != path))
+            try
             {
-                File.Delete(old);
+                // Written beside and moved into place, so a half-written file is never taken for the real one.
+                var partial = path + ".partial";
+                await File.WriteAllBytesAsync(partial, bytes, cancellationToken);
+                File.Move(partial, path, overwrite: true);
+                _verified.Add(path);
+
+                // One kept per system (one that is just being sent stays until the next time).
+                foreach (var old in Directory.GetFiles(CacheFolder, $"quickdesk-{system}-*").Where(candidate => candidate != path))
+                {
+                    try
+                    {
+                        File.Delete(old);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                }
+            }
+            catch (IOException exception)
+            {
+                logger.LogWarning("QuickDesk for {System} cannot be kept in the data folder: {Message}", system, exception.Message);
+                return null;
             }
 
-            return (bytes, version);
+            return (path, version);
         }
         finally
         {
