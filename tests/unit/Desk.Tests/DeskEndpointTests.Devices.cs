@@ -370,4 +370,20 @@ public sealed partial class DeskEndpointTests
         using var last = (await AttachDeviceAsync(again, "PC")).Socket;
         Assert.Single(await WaitForSessionsAsync(bernd));
     }
+
+    [Fact]
+    public async Task The_install_id_tells_two_computers_of_the_same_name_apart_and_comes_back_in_the_list()
+    {
+        var anna = Token(_anna);
+
+        var first = await RegisterDeviceAsync(anna, new DeviceRequest("MacBook-Pro", "macos", null, null, null, " AB12-cd34 ef "));
+        var second = await RegisterDeviceAsync(anna, new DeviceRequest("MacBook-Pro", "macos", null, null, null, new string('f', 100)));
+        var plain = await RegisterDeviceAsync(anna, new DeviceRequest("MacBook-Pro", "macos", null, null, null));
+        Assert.All(new[] { first, second, plain }, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+
+        var devices = await DevicesAsync(anna);
+        Assert.Equal(3, devices.Length);
+        Assert.Equal([new string('f', 64), "ab12cd34ef", null], devices.Select(device => device.InstallId).OrderByDescending(id => id?.Length ?? -1).ThenBy(id => id));
+        Assert.Equal("ab12cd34ef", (await _store.GetServersAsync()).Single(server => server.DeskInstallId.Length == 10).DeskInstallId);
+    }
 }

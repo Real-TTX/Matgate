@@ -192,6 +192,7 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                 existing.Password = token;
                 existing.Name = request.Name;
                 existing.DeskRegisteredOs = request.Os;
+                existing.DeskInstallId = request.InstallId;
                 existing.OwnerUserId = group is null ? person.Id : null;
                 existing.Notes = NoteOf(person, group);
                 existing.UpdatedAt = DateTimeOffset.UtcNow;
@@ -217,6 +218,7 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
                 OwnerUserId = group is null ? person.Id : null,
                 DeskRegisteredById = person.Id,
                 DeskRegisteredOs = request.Os,
+                DeskInstallId = request.InstallId,
                 Notes = NoteOf(person, group),
             };
             servers.Add(device);
@@ -259,7 +261,7 @@ public sealed class MatgateDeskDirectory(JsonDataStore store, AgentClientPool ag
         var devices = new List<DeskOwnDevice>();
         foreach (var server in servers)
         {
-            devices.Add(new DeskOwnDevice(server.Id, server.Name, server.DeskRegisteredOs, agents.IsAttached(server.Id), await GroupNameOfAsync(server.Id, cancellationToken)));
+            devices.Add(new DeskOwnDevice(server.Id, server.Name, server.DeskRegisteredOs, agents.IsAttached(server.Id), await GroupNameOfAsync(server.Id, cancellationToken), server.DeskInstallId));
         }
 
         return devices;

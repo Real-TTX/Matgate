@@ -140,6 +140,9 @@ public sealed class ServerEndpoint
     // The operating system the app said it is installed on ("windows", "macos"), for the person's list of devices.
     public string DeskRegisteredOs { get; set; } = "";
 
+    // What tells the computer from another one of the same name (the app sends a hash of the machine's id): the app finds its own device again by it.
+    public string DeskInstallId { get; set; } = "";
+
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 

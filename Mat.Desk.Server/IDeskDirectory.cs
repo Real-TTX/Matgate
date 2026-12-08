@@ -71,7 +71,7 @@ public sealed record DeskGroup(Guid Id, string Name);
 
 // What the person asked to register. Name and Os are cleaned by the library. GroupId: for this group (the person must be a member); ReplaceKey: the key of the person's own
 // device that gets a new token (DeskDeviceRegistration.Key of the first time).
-public sealed record DeskDeviceRequest(string Name, string Os, Guid? GroupId, Guid? ReplaceKey);
+public sealed record DeskDeviceRequest(string Name, string Os, Guid? GroupId, Guid? ReplaceKey, string InstallId = "");
 
 public enum DeskDeviceRegistrationOutcome
 {
@@ -94,7 +94,7 @@ public enum DeskDeviceRegistrationOutcome
 public sealed record DeskDeviceRegistration(DeskDeviceRegistrationOutcome Outcome, Guid Key = default, string Token = "", string Name = "", string? GroupName = null);
 
 // A device the person registered, for their list. Online: its agent is connected right now.
-public sealed record DeskOwnDevice(Guid Key, string Name, string Os, bool Online, string? GroupName);
+public sealed record DeskOwnDevice(Guid Key, string Name, string Os, bool Online, string? GroupName, string InstallId = "");
 
 public static class DeskDeviceLimits
 {

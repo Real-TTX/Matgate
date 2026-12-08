@@ -204,7 +204,8 @@ public sealed class DeskService(
         }
 
         var os = new string((request.Os ?? "").Where(char.IsAsciiLetterOrDigit).Take(16).ToArray()).ToLowerInvariant();
-        var registration = await directory.RegisterDeviceAsync(person, new DeskDeviceRequest(name, os, request.GroupId, replace), cancellationToken);
+        var installId = new string((request.InstallId ?? "").Where(char.IsAsciiLetterOrDigit).Take(64).ToArray()).ToLowerInvariant();
+        var registration = await directory.RegisterDeviceAsync(person, new DeskDeviceRequest(name, os, request.GroupId, replace, installId), cancellationToken);
         switch (registration.Outcome)
         {
             case DeskDeviceRegistrationOutcome.TooMany:
@@ -246,7 +247,8 @@ public sealed class DeskService(
                 device.Os,
                 device.Online,
                 device.GroupName is null ? DeviceAssignment.User : DeviceAssignment.Group,
-                device.GroupName))
+                device.GroupName,
+                device.InstallId.Length == 0 ? null : device.InstallId))
             .ToList();
     }
 
