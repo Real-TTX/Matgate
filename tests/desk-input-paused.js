@@ -175,6 +175,26 @@ const readFrame = buffer => {
     await s.context.close();
   }
 
+  // ---- full screen: the note sits below the bar that comes down, never over it ------------------------------------------
+  {
+    const s = await open("control", null);
+    await s.permanent("asked");
+    const geometry = () => s.page.evaluate(() => {
+      const note = document.getElementById("desk-paused").getBoundingClientRect();
+      const bar = document.querySelector(".bar").getBoundingClientRect();
+      return { noteTop: note.top, barBottom: bar.bottom };
+    });
+    await s.page.evaluate(() => { document.body.classList.add("fs"); document.querySelector(".bar").classList.add("show"); });
+    await sleep(500);
+    let g = await geometry();
+    check("full screen with the bar down: the note is below the bar", g.noteTop >= g.barBottom, true);
+    await s.page.evaluate(() => document.querySelector(".bar").classList.remove("show"));
+    await sleep(500);
+    g = await geometry();
+    check("full screen with the bar away: the note is at the top again", g.noteTop < 20, true);
+    await s.context.close();
+  }
+
   // ---- German page -------------------------------------------------------------------------------------------------
   {
     const s = await open("control", { permPaused: GERMAN });

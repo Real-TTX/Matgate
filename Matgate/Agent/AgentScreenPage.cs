@@ -29,7 +29,9 @@ public static class AgentScreenPage
             button.desk-permanent { border-color: #9333ea; color: #d2b0f7; flex: 0 0 auto; }
             button.desk-permanent[disabled] { cursor: default; opacity: .7; }
             /* Step 11 B: while the customer is asked about permanent access the host drops all input of the viewer - said on the picture, and the pointer shows it. */
-            .desk-paused { background: rgba(147, 51, 234, .88); border-radius: 999px; color: #fff; font-weight: 600; left: 50%; max-width: calc(100% - 32px); padding: 6px 16px; pointer-events: none; position: absolute; text-align: center; top: 12px; transform: translateX(-50%); z-index: 6; }
+            .desk-paused { background: rgba(147, 51, 234, .88); border-radius: 999px; color: #fff; font-weight: 600; left: 50%; max-width: calc(100% - 32px); padding: 6px 16px; pointer-events: none; position: absolute; text-align: center; top: 12px; transform: translateX(-50%); z-index: 5; }
+            /* In full screen the bar comes down over the top edge: the note moves below it, and (z-index 5 against the bar's 6) never covers it. */
+            body.fs .bar.show ~ #stage .desk-paused { top: 48px; }
             body.input-paused canvas#screen { cursor: not-allowed !important; }
             .stats { color: #8fa39a; flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
             button, select { background: #1b2420; border: 1px solid #33413a; border-radius: 6px; color: inherit; cursor: pointer; font: inherit; min-height: 28px; padding: 2px 8px; }
@@ -888,7 +890,7 @@ public static class AgentScreenPage
                 socket.onclose = () => {
                     statsLine.textContent = '';
                     releaseAll();
-                    // A new connection hears of an offer that is still open (or not): the pause does not outlive its socket.
+                    // The pause ends with its socket. A new connection is told nothing of an installation that still runs (the server does not repeat the state), so the page cannot say it any more - the host goes on holding the input (a known limit).
                     permanentBusy = false;
                     setInputPaused(false);
                     showPermanent();
