@@ -92,8 +92,9 @@ public static class OverlayLayout
         return screens.FirstOrDefault(screen => screen.Primary) ?? screens[0];
     }
 
-    // Every window of the notice: the frame's four edges and the bar on the monitor that is shown, a hint on each other one (`hints` false: none).
-    public static IReadOnlyList<OverlayPiece> Plan(IReadOnlyList<OverlayScreen> screens, OverlayRect? captured, bool hints = true)
+    // Every window of the notice: the frame's four edges and the bar on the monitor that is shown, a hint on each other one (`hints` false: none). `barWidth`/`barHeight`: the bar's
+    // wanted size in device-independent pixels (a program with a larger bar - ThixDesk's 900 x 58 - passes its own); the caps of Bar apply all the same.
+    public static IReadOnlyList<OverlayPiece> Plan(IReadOnlyList<OverlayScreen> screens, OverlayRect? captured, bool hints = true, double barWidth = BarWidth, double barHeight = BarHeight)
     {
         var shown = Shown(screens, captured);
         if (shown is null)
@@ -109,7 +110,7 @@ public static class OverlayLayout
             new(OverlayPart.Bottom, new OverlayRect(bounds.X, bounds.Bottom - thickness, bounds.Width, thickness), shown.Scaling),
             new(OverlayPart.Left, new OverlayRect(bounds.X, bounds.Y + thickness, thickness, Math.Max(1, bounds.Height - (2 * thickness))), shown.Scaling),
             new(OverlayPart.Right, new OverlayRect(bounds.Right - thickness, bounds.Y + thickness, thickness, Math.Max(1, bounds.Height - (2 * thickness))), shown.Scaling),
-            new(OverlayPart.Bar, Bar(bounds, shown.Scaling), shown.Scaling),
+            new(OverlayPart.Bar, Bar(bounds, shown.Scaling, barWidth, barHeight), shown.Scaling),
         };
         if (hints)
         {

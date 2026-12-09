@@ -105,6 +105,39 @@ public sealed class ScreenRulesTests
         }
     }
 
+    [Fact]
+    public void A_service_that_starts_with_a_marker_left_starts_a_helper_at_once_to_put_it_back()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "matgate-marker-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var marker = new DisplayChangeMarker(folder);
+            var started = 0;
+
+            // Nothing left (no folder yet, then an empty one): no helper - the screen stays lazy until somebody looks.
+            Assert.False(LeftoverRestore.AtServiceStart(marker, (_, _) => false, () => started++));
+            Directory.CreateDirectory(folder);
+            Assert.False(LeftoverRestore.AtServiceStart(marker, (_, _) => false, () => started++));
+
+            // The helper that changed a monitor still runs (it is the same process): nothing to do either.
+            marker.Write(new DisplayChangeMarker.Entry(4711, 99, true, [new(@"\\.\DISPLAY1", 2560, 1440, 32, 144, 0, 0)]));
+            Assert.False(LeftoverRestore.AtServiceStart(marker, (process, when) => process == 4711 && when == 99, () => started++));
+            Assert.Equal(0, started);
+
+            // It was ended hard (the update): one helper is started, without a viewer; the marker stays for that helper, which puts the monitors back and takes it away.
+            Assert.True(LeftoverRestore.AtServiceStart(marker, (_, _) => false, () => started++));
+            Assert.Equal(1, started);
+            Assert.Single(marker.Leftovers((_, _) => false));
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
     // ---- the viewer's own window ---------------------------------------------------------------------------------------------------------------
 
     private static readonly MonitorInfo[] ThreeMonitors =
@@ -161,6 +194,11 @@ public sealed class ScreenRulesTests
         Assert.Equal(new[] { 1, 0, 2 }, MonitorOrder.PrimaryFirst([false, true, false]));
         Assert.Equal(new[] { 0, 1, 2 }, MonitorOrder.PrimaryFirst([true, false, false]));
         Assert.Equal(new[] { 0, 1 }, MonitorOrder.PrimaryFirst([false, false]));
+
+        // The list in the order of the index: the primary first (as on X11 and macOS), whichever output of which graphics card it is.
+        Assert.Equal(new[] { 1, 0, 2 }, MonitorOrder.ByIndex(MonitorOrder.PrimaryFirst([false, true, false])));
+        Assert.Equal(new[] { 2, 0, 1 }, MonitorOrder.ByIndex(MonitorOrder.PrimaryFirst([false, false, true])));
+        Assert.Equal(new[] { 0, 1 }, MonitorOrder.ByIndex(MonitorOrder.PrimaryFirst([true, false])));
 
         // The viewer is on the primary: the first other one; on another one: the primary.
         Assert.Equal(1, SelfView.Elsewhere(ThreeMonitors, 0));
@@ -230,6 +268,37 @@ public sealed class ScreenRulesTests
         Assert.Null(SessionChoice.Pick(-1, false, []));
     }
 
+    [Fact]
+    public void A_helper_at_the_console_is_not_misplaced_while_the_console_switches()
+    {
+        SessionCandidate[] oneRdp = [new(1, true, false, true), new(3, true, true, true)];
+
+        // Somebody at the console, the helper there: where it belongs.
+        Assert.False(SessionChoice.Misplaced(1, SessionChoice.Pick(1, true, oneRdp), 1));
+
+        // For a moment no console session (a switch): Pick would name the remote one - the helper at the console stays all the same.
+        Assert.False(SessionChoice.Misplaced(-1, SessionChoice.Pick(-1, false, oneRdp), 1));
+
+        // Nobody at the console any more (signed out), the one remote session in use: the helper moves there.
+        Assert.True(SessionChoice.Misplaced(1, SessionChoice.Pick(1, false, oneRdp), 1));
+
+        // Nothing to pick: stays.
+        Assert.False(SessionChoice.Misplaced(1, null, 1));
+    }
+
+    // ---- the tray the notice lives in -----------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void The_helper_knocks_at_the_tray_of_the_person_signed_in_not_at_one_of_its_own_account()
+    {
+        // MatSingleInstance's names: "<product>.ShowWindow.<Environment.UserName>" - the account without its domain, odd characters as '_'.
+        Assert.Equal("MatgateAgentTray.ShowWindow.Anna", Matgate.Agent.Desk.DeskNoticeKeeper.TrayPipe(@"PC-ANNA\Anna"));
+        Assert.Equal("MatgateAgentTray.ShowWindow.Anna_B_", Matgate.Agent.Desk.DeskNoticeKeeper.TrayPipe(@"FIRMA\Anna B."));
+        Assert.Equal("MatgateAgentTray.ShowWindow.max-m_1", Matgate.Agent.Desk.DeskNoticeKeeper.TrayPipe("max-m_1"));
+        // SYSTEM's own would be this - never the person's.
+        Assert.NotEqual(Matgate.Agent.Desk.DeskNoticeKeeper.TrayPipe(@"NT AUTHORITY\SYSTEM"), Matgate.Agent.Desk.DeskNoticeKeeper.TrayPipe(@"PC-ANNA\Anna"));
+    }
+
     // ---- the notice on the PC ------------------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -260,6 +329,9 @@ public sealed class ScreenRulesTests
 
         // No hints when asked for none.
         Assert.Equal(5, OverlayLayout.Plan(screens, null, hints: false).Count);
+
+        // A program with a larger bar (ThixDesk's 900 x 58) gets it from Plan, within the same caps.
+        Assert.Equal(new OverlayRect(-1920 + ((1920 - 768) / 2), 6, 768, 58), OverlayLayout.Plan(screens, new OverlayRect(-1920, 0, 1920, 1080), barWidth: 900, barHeight: 58).Single(piece => piece.Part == OverlayPart.Bar).Area);
     }
 
     [Fact]

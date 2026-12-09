@@ -89,7 +89,10 @@ there (it only shows one when opened on its own, outside Matgate).
   places and applies them at once, so the others stay where they are. The change is temporary: when the viewer
   leaves - however it leaves (socket gone, another viewer, an update, the program ending) - the monitor gets
   its own mode back; a process that could not (killed, crashed) leaves `display-changed-<pid>.json` and the
-  next one puts it back. Every change and every putting back is in the agent's log.
+  next one puts it back - the service, when it starts with such a file left, starts a screen helper at once just
+  for that (an update ends the helper hard). Every change and every putting back is in the agent's log. A size
+  goes out as the person's (`fitUser`) only when the browser window itself was resized or moved to another
+  screen; a picture area that changed by itself (a bar, the keyboard) is left to the agent's guard.
 - **The viewer at the PC it shows:** the page puts a random mark into its window title; the agent finds that
   window on its desktop (at once and every 3 s) and says so (`screen.self`). The page then sends no input and
   says why until the person clicks "Trotzdem steuern", "auto" changes nothing for the rest of the session, and
@@ -111,8 +114,9 @@ there (it only shows one when opened on its own, outside Matgate).
   files land in the folder that is open on the machine. Text and pictures copied on the machine land on
   this device's clipboard; files copied there are offered for download (a browser cannot put files on a
   clipboard).
-- **Several monitors:** the primary monitor unless one is chosen; a choice in the bar with a "next monitor"
-  button and Ctrl+Alt+Shift+→/←; the list follows when a monitor comes, goes or changes (`screen.monitors`).
+- **Several monitors:** the primary monitor unless one is chosen (the list comes primary-first); a choice in the
+  bar with a "next monitor" button and Ctrl+Alt+Shift+→/←; the list follows when a monitor comes, goes or
+  changes (`screen.monitors`).
   Moves carry the picture size they were computed for (`w`/`h`), so they land right after a change of
   resolution too.
 - **Windows:** a list of the machine's windows in the bar (what Alt+Tab offers there) - picking one brings it

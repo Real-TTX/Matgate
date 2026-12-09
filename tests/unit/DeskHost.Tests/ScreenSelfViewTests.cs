@@ -169,6 +169,40 @@ public sealed class ScreenSelfViewTests
     }
 
     [Fact]
+    public async Task The_host_app_is_told_which_monitor_is_shown_and_when_that_changes()
+    {
+        const string session = "viewed-monitor-session-1";
+        var screen = new ScreenPlugin(new AgentCoreConfig());
+        // DeskHost passes it on (ThixDesk's and QuickDesk's notice goes around that monitor): its own Changed, its own ViewedMonitor.
+        var host = new Matgate.Agent.Desk.DeskHost(new Matgate.Agent.Desk.DeskHostOptions { Server = new Uri("http://127.0.0.1:1"), Confirm = _ => Task.FromResult(false), Screen = screen });
+        var changes = 0;
+        host.Changed += () => Interlocked.Increment(ref changes);
+        var log = new FrameLog();
+        try
+        {
+            Assert.Null(host.ViewedMonitor);
+            await screen.OpenAsync(Open(session, new JsonObject { ["resolution"] = "native" }), log.SendAsync);
+            await log.WaitFor(() => host.ViewedMonitor is { Name: "TEST1" }, "the primary monitor shown");
+            Assert.Equal((0, 0, 1280, 720), (host.ViewedMonitor!.Value.Left, host.ViewedMonitor.Value.Top, host.ViewedMonitor.Value.Width, host.ViewedMonitor.Value.Height));
+            Assert.True(Volatile.Read(ref changes) >= 1);
+
+            // The viewer switches to the other monitor: told, with its place.
+            var before = Volatile.Read(ref changes);
+            screen.Event(Evt(session, "screen.config", new JsonObject { ["monitor"] = 1 }));
+            await log.WaitFor(() => host.ViewedMonitor is { Name: "TEST2" }, "the second monitor shown");
+            Assert.Equal(1280, host.ViewedMonitor!.Value.Left);
+            Assert.True(Volatile.Read(ref changes) > before);
+        }
+        finally
+        {
+            screen.Event(Evt(session, "screen.close", new JsonObject()));
+        }
+
+        // Nobody looks any more: nothing shown.
+        await new FrameLog().WaitFor(() => host.ViewedMonitor is null, "nothing shown");
+    }
+
+    [Fact]
     public async Task Without_a_monitor_asked_for_the_primary_one_is_shown()
     {
         const string session = "primary-session-1";

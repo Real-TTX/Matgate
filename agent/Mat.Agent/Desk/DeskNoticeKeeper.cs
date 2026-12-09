@@ -9,6 +9,21 @@ public sealed class DeskNoticeKeeper
     // The argument a probe sends to a running tray: it ignores it (a second start of the program shows its Info window instead).
     public const string Ensure = "ensure";
 
+    // The tray's start by the helper ("tray --ensure"): when a tray runs already after all, the new one knocks with Ensure, not with "info" - no Info window pops up on the PC.
+    public const string EnsureArgument = "--ensure";
+
+    // The product name of the tray's single instance (MatDesktop's MatSingleInstance).
+    public const string TrayProduct = "MatgateAgentTray";
+
+    // The pipe a running tray of `account` listens on - MatSingleInstance's name "<product>.ShowWindow.<user>", the user as Environment.UserName gives it in the tray: the account name
+    // without its domain ("PC\Anna" -> "Anna"), every character but letters, digits, '-' and '_' made '_'. The screen helper of a service runs as SYSTEM: its own MatSingleInstance
+    // would knock at SYSTEM's pipe, never at the tray of the person who is signed in - and start another one every 20 s.
+    public static string TrayPipe(string account)
+    {
+        var user = account[(account.LastIndexOf('\\') + 1)..];
+        return $"{TrayProduct}.ShowWindow.{new string(user.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray())}";
+    }
+
     private readonly TimeSpan _pause;
     private long _lastStart;
 

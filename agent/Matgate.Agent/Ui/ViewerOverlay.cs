@@ -32,6 +32,8 @@ internal sealed class ViewerOverlay
     private IDisposable? _watch;
     private TextBlock? _text;
     private TextBlock? _detail;
+    // The words on the hints of the other monitors: they change with the bar's (watching -> steering and back).
+    private readonly List<TextBlock> _hints = [];
     private bool _hiding;
     private string _fingerprint = "";
     private OverlayRect? _captured;
@@ -60,6 +62,9 @@ internal sealed class ViewerOverlay
     public string? BarText => _text?.Text;
 
     public string? DetailText => _detail?.Text;
+
+    // The words of every hint on the other monitors (tests).
+    public IReadOnlyList<string?> HintTexts => _hints.Select(hint => hint.Text).ToList();
 
     // "Anna sieht diesen PC" / "Anna steuert diesen PC"; without a name "Jemand ...".
     public static string Describe(string? viewer, bool controls)
@@ -109,6 +114,11 @@ internal sealed class ViewerOverlay
             _text!.Text = text;
             _detail!.Text = detail ?? "";
             _detail.IsVisible = detail is not null;
+            foreach (var hint in _hints)
+            {
+                hint.Text = text;
+            }
+
             _shownText = (text, detail);
             return;
         }
@@ -174,6 +184,7 @@ internal sealed class ViewerOverlay
         _windows.Clear();
         _text = null;
         _detail = null;
+        _hints.Clear();
         _settle.Stop();
         _watch?.Dispose();
         _watch = null;
@@ -291,10 +302,12 @@ internal sealed class ViewerOverlay
     private void AddHint(OverlayPiece piece, string text)
     {
         var window = NewOverlayWindow(piece);
+        var words = new TextBlock { Text = text, FontSize = 11, Foreground = OnRed, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        _hints.Add(words);
         window.Content = new Border
         {
             Padding = new Thickness(8, 0),
-            Child = new TextBlock { Text = text, FontSize = 11, Foreground = OnRed, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center },
+            Child = words,
         };
         window.Show();
     }

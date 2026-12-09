@@ -104,6 +104,7 @@ public sealed class DeskHost
     private string? _token;
     private TimeSpan _idleLifetime = TimeSpan.FromMinutes(2);
     private DateTimeOffset _lastOnline;
+    private readonly IAgentScreen _screen;
 
     public DeskHost(DeskHostOptions options)
     {
@@ -113,6 +114,9 @@ public sealed class DeskHost
         _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword) { ControlRequestTimeout = options.ControlRequestTimeout, ControlRefusedPause = options.ControlRefusedPause };
         _handshake.Changed += () => Changed?.Invoke();
         var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
+        _screen = screen;
+        // The notice on the PC (the program's frame and bar) goes around the monitor shown: Changed when that changes.
+        screen.ViewedMonitorChanged += () => Changed?.Invoke();
         Policy = new DeskPolicy(options.AllowClipboard, options.AllowFiles, options.AllowAudio);
         if (options is { ConfirmPermanent: { } confirmPermanent, InstallPermanent: { } installPermanent })
         {
@@ -132,8 +136,12 @@ public sealed class DeskHost
     // A viewer used the clipboard or the sound, or sent a file (any thread). The host shows it to the person; nothing of it happens unnoticed.
     public event Action<DeskNotice>? Notice;
 
-    // The state, the ID or the password changed.
+    // The state, the ID or the password changed - or the monitor the viewer sees (ViewedMonitor).
     public event Action? Changed;
+
+    // The monitor the viewer sees right now (device name and place on the desktop, in physical pixels; Overlay.OverlayLayout takes it as `captured`); null while nobody looks or
+    // before the first picture. Changed is raised when it changes - the host lays its notice out again then.
+    public (string Name, int Left, int Top, int Width, int Height)? ViewedMonitor => _screen.ViewedMonitor;
 
     public DeskState State { get; private set; } = DeskState.Starting;
 

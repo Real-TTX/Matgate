@@ -43,6 +43,15 @@ public sealed class ScreenPlugin : IAgentScreen
         if (_helper)
         {
             _host = new HostLink("screen", StartHelper, null, OnHelperEvent, OnHelperExit);
+#if AGENT_WINDOWS
+            if (!TestMode && config.Screen && Interlocked.Exchange(ref _leftoversChecked, 1) == 0)
+            {
+                // The service starts (after an update, which ends the helper hard; after a restart): a helper that was ended while it had changed the resolution left its marker.
+                // One is started at once, only for that - it puts the monitors back as it starts (RestoreLeftovers, in the session whose monitors they are) - instead of when
+                // somebody looks next (a change of one of several monitors is even in the registry and would outlive a restart).
+                LeftoverRestore.AtServiceStart(WindowsDisplay.Marker, WindowsDisplay.Alive, () => _ = StartForLeftoversAsync());
+            }
+#endif
         }
 #if AGENT_WINDOWS
         else if (!TestMode && config.Screen && Interlocked.Exchange(ref _leftoversChecked, 1) == 0)
@@ -58,9 +67,13 @@ public sealed class ScreenPlugin : IAgentScreen
     public (string Name, int Left, int Top, int Width, int Height)? ViewedMonitor =>
         IsViewed && _shown is { } shown ? (shown.Name, shown.Left, shown.Top, shown.Width, shown.Height) : null;
 
+    // ViewedMonitor changed: another monitor is shown, the one shown changed its size or place, or nothing is shown any more (any thread). The notice on the PC is laid out again.
+    public event Action? ViewedMonitorChanged;
+
     // What a session sends, looked at on the way: which monitor it shows.
     private void Observe(AgentFrame frame)
     {
+        var before = _shown;
         if (frame.Op == "screen.monitor" && frame.Data is { } data)
         {
             _shown = new ShownMonitor(frame.Text("monitorName") ?? "", data["monitorLeft"]?.GetValue<int>() ?? 0, data["monitorTop"]?.GetValue<int>() ?? 0,
@@ -69,6 +82,11 @@ public sealed class ScreenPlugin : IAgentScreen
         else if (frame.Op == "screen.ended")
         {
             _shown = null;
+        }
+
+        if (_shown != before)
+        {
+            ViewedMonitorChanged?.Invoke();
         }
     }
 
@@ -446,6 +464,21 @@ public sealed class ScreenPlugin : IAgentScreen
     // ---- through the helper ------------------------------------------------------------------------------
 
     private static Process StartHelper(string arguments) => ScreenPlatform.Current.StartHelper(arguments);
+
+#if AGENT_WINDOWS
+    private async Task StartForLeftoversAsync()
+    {
+        try
+        {
+            AgentLog.Write("Screen: a resolution changed by an earlier helper is still set - a helper is started to put it back.");
+            await _host!.EnsureStartedAsync();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            AgentLog.Write("Screen: the helper that puts the resolution back could not be started - " + exception.Message);
+        }
+    }
+#endif
 
     private async Task<JsonObject> OpenInHelperAsync(Viewer viewer)
     {

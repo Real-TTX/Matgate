@@ -78,6 +78,25 @@ internal static class SessionNative
 
     public static void CloseToken(IntPtr token) => CloseHandle(token);
 
+    // The account signed in to this session ("PC\Anna"), or null at the sign-in screen.
+    public static string? AccountOf(int session)
+    {
+        if (UserToken(session) is not { } token)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var identity = new WindowsIdentity(token);
+            return identity.Name;
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+    }
+
     // Whether somebody is signed in to the session (a service can ask: it has SeTcbPrivilege).
     public static bool HasUser(int session)
     {

@@ -144,7 +144,8 @@ internal sealed class WindowsScreenPlatform : ScreenPlatform
     }
 
     public override bool HelperMisplaced() =>
-        SessionNative.IsLocalSystem && SessionNative.ScreenSession() is { } choice && choice.Session != SessionNative.CurrentSession;
+        SessionNative.IsLocalSystem && SessionNative.ConsoleSession() is var console and >= 0
+        && SessionChoice.Misplaced(console, SessionNative.ScreenSession(), SessionNative.CurrentSession);
 
     public override (int Id, string Kind)? ShownSession => (SessionNative.CurrentSession,
         SessionNative.IsRemote(SessionNative.CurrentSession) ? Mat.Remote.Contracts.Desk.ScreenFrames.SessionRdp : Mat.Remote.Contracts.Desk.ScreenFrames.SessionConsole);

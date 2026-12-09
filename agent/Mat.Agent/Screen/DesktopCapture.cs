@@ -81,7 +81,8 @@ public sealed unsafe class DesktopCapture : IScreenSource
     }
 
     // Every output attached to the desktop, in a stable order - the primary monitor (the one at 0,0) first, so that monitor 0 is the primary whichever graphics card lists it
-    // (a viewer or a server that knows nothing of the primary asks for 0), then the others as the graphics cards list them; `visit` returns true to stop.
+    // (a viewer or a server that knows nothing of the primary asks for 0), then the others as the graphics cards list them; `visit` returns true to stop. Visited in the order of
+    // their index, so the list (Monitors) is primary-first as on X11 and macOS - a viewer that takes the first entry for the primary, and the picker's order, are right.
     private static void Walk(Func<IDXGIAdapter1, IDXGIOutput, MonitorInfo, bool> visit)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
@@ -105,7 +106,7 @@ public sealed unsafe class DesktopCapture : IScreenSource
         }
 
         var indices = MonitorOrder.PrimaryFirst(order.Select(entry => entry.Primary).ToList());
-        for (var i = 0; i < order.Count; i++)
+        foreach (var i in MonitorOrder.ByIndex(indices))
         {
             if (!factory.EnumAdapters1(order[i].Adapter, out var adapter).Success)
             {
@@ -384,6 +385,10 @@ public static class MonitorOrder
 
         return indices;
     }
+
+    // The positions of a list in the order of their index (PrimaryFirst's result): where to go first, second, ...
+    public static IReadOnlyList<int> ByIndex(IReadOnlyList<int> indices) =>
+        Enumerable.Range(0, indices.Count).OrderBy(position => indices[position]).ToList();
 }
 
 public static class PointerSpot

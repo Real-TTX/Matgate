@@ -27,4 +27,8 @@ public static class SessionChoice
 
         return console >= 0 ? new Choice(console, false) : null;
     }
+
+    // Whether a helper that runs in `current` is in the wrong session (it ends, and the agent starts one where `choice` says). Never while there is no console session: that is
+    // a moment during a switch (signing in or out, the console taken over), in which Pick would name the one remote session - the helper at the console would end for nothing.
+    public static bool Misplaced(int console, Choice? choice, int current) => console >= 0 && choice is { } wanted && wanted.Session != current;
 }

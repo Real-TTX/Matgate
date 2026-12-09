@@ -2,12 +2,14 @@
 // Auflösung, Monitore":
 //   - an agent's PC keeps its resolution unless the person chooses otherwise: the default is "native" ("An Fenster anpassen" only scales the picture), "auto" ("Auflösung des PCs
 //     anpassen") is a choice of its own, and a stored "auto" from before (the old default, under the old key) is no choice; a remote desktop of Matgate's engine still fits itself;
-//   - a size the person chose goes out with fitUser, a picture area that changed because the device's own screen or the PC's resolution changed does not go out at all;
+//   - a size the person chose goes out with fitUser (a choice, the browser window resized or moved to another screen), a picture area that changed by itself (a bar, the
+//     keyboard) goes out without it - the machine's guard decides -, and one that changed because the device's own screen or the PC's resolution changed does not go out at all;
 //   - the page puts a random mark into its title and sends it (socket address and screen.config); when the machine finds its window (screen.self) the page sends no input,
-//     says why, and lets the person control it all the same ("Trotzdem steuern"); it shows another monitor than its own where nobody chose one;
-//   - every move says for which picture size it was computed (w/h);
+//     says why, and lets the person control it all the same ("Trotzdem steuern"); it shows another monitor than its own where nobody chose one - also when screen.self comes
+//     before screen.ready, and again after the socket was opened anew;
+//   - every move says for which picture size it was computed (w/h), the size kept with the point, not the one when it goes out;
 //   - the monitor: the primary one unless chosen, a picker with a "next" button and Ctrl+Alt+Shift+arrow, the list kept up to date (screen.monitors);
-//   - a remote desktop that moves its pointer by itself (screen.pointer server) gets it drawn there until the mouse moves again.
+//   - a remote desktop that moves its pointer by itself (screen.pointer server) gets it drawn there until the mouse moves again - unless the session hid it.
 //
 // Needs no Matgate and no agent: the page is taken from Matgate/Agent/AgentScreenPage.cs, served by Playwright under a made-up loopback address, its socket played by the test.
 //   node tests/desk-selfview.js
@@ -68,7 +70,8 @@ const TWO = [
   catch (e) { console.log("no browser: " + e.message); process.exit(2); }
 
   // One page. `stored`: localStorage before the page starts; `ready`: what screen.ready says.
-  const open = async ({ kind = "agent", lang = "de", text = {}, stored = {}, ready = {}, viewport = { width: 1200, height: 800 } } = {}) => {
+  // `before`: frames the socket sends before screen.ready.
+  const open = async ({ kind = "agent", lang = "de", text = {}, stored = {}, ready = {}, before = [], viewport = { width: 1200, height: 800 } } = {}) => {
     const context = await b.newContext({ viewport });
     await context.addInitScript(values => { for (const [key, value] of Object.entries(values)) { localStorage.setItem(key, value); } }, stored);
     // The device's own screen: a monitor of its own size (a headless browser's screen is its viewport, which the tests resize); window.__testScreen changes it.
@@ -76,6 +79,11 @@ const TWO = [
       window.__testScreen = { width: 2560, height: 1440 };
       Object.defineProperty(screen, "width", { get: () => window.__testScreen.width });
       Object.defineProperty(screen, "height", { get: () => window.__testScreen.height });
+      // The browser window: as large as the page and where it is, unless window.__testWindow says otherwise (a bar of the page that came or went: the window stays as it is).
+      window.__testWindow = null;
+      for (const [name, fallback] of [["outerWidth", () => window.innerWidth], ["outerHeight", () => window.innerHeight], ["screenX", () => 0], ["screenY", () => 0]]) {
+        Object.defineProperty(window, name, { configurable: true, get: () => (window.__testWindow && name in window.__testWindow ? window.__testWindow[name] : fallback()) });
+      }
     });
     const page = await context.newPage();
     page.on("pageerror", e => { console.log("JS ERROR: " + e.message); failures.push("JS error"); });
@@ -90,6 +98,7 @@ const TWO = [
       state.sockets.push(ws);
       state.urls.push(ws.url());
       ws.onMessage(message => { state.got.push(readFrame(Buffer.isBuffer(message) ? message : Buffer.from(message))); });
+      before.forEach(([op, data]) => ws.send(frame(op, { session: "s", ...data })));
       ws.send(frame("screen.ready", { width: 1600, height: 900, monitor: 0, monitors: ONE, audio: false, ...ready }));
     });
     await page.goto("http://127.0.0.1:18199/agent/" + SERVER + "/screen", { waitUntil: "load" });
@@ -150,11 +159,35 @@ const TWO = [
     const resized = s.sent("screen.config").pop();
     check("auto: the window resized by hand goes out as the person's", resized && resized.data.fitUser, true);
 
-    // This device's own screen changed (it is the PC shown, and the machine just changed it): the picture area that changes with it is not the person's doing.
+    // The picture area changed, the browser window did not (a bar of the page, the keyboard): it goes out, but not as the person's - the machine's guard decides.
+    await s.page.evaluate(() => { window.__testWindow = { outerWidth: 1400, outerHeight: 900, screenX: 0, screenY: 0 }; });
+    await s.page.setViewportSize({ width: 1150, height: 700 });
+    await sleep(1100);
+    s.got.length = 0;
+    await s.page.setViewportSize({ width: 1060, height: 640 });
+    await sleep(1100);
+    const byItself = s.sent("screen.config").pop();
+    check("auto: a picture area that changed by itself goes out without fitUser", byItself && [byItself.data.resolution, byItself.data.fitUser], ["auto", false]);
+
+    // The window went to another screen of this device (of another size) and was made to fit there: the person's - once things have settled.
+    s.got.length = 0;
+    await s.page.evaluate(() => { window.__testScreen = { width: 1920, height: 1200 }; window.__testWindow = { outerWidth: 1920, outerHeight: 1160, screenX: 2560, screenY: 0 }; });
+    await s.page.setViewportSize({ width: 1180, height: 780 });
+    await sleep(900);
+    check("auto: moved to another screen - not at once", s.sent("screen.config").length, 0);
+    await sleep(1400);
+    const moved = s.sent("screen.config").pop();
+    check("auto: moved to another screen - then as the person's", moved && [moved.data.fitWidth > 0, moved.data.fitUser], [true, true]);
+    await s.page.evaluate(() => { window.__testWindow = null; });
+
+    // This device's own screen changed (it is the PC shown, and the machine just changed it): the picture area that changes with it is not the person's doing - the
+    // machine's change says itself (screen.monitor) before the page looks again.
     await s.page.evaluate(() => { window.__testScreen = { width: 1280, height: 720 }; });
     s.got.length = 0;
     await s.page.setViewportSize({ width: 1100, height: 720 });
-    await sleep(1100);
+    await sleep(800);
+    await s.send("screen.monitor", { monitor: 0, width: 1440, height: 900, monitorWidth: 1440, monitorHeight: 900, monitors: ONE });
+    await sleep(1500);
     check("auto: when this device's own screen changed nothing goes out", s.sent("screen.config").length, 0);
 
     // The PC's resolution changed just now: the picture area that changes with it is not the person's doing - nothing goes out.
@@ -196,6 +229,24 @@ const TWO = [
     await s.useInput();
     const moves = s.sent("screen.input").filter(f => f.data.t === "m");
     check("moves carry w/h", moves.length > 0 && moves.every(f => f.data.w === 1600 && f.data.h === 900), true);
+
+    // A move computed for 1600 x 900 goes out a frame later - after the machine said 1280 x 720 in between: it still says 1600 x 900, with x/y of that picture (the machine scales it).
+    s.got.length = 0;
+    const box = await s.page.locator("#screen").boundingBox();
+    await s.page.evaluate(() => {
+      const raf = window.requestAnimationFrame.bind(window);
+      window.__held = [];
+      window.requestAnimationFrame = callback => { window.__held.push(callback); return 0; };
+      window.__release = () => { window.requestAnimationFrame = raf; window.__held.splice(0).forEach(callback => callback(performance.now())); };
+    });
+    await s.page.mouse.move(box.x + box.width / 2 + 10, box.y + box.height / 2 + 10);
+    await sleep(100);
+    check("moves: held for the next frame", s.sent("screen.input").filter(f => f.data.t === "m").length, 0);
+    await s.send("screen.monitor", { monitor: 0, width: 1280, height: 720, monitorWidth: 1280, monitorHeight: 720, monitors: ONE });
+    await s.page.evaluate(() => window.__release());
+    await sleep(150);
+    const late = s.sent("screen.input").filter(f => f.data.t === "m").pop();
+    check("moves: the size it was computed for, not the one when it goes out", late && [late.data.w, late.data.h, late.data.x > 800], [1600, 900, true]);
     await s.context.close();
   }
 
@@ -236,6 +287,25 @@ const TWO = [
     check("self, two monitors: another one is shown", moved && moved.data.monitor, 1);
     check("self, English", (await s.page.locator("#self-control").textContent()).trim(), "Control anyway");
     check("self: that is not stored as a choice", await s.page.evaluate(server => localStorage.getItem("matgate.screen.monitor.v2." + server), SERVER), null);
+
+    // The socket is opened anew (a new helper, the line dropped): the monitor shown instead of the viewer's own goes with it.
+    const sockets = s.sockets.length;
+    s.sockets[s.sockets.length - 1].close();
+    for (let i = 0; i < 40 && s.sockets.length === sockets; i++) { await sleep(100); }
+    await sleep(300);
+    check("self, opened anew: the other monitor goes with the socket", s.query().get("monitor"), "1");
+    // A machine that opens the primary one all the same (and the viewer is on it): away again.
+    s.got.length = 0;
+    await s.send("screen.monitor", { monitor: 0, width: 1600, height: 900, monitorWidth: 1600, monitorHeight: 900, selfView: true, monitors: TWO });
+    check("self, opened anew on the viewer's monitor: away again", s.sent("screen.config").filter(f => typeof f.data.monitor === "number").map(f => f.data.monitor), [1]);
+    await s.context.close();
+  }
+  {
+    // screen.self before screen.ready (the machine looks at once, the server passes it on before its answer): the list is not known yet - the page moves when it is.
+    const s = await open({ ready: { monitors: TWO }, before: [["screen.self", { selfView: true, viewerMonitor: 0, monitor: 0 }]] });
+    check("self before ready: locked", await s.page.evaluate(() => window.__screen.selfLocked), true);
+    check("self before ready: another monitor once the list is known", s.sent("screen.config").filter(f => typeof f.data.monitor === "number").map(f => f.data.monitor), [1]);
+    check("self before ready: the viewer's monitor is kept", await s.page.evaluate(() => window.__screen.viewerMonitor), 0);
     await s.context.close();
   }
   {
@@ -284,13 +354,15 @@ const TWO = [
   // ---- a remote desktop moving its pointer by itself ------------------------------------------------------------------------------
   {
     const s = await open({ kind: "display", lang: "en", text: { resolutionAuto: "Fit to window", resolutionNative: "As on the machine" } });
-    await s.send("screen.pointer", { x: 800, y: 450, visible: true, server: true });
+    await s.send("screen.pointer", { visible: true, local: true });
+    await s.send("screen.pointer", { x: 800, y: 450, server: true });
     const drawn = await s.page.evaluate(() => ({
       shown: !document.getElementById("pointer").classList.contains("hidden"),
       cursor: document.getElementById("screen").style.cursor,
       at: window.__screen.serverPointer,
     }));
     check("server pointer: drawn where the session has it", drawn, { shown: true, cursor: "none", at: { x: 800, y: 450 } });
+    // (The session's pointer shows: screen.pointer local, as Matgate says it with every shape - sent before the move above in a real session, see below.)
     const box = await s.page.locator("#screen").boundingBox();
     await s.page.mouse.move(box.x + 10, box.y + 10);
     await s.page.mouse.move(box.x + 20, box.y + 20);
@@ -300,6 +372,14 @@ const TWO = [
     const last = s.sent("screen.input").filter(f => f.data.t === "m").pop();
     await s.send("screen.pointer", { x: last.data.x, y: last.data.y, visible: true, server: true });
     check("server pointer: an echo of the own move is no move", await s.page.evaluate(() => document.getElementById("pointer").classList.contains("hidden")), true);
+
+    // The session hid its pointer (a game, a 3D view) and a program moves it: it stays hidden - drawn nowhere, and not shown again when the mouse moves.
+    await s.send("screen.pointer", { visible: false, local: true });
+    await s.send("screen.pointer", { x: 300, y: 200, server: true });
+    check("hidden server pointer: not drawn", await s.page.evaluate(() => document.getElementById("pointer").classList.contains("hidden")), true);
+    await s.page.mouse.move(box.x + 60, box.y + 60);
+    await sleep(150);
+    check("hidden server pointer: still hidden after a move of the mouse", await s.page.evaluate(() => document.getElementById("screen").style.cursor), "none");
     await s.context.close();
   }
 

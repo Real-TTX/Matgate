@@ -217,6 +217,23 @@ public sealed class DisplayChangeMarker(string folder)
     }
 }
 
+// The service of the agent starts: a process that changed the resolution and was ended before it could put it back (an update ends the screen helper hard) left its marker -
+// then the service starts a helper at once (`startHelper`), which puts the monitors back as it starts (WindowsDisplay.RestoreLeftovers), rather than at the next viewer. True when
+// it did.
+public static class LeftoverRestore
+{
+    public static bool AtServiceStart(DisplayChangeMarker marker, Func<int, long, bool> alive, Action startHelper)
+    {
+        if (marker.Leftovers(alive).Count == 0)
+        {
+            return false;
+        }
+
+        startHelper();
+        return true;
+    }
+}
+
 #if AGENT_WINDOWS
 public sealed class WindowsDisplay : IDisplayControl
 {
@@ -480,7 +497,8 @@ public sealed class WindowsDisplay : IDisplayControl
         }
     }
 
-    private static bool Alive(int process, long started)
+    // Whether the process with this id and start time still runs (DisplayChangeMarker.Leftovers).
+    public static bool Alive(int process, long started)
     {
         try
         {

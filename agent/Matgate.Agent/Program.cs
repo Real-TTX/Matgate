@@ -65,7 +65,7 @@ try
         case "uninstall":
             return OnWindowThread(() => RunUninstall(args));
         case "tray":
-            return OnWindowThread(AgentTray.Run);
+            return OnWindowThread(() => AgentTray.Run(args));
         case "connection-info":
             // The values for Matgate in a window of their own - what the tray opens with administrator rights where
             // the settings are not the signed-in user's to read.

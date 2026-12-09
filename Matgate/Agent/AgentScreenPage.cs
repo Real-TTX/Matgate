@@ -740,25 +740,56 @@ public static class AgentScreenPage
             });
             // A picture area that changes because this device's own screen changed (its resolution - when it is the PC shown, by the very change the machine just made), or right
             // after the machine's resolution changed, is not the person's doing: "auto" does not follow it (it would chase itself down to 800 x 600).
+            // Only a picture area that changed with the browser window itself (its size, with this device's screen as it was; or the window moved to another screen of this device)
+            // is the person's (fitUser): anything else - a bar that came or went, the keyboard - goes out without, and the machine's own guard (hold-off, one shrink) decides.
             let fitTimer = 0;
+            let fitRecheck = 0;
             let monitorChangedAt = -Infinity;
             let displaySize = screen.width + 'x' + screen.height;
+            const windowSize = () => window.outerWidth + 'x' + window.outerHeight;
+            const windowPlace = () => window.screenX + ',' + window.screenY;
+            let outerSize = windowSize();
+            let outerPlace = windowPlace();
             let selfSeen = false;
+            const fitWanted = now => resolution === 'auto' && session && !selfSeen
+                && (Math.abs(now.fitWidth - sentFit.fitWidth) > 16 || Math.abs(now.fitHeight - sentFit.fitHeight) > 16);
+            const fitSkipped = () => window.__screen.fitSkipped = (window.__screen.fitSkipped || 0) + 1;
             new ResizeObserver(() => {
                 window.clearTimeout(fitTimer);
                 fitTimer = window.setTimeout(() => {
+                    window.clearTimeout(fitRecheck);
                     const now = fitSize();
                     const display = screen.width + 'x' + screen.height;
                     const displayChanged = display !== displaySize;
                     displaySize = display;
-                    if (resolution !== 'auto' || !session || selfSeen || (Math.abs(now.fitWidth - sentFit.fitWidth) <= 16 && Math.abs(now.fitHeight - sentFit.fitHeight) <= 16)) {
+                    const outer = windowSize();
+                    const place = windowPlace();
+                    const resized = outer !== outerSize;
+                    const moved = place !== outerPlace;
+                    outerSize = outer;
+                    outerPlace = place;
+                    if (!fitWanted(now)) {
                         return;
                     }
-                    if (kind === 'agent' && (displayChanged || performance.now() - monitorChangedAt < 3000)) {
-                        window.__screen.fitSkipped = (window.__screen.fitSkipped || 0) + 1;
+                    if (kind === 'agent' && performance.now() - monitorChangedAt < 3000) {
+                        fitSkipped();
                         return;
                     }
-                    sendResolution(true);
+                    if (kind === 'agent' && displayChanged) {
+                        // This device's screen changed: the machine's own change (this is the PC shown), or the window went to another screen of this device and was made
+                        // to fit there. Looked at once more when things have settled - the machine's change has said itself by then (screen.monitor), the person's has not.
+                        fitSkipped();
+                        const skippedAt = performance.now();
+                        fitRecheck = window.setTimeout(() => {
+                            const again = fitSize();
+                            if (fitWanted(again) && monitorChangedAt < skippedAt - 3000 && displaySize === display
+                                && Math.abs(again.fitWidth - now.fitWidth) <= 16 && Math.abs(again.fitHeight - now.fitHeight) <= 16) {
+                                sendResolution(moved);
+                            }
+                        }, 1200);
+                        return;
+                    }
+                    sendResolution(resized || moved);
                 }, 700);
             }).observe(stage);
             // The monitor: the primary one unless the person chose one here (kept per connection; "v2": before, every monitor shown was stored, chosen or not).
@@ -826,7 +857,10 @@ public static class AgentScreenPage
             const selfBox = $('self-view');
             const selfControl = $('self-control');
             let selfOverride = false;
-            let selfMoved = false;
+            // The monitor the viewer's window is on, as the machine last said in screen.self (screen.monitor does not know it), and the one shown instead of it - not stored as
+            // a choice, but asked for again with the next session of this page (a new socket opens the primary one otherwise, which may be the viewer's own).
+            let selfViewer = -1;
+            let selfTarget = null;
             const setSelfLocked = on => {
                 on = !!on;
                 if (on === selfLocked) {
@@ -848,9 +882,26 @@ public static class AgentScreenPage
                 setSelfLocked(false);
                 setStatus(say('selfControlled', 'Sie steuern den PC, an dem Sie sitzen.', 'You control the PC you sit at.'), true);
             });
+            // Not chosen by the person: another monitor than the one this window is on, where there is one - looked at whenever the machine says which monitor it shows or
+            // which there are (screen.self may come before screen.ready, when the list is not known yet). True when another one was asked for.
+            const selfAway = current => {
+                if (!selfSeen || localStorage.getItem(monitorKey) !== null || selfViewer < 0 || selfViewer !== current || monitorList.length < 2) {
+                    return false;
+                }
+                const others = monitorList.filter(item => item.index !== selfViewer);
+                const target = others.find(item => item.primary) || others[0];
+                selfTarget = target.index;
+                window.__screen.selfTarget = selfTarget;
+                monitorSelect.value = String(target.index);
+                send('screen.config', { monitor: target.index });
+                return true;
+            };
             const onSelf = data => {
                 window.__screen.selfView = !!data.selfView;
-                window.__screen.viewerMonitor = typeof data.viewerMonitor === 'number' ? data.viewerMonitor : -1;
+                if (typeof data.viewerMonitor === 'number') {
+                    selfViewer = data.viewerMonitor;
+                    window.__screen.viewerMonitor = selfViewer;
+                }
                 if (!data.selfView) {
                     // Once seen, it stays so for this page: the window may only be behind another tab for a moment.
                     return;
@@ -859,14 +910,8 @@ public static class AgentScreenPage
                 if (!selfOverride) {
                     setSelfLocked(true);
                 }
-                // Not chosen by the person: another monitor than the one this window is on, where there is one.
-                const viewer = window.__screen.viewerMonitor;
-                if (!selfMoved && localStorage.getItem(monitorKey) === null && viewer >= 0 && viewer === data.monitor && monitorList.length > 1) {
-                    selfMoved = true;
-                    const others = monitorList.filter(item => item.index !== viewer);
-                    const target = others.find(item => item.primary) || others[0];
-                    monitorSelect.value = String(target.index);
-                    send('screen.config', { monitor: target.index });
+                if (typeof data.monitor === 'number') {
+                    selfAway(data.monitor);
                 }
             };
 
@@ -1042,6 +1087,10 @@ public static class AgentScreenPage
                 const chosenMonitor = localStorage.getItem(monitorKey);
                 if (chosenMonitor !== null && /^[0-9]+$/.test(chosenMonitor)) {
                     query.set('monitor', chosenMonitor);
+                }
+                else if (selfTarget !== null) {
+                    // The viewer sits at this PC: the monitor shown instead of its own, again.
+                    query.set('monitor', String(selfTarget));
                 }
                 if (selfMark) {
                     markTitle();
@@ -1287,12 +1336,12 @@ public static class AgentScreenPage
                             markTitle();
                             send('screen.config', { selfMark });
                         }
-                        if (localStorage.getItem(monitorKey) === null) {
-                            // Nothing chosen: the primary monitor (an older machine or server may have opened the first a graphics card lists).
-                            const primary = monitorList.find(item => item.primary);
-                            if (primary && primary.index !== data.monitor) {
-                                monitorSelect.value = String(primary.index);
-                                send('screen.config', { monitor: primary.index });
+                        if (localStorage.getItem(monitorKey) === null && !selfAway(data.monitor)) {
+                            // Nothing chosen: the monitor shown instead of the viewer's own, or the primary one (an older machine or server may have opened the first a graphics card lists).
+                            const wanted = (selfTarget !== null && monitorList.find(item => item.index === selfTarget)) || monitorList.find(item => item.primary);
+                            if (wanted && wanted.index !== data.monitor) {
+                                monitorSelect.value = String(wanted.index);
+                                send('screen.config', { monitor: wanted.index });
                             }
                         }
                         if (soundWanted && soundUnlocked) {
@@ -1329,7 +1378,10 @@ public static class AgentScreenPage
                             statusLine.title = data.sessionKind === 'rdp' ? say('sessionRdp', 'Remotedesktop-Sitzung {id}', 'Remote desktop session {id}').replace('{id}', data.sessionId) : '';
                         }
                         if (data.selfView) {
-                            onSelf({ selfView: true, viewerMonitor: -1, monitor: data.monitor });
+                            onSelf({ selfView: true, monitor: data.monitor });
+                        }
+                        else {
+                            selfAway(data.monitor);
                         }
                         if (data.videoWidth && data.videoHeight) {
                             videoSize = { width: data.videoWidth, height: data.videoHeight };
@@ -1339,6 +1391,7 @@ public static class AgentScreenPage
                         break;
                     case 'screen.monitors':
                         fillMonitors(data.monitors, typeof data.monitor === 'number' ? data.monitor : Number(monitorSelect.value));
+                        selfAway(typeof data.monitor === 'number' ? data.monitor : Number(monitorSelect.value));
                         notifyShell();
                         break;
                     case 'screen.self':
@@ -1359,7 +1412,8 @@ public static class AgentScreenPage
                             if (lastMove && Math.abs(lastMove.x - data.x) <= 2 && Math.abs(lastMove.y - data.y) <= 2) {
                                 break;
                             }
-                            pointerAt = { x: data.x, y: data.y, visible: true };
+                            // Whether it shows is the session's (screen.pointer local): a pointer it hid stays hidden where it moves it (a game, a 3D view).
+                            pointerAt = { x: data.x, y: data.y, visible: data.visible === false ? false : pointerAt.visible };
                             serverPointer = true;
                             window.__screen.serverPointer = { x: data.x, y: data.y };
                             updateCursor();
@@ -1373,7 +1427,7 @@ public static class AgentScreenPage
                         }
                         pointerAt = { x: data.x, y: data.y, visible: !!data.visible };
                         if (!gesture || gesture.kind !== 'pad') {
-                            cursor = { x: data.x, y: data.y };
+                            cursor = { x: data.x, y: data.y, w: remote.width, h: remote.height };
                         }
                         updateCursor();
                         break;
@@ -1484,19 +1538,22 @@ public static class AgentScreenPage
                 return {
                     x: Math.round((clientX - box.left) / box.width * remote.width),
                     y: Math.round((clientY - box.top) / box.height * remote.height),
+                    w: remote.width,
+                    h: remote.height,
                 };
             };
             let moveQueued = null;
             let moveSentAt = 0;
             let lastMove = null;
-            // A move says for which picture size it was computed (ScreenFrames: w/h): the machine scales it to its monitor as it is when the move arrives.
-            const moveData = (x, y) => {
-                lastMove = { x, y };
-                return { t: 'm', x, y, w: remote.width, h: remote.height };
+            // A move says for which picture size it was computed (ScreenFrames: w/h) - the size kept with the point when it was computed, not the one when it goes out a frame
+            // later (a screen.monitor may come between): the machine scales it to its monitor as it is when the move arrives.
+            const moveData = point => {
+                lastMove = { x: point.x, y: point.y };
+                return { t: 'm', x: point.x, y: point.y, w: point.w || remote.width, h: point.h || remote.height };
             };
             const sendMove = () => {
                 if (moveQueued) {
-                    send('screen.input', moveData(moveQueued.x, moveQueued.y));
+                    send('screen.input', moveData(moveQueued));
                     if (touchMode) {
                         pointerAt = { ...pointerAt, x: moveQueued.x, y: moveQueued.y, visible: true };
                         placePointer();
@@ -1520,7 +1577,7 @@ public static class AgentScreenPage
             };
             const flushMove = () => {
                 if (moveQueued) {
-                    send('screen.input', moveData(moveQueued.x, moveQueued.y));
+                    send('screen.input', moveData(moveQueued));
                     moveQueued = null;
                 }
             };
@@ -1690,8 +1747,8 @@ public static class AgentScreenPage
             const ensureCursor = () => {
                 if (!cursor) {
                     cursor = pointerAt.x || pointerAt.y
-                        ? { x: pointerAt.x, y: pointerAt.y }
-                        : { x: Math.round(remote.width / 2), y: Math.round(remote.height / 2) };
+                        ? { x: pointerAt.x, y: pointerAt.y, w: remote.width, h: remote.height }
+                        : { x: Math.round(remote.width / 2), y: Math.round(remote.height / 2), w: remote.width, h: remote.height };
                 }
                 return cursor;
             };
@@ -1734,18 +1791,20 @@ public static class AgentScreenPage
                 const speed = 1 + Math.min(2, Math.hypot(dx, dy) / 15);
                 at.x = Math.max(0, Math.min(remote.width - 1, Math.round(at.x + dx * factor * speed)));
                 at.y = Math.max(0, Math.min(remote.height - 1, Math.round(at.y + dy * factor * speed)));
+                at.w = remote.width;
+                at.h = remote.height;
                 if (!cursorQueued) {
                     cursorQueued = true;
                     requestAnimationFrame(() => {
                         cursorQueued = false;
-                        send('screen.input', moveData(cursor.x, cursor.y));
+                        send('screen.input', moveData(cursor));
                         showCursor();
                     });
                 }
             };
             const buttonAtCursor = (number, down) => {
                 const at = ensureCursor();
-                send('screen.input', moveData(at.x, at.y));
+                send('screen.input', moveData(at));
                 button(number, down);
             };
             const clickAtCursor = number => {

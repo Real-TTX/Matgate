@@ -26,7 +26,7 @@ public static class ScreenFrames
     // ---- the PC's resolution -------------------------------------------------------------------------------------------------------------------------------------
 
     // viewer -> host, in screen.config beside resolution/fitWidth/fitHeight: true when the size comes from a choice of the person (a resolution or scale picked, the viewer's
-    // window resized by hand) and not from the picture area shrinking or growing by itself. "auto" follows a size that does not come from the person at most once per session
+    // window resized by hand or moved to another screen) and not from the picture area shrinking or growing by itself (that size goes without it, or false). "auto" follows a size that does not come from the person at most once per session
     // in the smaller direction, never within a few seconds after the host's own change, and never to the size it set last (the guard against the picture chasing itself).
     public const string FitUser = "fitUser";
 
@@ -46,7 +46,8 @@ public static class ScreenFrames
     // ---- monitors ------------------------------------------------------------------------------------------------------------------------------------------------
 
     // A monitor of the list (screen.ready "monitors", screen.monitors, screen.monitor "monitors"): index, name, width, height, primary - and left, top (the place on the
-    // desktop, negative for one left of or above the primary). Index 0 is the primary monitor; a screen.open without "monitor" (or with a negative one) shows the primary.
+    // desktop, negative for one left of or above the primary). Index 0 is the primary monitor and the list comes in the order of the index (the primary first); a screen.open
+    // without "monitor" (or with a negative one) shows the primary.
     // host -> viewer: { session, monitors } - the list changed (a monitor came, went or changed its resolution). Also part of every screen.monitor.
     public const string MonitorsEvent = "screen.monitors";
 
@@ -64,8 +65,8 @@ public static class ScreenFrames
 
     // ---- the pointer of a remote desktop (Matgate's own RDP engine) ----------------------------------------------------------------------------------------------
 
-    // host -> viewer: screen.pointer { x, y, visible, server: true } - the remote desktop moved its pointer by itself (not following this viewer's mouse); the viewer draws
-    // the pointer there until its own mouse moves again.
+    // host -> viewer: screen.pointer { x, y, server: true } - the remote desktop moved its pointer by itself (not following this viewer's mouse); the viewer draws the pointer
+    // there until its own mouse moves again. Only the place: whether it shows stays what the session said last (screen.pointer { visible, local: true }) - a hidden one stays hidden.
     public const string PointerFromServer = "server";
 
     // What a mark may look like; anything else is ignored.

@@ -186,10 +186,12 @@ docker restart matgate-tests-matgate-1
 from the source, plays the socket itself and checks that the viewer shows "input paused" and sends no input
 while the customer is asked about permanent access (`NODE_PATH=tests/node_modules node tests/desk-input-paused.js`).
 `desk-selfview.js` works the same way: an agent's PC keeps its resolution unless the person chooses otherwise
-(default `native`, the old stored `auto` is no choice), a size goes out as the person's only when it is, the mark
-in the title and what the page does when the agent finds its window (`screen.self`: no input, the note, "Trotzdem
-steuern", another monitor), `w`/`h` on every move, the monitor picker and its keys, and the pointer a remote
-desktop moved by itself.
+(default `native`, the old stored `auto` is no choice), a size goes out as the person's only when it is (the
+browser window resized or moved to another screen - a picture area that changed by itself goes out without
+`fitUser`), the mark in the title and what the page does when the agent finds its window (`screen.self`: no input,
+the note, "Trotzdem steuern", another monitor - also when `screen.self` comes before `screen.ready`, and again after
+the socket is opened anew), `w`/`h` on every move (the size kept from when it was computed), the monitor picker
+and its keys, and the pointer a remote desktop moved by itself (it stays hidden when the session hid it).
 
 ## Writing another one
 
