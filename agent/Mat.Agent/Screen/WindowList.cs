@@ -251,6 +251,9 @@ public sealed class TestWindowList(Action<string> report) : IWindowList
         (103, "Rechner", "CalculatorApp", new WindowBounds(0, 0, 320, 480), true),
     ];
 
+    // Further windows a test puts on the desktop (a viewer whose title carries its mark - the self view): id -> title and place. Shared by every list of the process.
+    public static System.Collections.Concurrent.ConcurrentDictionary<long, (string Title, WindowBounds Bounds)> Extra { get; } = new();
+
     // Asked from the thread that takes the pictures and from the one that takes the input.
     private readonly object _gate = new();
     private readonly HashSet<long> _restored = [];
@@ -260,12 +263,18 @@ public sealed class TestWindowList(Action<string> report) : IWindowList
     {
         lock (_gate)
         {
-            return [.. Windows.Select(window => new WindowInfo(window.Id, window.Title, window.App, window.Id == _active, window.Minimized && !_restored.Contains(window.Id)))];
+            return [.. Windows.Select(window => new WindowInfo(window.Id, window.Title, window.App, window.Id == _active, window.Minimized && !_restored.Contains(window.Id))),
+                .. Extra.OrderBy(pair => pair.Key).Select(pair => new WindowInfo(pair.Key, pair.Value.Title, "browser", false, false))];
         }
     }
 
     public WindowBounds? Bounds(long id)
     {
+        if (Extra.TryGetValue(id, out var extra))
+        {
+            return extra.Bounds;
+        }
+
         lock (_gate)
         {
             foreach (var window in Windows)

@@ -79,17 +79,29 @@ public static partial class EndpointMapping
         link.ListenScreen(session, browser);
         try
         {
-            var opened = await link.RequestAsync("screen.open", new JsonObject
+            var open = new JsonObject
             {
                 ["session"] = session,
-                ["monitor"] = int.TryParse(query["monitor"], out var monitor) ? monitor : 0,
                 ["maxWidth"] = int.TryParse(query["maxWidth"], out var maxWidth) ? maxWidth : 2560,
                 ["quality"] = query["quality"].ToString() is { Length: > 0 and <= 16 } quality ? quality : "auto",
                 // "auto" (fitted to the browser's picture area), "native" or a mode like "1920x1080".
                 ["resolution"] = query["resolution"].ToString() is { Length: > 0 and <= 16 } resolution ? resolution : "native",
                 ["fitWidth"] = int.TryParse(query["fitWidth"], out var fitWidth) ? Math.Clamp(fitWidth, 0, 16384) : 0,
                 ["fitHeight"] = int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
-            }, cancellationToken: context.RequestAborted);
+            };
+            // A monitor only when the viewer chose one: without it the agent shows the primary monitor (ScreenFrames).
+            if (int.TryParse(query["monitor"], out var monitor) && monitor >= 0)
+            {
+                open["monitor"] = monitor;
+            }
+
+            // The mark the viewer put into its window's title: the agent finds the viewer's own window when it sits at the PC it shows.
+            if (ScreenFrames.IsMark(query[ScreenFrames.SelfMark]))
+            {
+                open[ScreenFrames.SelfMark] = query[ScreenFrames.SelfMark].ToString();
+            }
+
+            var opened = await link.RequestAsync("screen.open", open, cancellationToken: context.RequestAborted);
             browser.Post(new AgentFrame { Kind = "evt", Op = "screen.ready", Data = opened.Data });
             if (watchOnly)
             {
@@ -379,6 +391,16 @@ public static partial class EndpointMapping
                 resolution = de ? "Auflösung des Rechners" : "The machine's resolution",
                 resolutionAuto = de ? "An Fenster anpassen" : "Fit to window",
                 resolutionNative = de ? "Wie am Rechner" : "As on the machine",
+                // An agent's PC: "fit to window" only scales the picture; changing the PC's own resolution is a choice of its own.
+                resolutionFitPicture = de ? "An Fenster anpassen" : "Fit to window",
+                resolutionPc = de ? "Auflösung des PCs anpassen" : "Adapt the PC's resolution",
+                monitorPrimary = de ? "Hauptbildschirm" : "main",
+                monitorNext = de ? "Nächster Bildschirm (Strg+Alt+Umschalt+→)" : "Next monitor (Ctrl+Alt+Shift+→)",
+                selfView = de ? "Sie sehen gerade den PC, an dem Sie sitzen – das Bild zeigt sich selbst. Auflösung und Steuerung sind deshalb aus." : "You are looking at the PC you sit at – the picture shows itself. Resolution and control are off for that reason.",
+                selfControl = de ? "Trotzdem steuern" : "Control anyway",
+                selfControlled = de ? "Sie steuern den PC, an dem Sie sitzen." : "You control the PC you sit at.",
+                resolutionLoop = de ? "Die Auflösung des PCs bleibt jetzt, wie sie ist – sie hätte sich sonst immer weiter verkleinert." : "The PC's resolution stays as it is now – it would have kept getting smaller.",
+                sessionRdp = de ? "Remotedesktop-Sitzung {id}" : "Remote desktop session {id}",
                 target = de ? "Bildschirm über den Agent" : "Screen through the agent",
                 cad = de ? "Strg+Alt+Entf senden" : "Send Ctrl+Alt+Del",
                 noCad = de ? "Strg+Alt+Entf geht nur, wenn der Agent als Systemdienst läuft." : "Ctrl+Alt+Del only works when the agent runs as a system service.",

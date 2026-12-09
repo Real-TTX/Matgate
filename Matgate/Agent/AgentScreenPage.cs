@@ -33,6 +33,12 @@ public static class AgentScreenPage
             /* In full screen the bar comes down over the top edge: the note moves below it, and (z-index 5 against the bar's 6) never covers it. */
             body.fs .bar.show ~ #stage .desk-paused { top: 48px; }
             body.input-paused canvas#screen { cursor: not-allowed !important; }
+            /* The viewer sits at the PC it shows (the picture shows itself): said on the picture, with the way to control it all the same. */
+            .self-view { align-items: center; background: rgba(176, 106, 16, .92); border-radius: 12px; color: #fff; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; left: 50%; max-width: min(640px, calc(100% - 32px)); padding: 8px 14px; position: absolute; text-align: center; top: 12px; transform: translateX(-50%); z-index: 5; }
+            .self-view span { font-weight: 600; }
+            .self-view button { background: rgba(0, 0, 0, .25); border-color: rgba(255, 255, 255, .6); color: #fff; }
+            body.fs .bar.show ~ #stage .self-view { top: 48px; }
+            body.self-locked canvas#screen { cursor: default !important; }
             .stats { color: #8fa39a; flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
             button, select { background: #1b2420; border: 1px solid #33413a; border-radius: 6px; color: inherit; cursor: pointer; font: inherit; min-height: 28px; padding: 2px 8px; }
             button:hover, select:hover { background: #24302a; }
@@ -154,6 +160,7 @@ public static class AgentScreenPage
             <span id="status" class="status"></span>
             <span id="stats" class="stats wide"></span>
             <select id="monitor" class="hidden"></select>
+            <button id="monitor-next" type="button" class="icon hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="12" height="9" rx="1.5"/><path d="M6 18h4M8 14v4M17 8l4 4-4 4M14 12h7"/></svg></button>
             <select id="resolution" class="wide"></select>
             <select id="quality" class="wide"></select>
             <button id="windows-button" type="button" class="icon hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 7V6a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3"/></svg></button>
@@ -170,6 +177,7 @@ public static class AgentScreenPage
             <div id="notice" class="notice"><p id="notice-text"></p><div class="notice-actions"><button id="notice-action" type="button" class="hidden"></button><button id="notice-action-2" type="button" class="hidden secondary"></button></div></div>
             <div id="toast" class="toast hidden"></div>
             <div id="desk-paused" class="desk-paused hidden" role="status"></div>
+            <div id="self-view" class="self-view hidden" role="status"><span id="self-view-text"></span><button id="self-control" type="button"></button></div>
             <div id="perf" class="perf hidden" aria-hidden="true"><div class="perf-text"></div><canvas class="perf-graph"></canvas><div class="perf-legend"></div></div>
             <div id="auth" class="auth hidden">
                 <form id="auth-form" autocomplete="off">
@@ -194,6 +202,9 @@ public static class AgentScreenPage
         <script>
         (() => {
             const text = JSON.parse(document.body.dataset.text);
+            // A word of this page that a host program's own texts may not have yet (MatDesk brings its own): German or English by the page's language.
+            const german = (document.documentElement.lang || '').toLowerCase().startsWith('de');
+            const say = (key, de, en) => text[key] || (german ? de : en);
             const server = document.body.dataset.server;
             // "agent" (the desktop of an agent's machine) or "display" (RDP/VNC through Matgate's own engine).
             const kind = document.body.dataset.kind || 'agent';
@@ -331,8 +342,10 @@ public static class AgentScreenPage
             // While the customer is asked about permanent access (desk.permanent asked, granted or registered) the host drops all input of the viewer, whatever the mode is (step 11 B,
             // DeskPermanentHost.InputPaused): nothing is sent for nothing, and the page says so. The mode itself stays as it is - once the offer is over the viewer is in it again.
             let inputPaused = false;
+            // The viewer sits at the PC it shows (screen.self): no input until the person says "Trotzdem steuern" - every move of this mouse would move the very pointer it is.
+            let selfLocked = false;
             const send = (op, data, payload) => {
-                if ((deskMode === 'view' || inputPaused) && !viewSends.has(op)) {
+                if ((deskMode === 'view' || inputPaused || selfLocked) && !viewSends.has(op)) {
                     return;
                 }
                 if (socket && socket.readyState === WebSocket.OPEN) {
@@ -421,11 +434,16 @@ public static class AgentScreenPage
                 pending = [];
                 requestKey();
             };
+            // The size the machine encoded (screen.monitor videoWidth/videoHeight, screen.video width/height): a decoder that reports more (an encoder that rounds the height up
+            // to whole blocks of 16 without saying so) would stretch the picture against the mouse - the canvas keeps to the encoded size and leaves the rest out.
+            let videoSize = { width: 0, height: 0 };
             const createVideo = () => new VideoDecoder({
                 output: picture => {
-                    if (canvas.width !== picture.displayWidth || canvas.height !== picture.displayHeight) {
-                        canvas.width = picture.displayWidth;
-                        canvas.height = picture.displayHeight;
+                    const width = videoSize.width > 0 ? Math.min(picture.displayWidth, videoSize.width) : picture.displayWidth;
+                    const height = videoSize.height > 0 ? Math.min(picture.displayHeight, videoSize.height) : picture.displayHeight;
+                    if (canvas.width !== width || canvas.height !== height) {
+                        canvas.width = width;
+                        canvas.height = height;
                         layout();
                     }
                     context.drawImage(picture, 0, 0);
@@ -473,6 +491,9 @@ public static class AgentScreenPage
                     configured = '';
                 }
                 if (data.key) {
+                    if (data.width > 0 && data.height > 0) {
+                        videoSize = { width: data.width, height: data.height };
+                    }
                     const codec = codecOf(bytes);
                     const software = preferSoftware(codec);
                     const wanted = codec + ':' + data.width + 'x' + data.height + (software ? ':software' : '');
@@ -521,9 +542,15 @@ public static class AgentScreenPage
             })();
             // Where the machine's pointer is, in its pixels - the touchpad moves it on from there.
             let cursor = null;
+            // A remote desktop moved its pointer by itself (screen.pointer server): drawn as a picture until this mouse moves again - a page cannot move the mouse.
+            let serverPointer = false;
+            const plainArrow = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="19" viewBox="0 0 12 19"><path d="M0.5 0.5v16l4-4 3 6 2-1-3-6h5.5z" fill="#fff" stroke="#000"/></svg>');
             const placePointer = () => {
-                const show = touchMode && pointerAt.visible && pointerUrl && remote.width;
+                const show = (touchMode || serverPointer) && pointerAt.visible && (pointerUrl || serverPointer) && remote.width;
                 pointerImage.classList.toggle('hidden', !show);
+                if (show && !pointerUrl && pointerImage.getAttribute('src') !== plainArrow) {
+                    pointerImage.src = plainArrow;
+                }
                 if (show) {
                     const scale = parseFloat(frameBox.style.width) / remote.width;
                     pointerImage.style.transform = `translate(${pointerAt.x * scale - pointerHot.x}px, ${pointerAt.y * scale - pointerHot.y}px)`;
@@ -560,7 +587,7 @@ public static class AgentScreenPage
                 updateCursor();
             };
             const updateCursor = () => {
-                canvas.style.cursor = !pointerAt.visible ? 'none' : pointerUrl ? `url(${pointerUrl}) ${pointerHot.x} ${pointerHot.y}, default` : 'default';
+                canvas.style.cursor = !pointerAt.visible || serverPointer ? 'none' : pointerUrl ? `url(${pointerUrl}) ${pointerHot.x} ${pointerHot.y}, default` : 'default';
                 placePointer();
             };
 
@@ -643,13 +670,30 @@ public static class AgentScreenPage
                 offerColours();
             });
             // The machine's resolution: adapted to this window (as RDP does), as the machine has it, or a mode of its own.
-            const resolutionKey = 'matgate.screen.resolution.' + server;
-            let resolution = localStorage.getItem(resolutionKey) || 'auto';
+            // An agent's PC keeps its resolution unless the person chooses otherwise: "An Fenster anpassen" only scales the picture there ("native"), and changing the PC's own
+            // resolution to the window ("auto") is a choice of its own. A remote desktop or VNC session of Matgate's engine (a session of its own) still fits itself to the window.
+            // The key has a "v2": before, "auto" was the default for agents too, and a stored "auto" from then was no choice - for an agent only a mode chosen by hand is taken over.
+            const resolutionKey = 'matgate.screen.resolution.v2.' + server;
+            const resolutionDefault = kind === 'agent' ? 'native' : 'auto';
+            let resolution = (() => {
+                const stored = localStorage.getItem(resolutionKey);
+                if (stored) {
+                    return stored;
+                }
+                const before = localStorage.getItem('matgate.screen.resolution.' + server);
+                if (kind !== 'agent') {
+                    return before || 'auto';
+                }
+                return before && before !== 'auto' ? before : 'native';
+            })();
             const fillResolutions = (modes, current) => {
-                const options = [['auto', text.resolutionAuto], ['native', text.resolutionNative], ...(modes || []).map(mode => [mode, mode.replace('x', ' × ')])];
+                const fixed = kind === 'agent'
+                    ? [['native', say('resolutionFitPicture', 'An Fenster anpassen', 'Fit to window')], ['auto', say('resolutionPc', 'Auflösung des PCs anpassen', 'Adapt the PC\'s resolution')]]
+                    : [['auto', text.resolutionAuto], ['native', text.resolutionNative]];
+                const options = [...fixed, ...(modes || []).map(mode => [mode, mode.replace('x', ' × ')])];
                 resolutionSelect.replaceChildren(...options.map(([value, label]) => new Option(label, value, false, value === current)));
                 if (![...resolutionSelect.options].some(option => option.value === current)) {
-                    resolutionSelect.value = 'auto';
+                    resolutionSelect.value = resolutionDefault;
                 }
             };
             fillResolutions([], resolution);
@@ -683,27 +727,193 @@ public static class AgentScreenPage
                 return { fitWidth: Math.round(box.width / factor), fitHeight: Math.round(height / factor) };
             };
             let sentFit = { fitWidth: 0, fitHeight: 0 };
-            const sendResolution = () => {
+            // `user`: the size comes from the person (a resolution or scale chosen, the window resized by hand) - the machine follows it at once (ScreenFrames.FitUser).
+            const sendResolution = user => {
                 sentFit = fitSize();
-                send('screen.config', { resolution, ...sentFit });
+                send('screen.config', { resolution, ...sentFit, fitUser: !!user });
+                window.__screen.lastFit = { ...sentFit, user: !!user, resolution };
             };
             resolutionSelect.addEventListener('change', () => {
                 resolution = resolutionSelect.value;
                 localStorage.setItem(resolutionKey, resolution);
-                sendResolution();
+                sendResolution(true);
             });
+            // A picture area that changes because this device's own screen changed (its resolution - when it is the PC shown, by the very change the machine just made), or right
+            // after the machine's resolution changed, is not the person's doing: "auto" does not follow it (it would chase itself down to 800 x 600).
+            // Only a picture area that changed with the browser window itself (its size, with this device's screen as it was; or the window moved to another screen of this device)
+            // is the person's (fitUser): anything else - a bar that came or went, the keyboard - goes out without, and the machine's own guard (hold-off, one shrink) decides.
             let fitTimer = 0;
+            let fitRecheck = 0;
+            let monitorChangedAt = -Infinity;
+            let displaySize = screen.width + 'x' + screen.height;
+            const windowSize = () => window.outerWidth + 'x' + window.outerHeight;
+            const windowPlace = () => window.screenX + ',' + window.screenY;
+            let outerSize = windowSize();
+            let outerPlace = windowPlace();
+            let selfSeen = false;
+            const fitWanted = now => resolution === 'auto' && session && !selfSeen
+                && (Math.abs(now.fitWidth - sentFit.fitWidth) > 16 || Math.abs(now.fitHeight - sentFit.fitHeight) > 16);
+            const fitSkipped = () => window.__screen.fitSkipped = (window.__screen.fitSkipped || 0) + 1;
             new ResizeObserver(() => {
                 window.clearTimeout(fitTimer);
                 fitTimer = window.setTimeout(() => {
+                    window.clearTimeout(fitRecheck);
                     const now = fitSize();
-                    if (resolution === 'auto' && session && (Math.abs(now.fitWidth - sentFit.fitWidth) > 16 || Math.abs(now.fitHeight - sentFit.fitHeight) > 16)) {
-                        sendResolution();
+                    const display = screen.width + 'x' + screen.height;
+                    const displayChanged = display !== displaySize;
+                    displaySize = display;
+                    const outer = windowSize();
+                    const place = windowPlace();
+                    const resized = outer !== outerSize;
+                    const moved = place !== outerPlace;
+                    outerSize = outer;
+                    outerPlace = place;
+                    if (!fitWanted(now)) {
+                        return;
                     }
+                    if (kind === 'agent' && performance.now() - monitorChangedAt < 3000) {
+                        fitSkipped();
+                        return;
+                    }
+                    if (kind === 'agent' && displayChanged) {
+                        // This device's screen changed: the machine's own change (this is the PC shown), or the window went to another screen of this device and was made
+                        // to fit there. Looked at once more when things have settled - the machine's change has said itself by then (screen.monitor), the person's has not.
+                        fitSkipped();
+                        const skippedAt = performance.now();
+                        fitRecheck = window.setTimeout(() => {
+                            const again = fitSize();
+                            if (fitWanted(again) && monitorChangedAt < skippedAt - 3000 && displaySize === display
+                                && Math.abs(again.fitWidth - now.fitWidth) <= 16 && Math.abs(again.fitHeight - now.fitHeight) <= 16) {
+                                sendResolution(moved);
+                            }
+                        }, 1200);
+                        return;
+                    }
+                    sendResolution(resized || moved);
                 }, 700);
             }).observe(stage);
+            // The monitor: the primary one unless the person chose one here (kept per connection; "v2": before, every monitor shown was stored, chosen or not).
+            const monitorKey = 'matgate.screen.monitor.v2.' + server;
+            const monitorNext = $('monitor-next');
+            let monitorList = [];
             monitorSelect.title = text.monitor;
-            monitorSelect.addEventListener('change', () => send('screen.config', { monitor: Number(monitorSelect.value) }));
+            monitorNext.title = say('monitorNext', 'Nächster Bildschirm (Strg+Alt+Umschalt+→)', 'Next monitor (Ctrl+Alt+Shift+→)');
+            monitorNext.setAttribute('aria-label', monitorNext.title);
+            const chooseMonitor = value => {
+                localStorage.setItem(monitorKey, String(value));
+                monitorSelect.value = String(value);
+                send('screen.config', { monitor: Number(value) });
+            };
+            const fillMonitors = (list, current) => {
+                monitorList = list || [];
+                monitorSelect.replaceChildren(...monitorList.map(item => new Option(
+                    `${item.index + 1}: ${item.width}×${item.height}` + (item.primary ? ' · ' + say('monitorPrimary', 'Hauptbildschirm', 'main') : ''),
+                    item.index, false, item.index === current)));
+                const several = monitorList.length > 1;
+                monitorSelect.classList.toggle('hidden', !several);
+                monitorNext.classList.toggle('hidden', !several);
+                window.__screen.monitors = monitorList.map(item => item.index);
+            };
+            const nextMonitor = step => {
+                if (monitorList.length < 2) {
+                    return;
+                }
+                const at = Math.max(0, monitorList.findIndex(item => String(item.index) === monitorSelect.value));
+                chooseMonitor(monitorList[(at + step + monitorList.length) % monitorList.length].index);
+            };
+            monitorSelect.addEventListener('change', () => chooseMonitor(monitorSelect.value));
+            monitorNext.addEventListener('click', () => nextMonitor(1));
+
+            // The viewer sits at the PC it shows: the machine looks for this mark among the titles of its windows (ScreenFrames.SelfMark) - in this page's title, and in the title
+            // of the page around it where this page may write there (Matgate's shell). It goes again with the next session and when the page goes.
+            const selfMark = kind === 'agent' ? 'mg' + Array.from(crypto.getRandomValues(new Uint8Array(8)), value => (value % 36).toString(36)).join('') : '';
+            window.__screen.selfMark = selfMark;
+            const titled = () => {
+                const documents = [document];
+                try {
+                    if (window.top !== window && window.top.document) {
+                        documents.push(window.top.document);
+                    }
+                }
+                catch {
+                    // Another origin around this page: only its own title.
+                }
+                return documents;
+            };
+            const markTitle = () => {
+                if (selfMark) {
+                    titled().filter(page => !page.title.includes(selfMark)).forEach(page => page.title = (page.title ? page.title + ' · ' : '') + selfMark);
+                }
+            };
+            if (selfMark) {
+                // A page around this one may set its title anew (the shell, switching tabs): the mark goes back in.
+                window.setInterval(markTitle, 2000);
+            }
+            window.addEventListener('pagehide', () => {
+                if (selfMark) {
+                    titled().forEach(page => page.title = page.title.replace(' · ' + selfMark, '').replace(selfMark, ''));
+                }
+            });
+            const selfBox = $('self-view');
+            const selfControl = $('self-control');
+            let selfOverride = false;
+            // The monitor the viewer's window is on, as the machine last said in screen.self (screen.monitor does not know it), and the one shown instead of it - not stored as
+            // a choice, but asked for again with the next session of this page (a new socket opens the primary one otherwise, which may be the viewer's own).
+            let selfViewer = -1;
+            let selfTarget = null;
+            const setSelfLocked = on => {
+                on = !!on;
+                if (on === selfLocked) {
+                    return;
+                }
+                if (on) {
+                    // What this page holds is let go while it still can be said; then nothing more goes out.
+                    releaseAll();
+                }
+                selfLocked = on;
+                $('self-view-text').textContent = say('selfView', 'Sie sehen gerade den PC, an dem Sie sitzen – das Bild zeigt sich selbst. Auflösung und Steuerung sind deshalb aus.', 'You are looking at the PC you sit at – the picture shows itself. Resolution and control are off for that reason.');
+                selfControl.textContent = say('selfControl', 'Trotzdem steuern', 'Control anyway');
+                selfBox.classList.toggle('hidden', !on);
+                document.body.classList.toggle('self-locked', on);
+                window.__screen.selfLocked = on;
+            };
+            selfControl.addEventListener('click', () => {
+                selfOverride = true;
+                setSelfLocked(false);
+                setStatus(say('selfControlled', 'Sie steuern den PC, an dem Sie sitzen.', 'You control the PC you sit at.'), true);
+            });
+            // Not chosen by the person: another monitor than the one this window is on, where there is one - looked at whenever the machine says which monitor it shows or
+            // which there are (screen.self may come before screen.ready, when the list is not known yet). True when another one was asked for.
+            const selfAway = current => {
+                if (!selfSeen || localStorage.getItem(monitorKey) !== null || selfViewer < 0 || selfViewer !== current || monitorList.length < 2) {
+                    return false;
+                }
+                const others = monitorList.filter(item => item.index !== selfViewer);
+                const target = others.find(item => item.primary) || others[0];
+                selfTarget = target.index;
+                window.__screen.selfTarget = selfTarget;
+                monitorSelect.value = String(target.index);
+                send('screen.config', { monitor: target.index });
+                return true;
+            };
+            const onSelf = data => {
+                window.__screen.selfView = !!data.selfView;
+                if (typeof data.viewerMonitor === 'number') {
+                    selfViewer = data.viewerMonitor;
+                    window.__screen.viewerMonitor = selfViewer;
+                }
+                if (!data.selfView) {
+                    // Once seen, it stays so for this page: the window may only be behind another tab for a moment.
+                    return;
+                }
+                selfSeen = true;
+                if (!selfOverride) {
+                    setSelfLocked(true);
+                }
+                if (typeof data.monitor === 'number') {
+                    selfAway(data.monitor);
+                }
+            };
 
             // Before a session of its own is opened: is this connection open already - in another window, on
             // another device, or left running when the app was closed? A second RDP sign-in of the same user makes
@@ -867,13 +1077,25 @@ public static class AgentScreenPage
                 sentFit = fitSize();
                 const query = new URLSearchParams({
                     session,
-                    monitor: localStorage.getItem('matgate.screen.monitor.' + server) || '0',
                     quality: qualitySelect.value,
                     maxWidth: String(Math.min(3840, maxWidth)),
                     resolution,
                     fitWidth: String(sentFit.fitWidth),
                     fitHeight: String(sentFit.fitHeight),
                 });
+                // A monitor only when the person chose one; otherwise the machine shows its primary monitor.
+                const chosenMonitor = localStorage.getItem(monitorKey);
+                if (chosenMonitor !== null && /^[0-9]+$/.test(chosenMonitor)) {
+                    query.set('monitor', chosenMonitor);
+                }
+                else if (selfTarget !== null) {
+                    // The viewer sits at this PC: the monitor shown instead of its own, again.
+                    query.set('monitor', String(selfTarget));
+                }
+                if (selfMark) {
+                    markTitle();
+                    query.set('selfMark', selfMark);
+                }
                 // The mode the page was opened with (/viewer/123456789?mode=view): a desk server takes it from the address of the socket ("view" = only watch, "control" = the default).
                 if (wantedMode) {
                     query.set('mode', wantedMode);
@@ -1108,26 +1330,72 @@ public static class AgentScreenPage
                         setStatus(text.connected);
                         remote.width = data.width;
                         remote.height = data.height;
-                        monitorSelect.replaceChildren(...(data.monitors || []).map(item => new Option(`${item.index + 1}: ${item.width}×${item.height}`, item.index, false, item.index === data.monitor)));
-                        monitorSelect.classList.toggle('hidden', (data.monitors || []).length < 2);
+                        fillMonitors(data.monitors, data.monitor);
+                        if (selfMark) {
+                            // Not every server passes the mark on when the screen opens (MatDesk's own viewer, for one): said once more on the way every server passes.
+                            markTitle();
+                            send('screen.config', { selfMark });
+                        }
+                        if (localStorage.getItem(monitorKey) === null && !selfAway(data.monitor)) {
+                            // Nothing chosen: the monitor shown instead of the viewer's own, or the primary one (an older machine or server may have opened the first a graphics card lists).
+                            const wanted = (selfTarget !== null && monitorList.find(item => item.index === selfTarget)) || monitorList.find(item => item.primary);
+                            if (wanted && wanted.index !== data.monitor) {
+                                monitorSelect.value = String(wanted.index);
+                                send('screen.config', { monitor: wanted.index });
+                            }
+                        }
                         if (soundWanted && soundUnlocked) {
                             startSound();
                         }
                         break;
                     case 'screen.monitor':
+                        if (remote.width && (remote.width !== data.width || remote.height !== data.height)) {
+                            // The machine's resolution changed: the picture area changes now because of it, not because of the person.
+                            monitorChangedAt = performance.now();
+                        }
                         remote.width = data.width;
                         remote.height = data.height;
-                        // The monitor's entry shows its size as it is now.
+                        // The monitor's entry shows its size as it is now - the whole list where the machine sends it.
                         // (While one window is the picture, width and height are that window's.)
-                        [...monitorSelect.options].filter(option => Number(option.value) === data.monitor)
-                            .forEach(option => option.textContent = `${data.monitor + 1}: ${data.monitorWidth || data.width}×${data.monitorHeight || data.height}`);
+                        if (data.monitors) {
+                            fillMonitors(data.monitors, data.monitor);
+                        }
+                        else {
+                            [...monitorSelect.options].filter(option => Number(option.value) === data.monitor)
+                                .forEach(option => option.textContent = `${data.monitor + 1}: ${data.monitorWidth || data.width}×${data.monitorHeight || data.height}`);
+                        }
                         if (data.modes) {
                             fillResolutions(data.modes, resolution);
                             resolutionSelect.classList.toggle('hidden', data.modes.length < 2);
                         }
+                        if (data.resolutionHeld === 'loop' && window.__screen.resolutionHeld !== 'loop') {
+                            setStatus(say('resolutionLoop', 'Die Auflösung des PCs bleibt jetzt, wie sie ist – sie hätte sich sonst immer weiter verkleinert.', 'The PC\'s resolution stays as it is now – it would have kept getting smaller.'), true);
+                        }
+                        window.__screen.resolutionHeld = data.resolutionHeld || '';
+                        if (data.sessionKind) {
+                            // Which Windows session the picture is of (a service shows a remote desktop session while nobody is at the console).
+                            window.__screen.windowsSession = { id: data.sessionId, kind: data.sessionKind };
+                            statusLine.title = data.sessionKind === 'rdp' ? say('sessionRdp', 'Remotedesktop-Sitzung {id}', 'Remote desktop session {id}').replace('{id}', data.sessionId) : '';
+                        }
+                        if (data.selfView) {
+                            onSelf({ selfView: true, monitor: data.monitor });
+                        }
+                        else {
+                            selfAway(data.monitor);
+                        }
+                        if (data.videoWidth && data.videoHeight) {
+                            videoSize = { width: data.videoWidth, height: data.videoHeight };
+                        }
                         notifyShell();
                         monitorSelect.value = String(data.monitor);
-                        localStorage.setItem('matgate.screen.monitor.' + server, String(data.monitor));
+                        break;
+                    case 'screen.monitors':
+                        fillMonitors(data.monitors, typeof data.monitor === 'number' ? data.monitor : Number(monitorSelect.value));
+                        selfAway(typeof data.monitor === 'number' ? data.monitor : Number(monitorSelect.value));
+                        notifyShell();
+                        break;
+                    case 'screen.self':
+                        onSelf(data);
                         break;
                     case 'screen.windows':
                         onWindows(data);
@@ -1139,6 +1407,18 @@ public static class AgentScreenPage
                         onCursor(data, payload);
                         break;
                     case 'screen.pointer':
+                        if (data.server) {
+                            // The remote desktop moved its pointer by itself (not following this mouse): drawn there until this mouse moves again - unless it is just where this page put it.
+                            if (lastMove && Math.abs(lastMove.x - data.x) <= 2 && Math.abs(lastMove.y - data.y) <= 2) {
+                                break;
+                            }
+                            // Whether it shows is the session's (screen.pointer local): a pointer it hid stays hidden where it moves it (a game, a 3D view).
+                            pointerAt = { x: data.x, y: data.y, visible: data.visible === false ? false : pointerAt.visible };
+                            serverPointer = true;
+                            window.__screen.serverPointer = { x: data.x, y: data.y };
+                            updateCursor();
+                            break;
+                        }
                         if (data.local) {
                             // Only whether the pointer shows; where it is, this page knows itself.
                             pointerAt = { ...pointerAt, visible: !!data.visible };
@@ -1147,7 +1427,7 @@ public static class AgentScreenPage
                         }
                         pointerAt = { x: data.x, y: data.y, visible: !!data.visible };
                         if (!gesture || gesture.kind !== 'pad') {
-                            cursor = { x: data.x, y: data.y };
+                            cursor = { x: data.x, y: data.y, w: remote.width, h: remote.height };
                         }
                         updateCursor();
                         break;
@@ -1258,13 +1538,22 @@ public static class AgentScreenPage
                 return {
                     x: Math.round((clientX - box.left) / box.width * remote.width),
                     y: Math.round((clientY - box.top) / box.height * remote.height),
+                    w: remote.width,
+                    h: remote.height,
                 };
             };
             let moveQueued = null;
             let moveSentAt = 0;
+            let lastMove = null;
+            // A move says for which picture size it was computed (ScreenFrames: w/h) - the size kept with the point when it was computed, not the one when it goes out a frame
+            // later (a screen.monitor may come between): the machine scales it to its monitor as it is when the move arrives.
+            const moveData = point => {
+                lastMove = { x: point.x, y: point.y };
+                return { t: 'm', x: point.x, y: point.y, w: point.w || remote.width, h: point.h || remote.height };
+            };
             const sendMove = () => {
                 if (moveQueued) {
-                    send('screen.input', { t: 'm', x: moveQueued.x, y: moveQueued.y });
+                    send('screen.input', moveData(moveQueued));
                     if (touchMode) {
                         pointerAt = { ...pointerAt, x: moveQueued.x, y: moveQueued.y, visible: true };
                         placePointer();
@@ -1288,7 +1577,7 @@ public static class AgentScreenPage
             };
             const flushMove = () => {
                 if (moveQueued) {
-                    send('screen.input', { t: 'm', x: moveQueued.x, y: moveQueued.y });
+                    send('screen.input', moveData(moveQueued));
                     moveQueued = null;
                 }
             };
@@ -1326,6 +1615,11 @@ public static class AgentScreenPage
             });
             canvas.addEventListener('pointermove', event => {
                 if (event.pointerType !== 'touch') {
+                    if (serverPointer) {
+                        // This mouse moves again: its own pointer, not the one the remote desktop put somewhere.
+                        serverPointer = false;
+                        updateCursor();
+                    }
                     queueMove(event.clientX, event.clientY);
                 }
             });
@@ -1453,8 +1747,8 @@ public static class AgentScreenPage
             const ensureCursor = () => {
                 if (!cursor) {
                     cursor = pointerAt.x || pointerAt.y
-                        ? { x: pointerAt.x, y: pointerAt.y }
-                        : { x: Math.round(remote.width / 2), y: Math.round(remote.height / 2) };
+                        ? { x: pointerAt.x, y: pointerAt.y, w: remote.width, h: remote.height }
+                        : { x: Math.round(remote.width / 2), y: Math.round(remote.height / 2), w: remote.width, h: remote.height };
                 }
                 return cursor;
             };
@@ -1497,18 +1791,20 @@ public static class AgentScreenPage
                 const speed = 1 + Math.min(2, Math.hypot(dx, dy) / 15);
                 at.x = Math.max(0, Math.min(remote.width - 1, Math.round(at.x + dx * factor * speed)));
                 at.y = Math.max(0, Math.min(remote.height - 1, Math.round(at.y + dy * factor * speed)));
+                at.w = remote.width;
+                at.h = remote.height;
                 if (!cursorQueued) {
                     cursorQueued = true;
                     requestAnimationFrame(() => {
                         cursorQueued = false;
-                        send('screen.input', { t: 'm', x: cursor.x, y: cursor.y });
+                        send('screen.input', moveData(cursor));
                         showCursor();
                     });
                 }
             };
             const buttonAtCursor = (number, down) => {
                 const at = ensureCursor();
-                send('screen.input', { t: 'm', x: at.x, y: at.y });
+                send('screen.input', moveData(at));
                 button(number, down);
             };
             const clickAtCursor = number => {
@@ -1903,6 +2199,13 @@ public static class AgentScreenPage
                 }
                 const scan = scanOf(event);
                 if (!scan) {
+                    return;
+                }
+                if (event.ctrlKey && event.altKey && event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft') && monitorList.length > 1) {
+                    // Ctrl+Alt+Shift+arrow: the next (or the previous) monitor - this page's own, not sent to the machine.
+                    event.preventDefault();
+                    swallowed.add(scan.code);
+                    nextMonitor(event.key === 'ArrowRight' ? 1 : -1);
                     return;
                 }
                 if (isPasteChord(event)) {
@@ -3427,7 +3730,7 @@ public static class AgentScreenPage
                     resolution = 'auto';
                     resolutionSelect.value = 'auto';
                     localStorage.setItem(resolutionKey, resolution);
-                    sendResolution();
+                    sendResolution(true);
                     notifyShell();
                 },
                 // What the machine would be asked for at this scale - for a control that shows it before it is set.
@@ -3442,14 +3745,12 @@ public static class AgentScreenPage
                     localStorage.setItem('matgate.screen.keyboard.resize', keyboardResize ? '1' : '0');
                     layout();
                     if (resolution === 'auto') {
-                        sendResolution();
+                        sendResolution(true);
                     }
                     notifyShell();
                 },
-                setMonitor: value => {
-                    monitorSelect.value = String(value);
-                    monitorSelect.dispatchEvent(new Event('change'));
-                },
+                setMonitor: value => chooseMonitor(value),
+                nextMonitor: () => nextMonitor(1),
                 setQuality: value => {
                     qualitySelect.value = value;
                     qualitySelect.dispatchEvent(new Event('change'));

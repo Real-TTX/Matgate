@@ -214,6 +214,39 @@ public sealed class DeskRelayTests
     }
 
     [Fact]
+    public async Task The_viewers_mark_reaches_the_device_and_without_a_monitor_asked_for_none_is_named()
+    {
+        using var rig = new Rig();
+        var pair = await SocketPair.CreateAsync();
+        using var _ = pair;
+        var devicePeer = new Peer(pair.Client);
+        var linking = AgentLink.AttachAsync(pair.Server, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, CancellationToken.None);
+        await devicePeer.HelloAsync("BUCH-02");
+        var link = await linking;
+        var target = new DeskTarget("555666778", "Buchhaltung", "device", link, null, WatchOnly: false);
+
+        // As DeskEndpoints makes it from the socket's address: no monitor (-1), the mark of the viewer's window title.
+        var request = new DeskScreenRequest(Session, DeskApi.PictureH264, "auto", "native", -1, 2560, 0, 0, SelfMark: "mgk3f9x2a1");
+        var (viewer, serving) = await rig.ConnectViewerAsync(target, Rig.Viewer(Rig.User("anna")), asked: request);
+        await viewer.SendAsync(DeskOps.Hello);
+        await viewer.ExpectAsync(DeskOps.Accepted);
+        var open = await devicePeer.ExpectAsync("screen.open");
+        Assert.Equal("mgk3f9x2a1", open.Text(ScreenFrames.SelfMark));
+        Assert.Null(open.Data!["monitor"]);
+        await devicePeer.SendAsync("screen.open", new JsonObject { ["width"] = 800 }, kind: "res", id: open.Id);
+        await viewer.ExpectAsync("screen.ready");
+
+        // Said once more in screen.config (the way every server passes), with the person's own fit: both reach the device as they are.
+        await viewer.SendAsync("screen.config", Peer.Data(Session, (ScreenFrames.SelfMark, "mgk3f9x2a1"), (ScreenFrames.FitUser, true)));
+        var config = await devicePeer.ExpectAsync("screen.config");
+        Assert.Equal("mgk3f9x2a1", config.Text(ScreenFrames.SelfMark));
+        Assert.True(config.Bool(ScreenFrames.FitUser));
+
+        await viewer.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+        await serving.WaitAsync(Peer.Wait);
+    }
+
+    [Fact]
     public async Task An_installed_device_needs_no_password_and_no_question_but_the_rights_of_the_user()
     {
         using var rig = new Rig();

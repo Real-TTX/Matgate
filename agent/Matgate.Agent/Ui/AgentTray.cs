@@ -38,6 +38,14 @@ internal sealed class AgentTray
     // otherwise it would show the old version until the next sign-in.
     private static readonly (DateTime, long) StartedFrom = Stamp();
 
+    // A tray never runs as SYSTEM (Run refuses: the screen helper starts it with the person's own token, and an older tray of SYSTEM that restarts after an update ends at once). Should
+    // one get this far all the same, it opens nothing - no Explorer, no setup - on the person's desktop.
+#if AGENT_WINDOWS
+    private static bool AsSystem { get; } = SessionNative.IsLocalSystem;
+#else
+    private static bool AsSystem => false;
+#endif
+
     // A device that is looked at shows its notice from this icon: ending it while somebody looks is refused (the Info window says why). The helper starts it again if it was ended some other way.
     private void Quit()
     {
@@ -60,7 +68,13 @@ internal sealed class AgentTray
             Open = ShowInfo,
             Info = ShowInfo,
             SetUp = OpenSetup,
-            LogFolder = () => AgentInstall.OpenFolder(AgentInstall.DataFolder),
+            LogFolder = () =>
+            {
+                if (!AsSystem)
+                {
+                    AgentInstall.OpenFolder(AgentInstall.DataFolder);
+                }
+            },
         };
         Look();
         Describe();
@@ -73,6 +87,11 @@ internal sealed class AgentTray
     // macOS it opens as this person and asks for an administrator's rights when it installs.
     private static void OpenSetup()
     {
+        if (AsSystem)
+        {
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
             _ = Task.Run(() => AgentInstall.RunElevated([], wait: false));
@@ -89,11 +108,21 @@ internal sealed class AgentTray
         }
     }
 
-    // One icon per signed-in person; a second start (the Start menu entry while the icon runs) asks the running one to show Info.
-    public static int Run()
+    // One icon per signed-in person; a second start (the Start menu entry while the icon runs) asks the running one to show Info - one of the screen helper ("tray --ensure") only
+    // makes sure it runs. Never as SYSTEM: such a tray on a person's desktop would show the agent's token (Verbindungsdaten), open Explorer and start, stop and restart the service
+    // for whoever sits there or steers the PC. Agent 0.20 started it so; that tray restarts itself from the new program after the update - and ends here. The helper then starts
+    // the person's own within 20 s (NoticeKeeper).
+    public static int Run(string[] args)
     {
-        using var single = new MatSingleInstance("MatgateAgentTray");
-        if (!single.TryClaim(["info"]))
+        if (AsSystem)
+        {
+            AgentLog.Write("Tray: not started - it runs as SYSTEM, never on a person's desktop.");
+            return 0;
+        }
+
+        using var single = new MatSingleInstance(Matgate.Agent.Desk.DeskNoticeKeeper.TrayProduct);
+        var ensure = args.Contains(Matgate.Agent.Desk.DeskNoticeKeeper.EnsureArgument);
+        if (!single.TryClaim(ensure ? [Matgate.Agent.Desk.DeskNoticeKeeper.Ensure] : ["info"]))
         {
             return 0;
         }

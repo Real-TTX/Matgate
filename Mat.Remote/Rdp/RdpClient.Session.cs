@@ -511,7 +511,7 @@ public sealed partial class RdpClient
         _fragmentsLength += data.Length;
     }
 
-    private void FastUpdate(int code, ReadOnlySpan<byte> data)
+    internal void FastUpdate(int code, ReadOnlySpan<byte> data)
     {
         var reader = new WireReader(data);
         switch (code)
@@ -538,6 +538,14 @@ public sealed partial class RdpClient
                 break;
             case 6:
                 _handler.CursorDefault();
+                break;
+            case 8:
+                // FASTPATH_UPDATETYPE_PTR_POSITION: where the server put the pointer (xPos, yPos).
+                if (reader.Remaining >= 4)
+                {
+                    _handler.PointerMoved(reader.U16(), reader.U16());
+                }
+
                 break;
             case 9:
                 ColorPointer(ref reader, 24, false);
@@ -668,13 +676,21 @@ public sealed partial class RdpClient
 
     // ---- pointers ------------------------------------------------------------------------------------------
 
-    private void SlowPointer(ReadOnlySpan<byte> data)
+    internal void SlowPointer(ReadOnlySpan<byte> data)
     {
         var reader = new WireReader(data);
         var type = reader.U16();
         reader.U16();
         switch (type)
         {
+            case 3:
+                // TS_PTRMSGTYPE_POSITION: where the server put the pointer (TS_POINTERPOSATTRIBUTE: xPos, yPos).
+                if (reader.Remaining >= 4)
+                {
+                    _handler.PointerMoved(reader.U16(), reader.U16());
+                }
+
+                break;
             case 1:
                 if (reader.U32() == 0)
                 {

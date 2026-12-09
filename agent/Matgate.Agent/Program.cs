@@ -65,7 +65,7 @@ try
         case "uninstall":
             return OnWindowThread(() => RunUninstall(args));
         case "tray":
-            return OnWindowThread(AgentTray.Run);
+            return OnWindowThread(() => AgentTray.Run(args));
         case "connection-info":
             // The values for Matgate in a window of their own - what the tray opens with administrator rights where
             // the settings are not the signed-in user's to read.
@@ -687,6 +687,7 @@ static async Task RunAgentAsync(string[] args, string version)
     AgentStatus.Controls = () => screen.ViewerControls;
     AgentStatus.Supporter = () => config.DeskSupporter is { Length: > 0 } supporter ? supporter : null;
     AgentStatus.ServerName = () => config.DeskServerName is { Length: > 0 } serverName ? serverName : null;
+    AgentStatus.ViewedMonitor = () => screen.ViewedMonitor;
 
     // What this agent offers on a connection: everything it has. The tunnel's streams belong to one connection, so the list
     // (and the tunnel in it) is made anew for each.
@@ -705,7 +706,8 @@ static async Task RunAgentAsync(string[] args, string version)
         new UpdatesAgentPlugin(config, updates, () =>
         {
             // A new version: as a service a non-zero exit makes the system start the agent again (Windows' failure
-            // actions with its updater, systemd, launchd).
+            // actions with its updater, systemd, launchd). The screen ends first and puts back a resolution it changed (a helper does that when its pipe closes).
+            (screen as Matgate.Agent.Screen.ScreenPlugin)?.StopAll("update");
             Environment.Exit(AgentStatus.Mode == "service" ? 1 : 0);
         }),
         new MachineAgentPlugin(config, directory),

@@ -46,15 +46,26 @@ public static class AgentStatus
 
     public static Func<string?> ServerName { get; set; } = () => null;
 
+    // The monitor the open screen session shows (device name and place in physical pixels): the notice draws its frame around that one. Null when not known.
+    public static Func<(string Name, int Left, int Top, int Width, int Height)?> ViewedMonitor { get; set; } = () => null;
+
     // Step 11 B: a device that an app or a QuickDesk session set up (DeskManaged) shows the person at the PC who looks: Desk says it is such a device, Viewer is the name of whoever looks (the account's shown
     // name - no secret), Controls whether they steer, Supporter/ServerName who set it up and for which server. The tray draws the red frame and the bar from these (Ui/ViewerOverlay).
-    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started, bool Viewed = false, bool Desk = false, string? Viewer = null, bool Controls = false, string? Supporter = null, string? ServerName = null);
+    // Monitor and its place (MonitorLeft ... MonitorHeight, physical pixels): the monitor the session shows - the frame and the bar go there, the other monitors get a small hint.
+    public sealed record Snapshot(string Version, int Port, string Mode, int Terminals, DateTimeOffset Started, bool Viewed = false, bool Desk = false, string? Viewer = null, bool Controls = false, string? Supporter = null, string? ServerName = null,
+        string? Monitor = null, int MonitorLeft = 0, int MonitorTop = 0, int MonitorWidth = 0, int MonitorHeight = 0);
 
     private static readonly DateTimeOffset Started = DateTimeOffset.Now;
 
-    public static Snapshot Current() => new(
-        typeof(AgentStatus).Assembly.GetName().Version?.ToString() ?? "0",
-        Port, Mode, OpenTerminals(), Started, Viewed(), Desk(), Desk() ? Viewer() : null, Desk() && Controls(), Desk() ? Supporter() : null, Desk() ? ServerName() : null);
+    public static Snapshot Current()
+    {
+        var desk = Desk();
+        var monitor = desk ? ViewedMonitor() : null;
+        return new(
+            typeof(AgentStatus).Assembly.GetName().Version?.ToString() ?? "0",
+            Port, Mode, OpenTerminals(), Started, Viewed(), desk, desk ? Viewer() : null, desk && Controls(), desk ? Supporter() : null, desk ? ServerName() : null,
+            monitor?.Name, monitor?.Left ?? 0, monitor?.Top ?? 0, monitor?.Width ?? 0, monitor?.Height ?? 0);
+    }
 
     public static void StartServer(CancellationToken stopping)
     {
