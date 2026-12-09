@@ -163,8 +163,16 @@ internal sealed class MemoryDirectory : IDeskDirectory
     // Pat has no right to make devices (the host program's rights); everybody else who is switched on has.
     public Task<bool> MayRegisterDeviceAsync(DeskPerson person, CancellationToken cancellationToken) => Task.FromResult(person.IsEnabled && person != Pat);
 
+    // A test sets this to make the registration fail as if the device to renew had been removed in the meantime.
+    public bool RegistrationFails { get; set; }
+
     public Task<DeskDeviceRegistration> RegisterDeviceAsync(DeskPerson person, DeskDeviceRequest request, CancellationToken cancellationToken)
     {
+        if (RegistrationFails)
+        {
+            return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.UnknownDevice));
+        }
+
         lock (Made)
         {
             var mine = Made.Where(device => device.OwnerId == person.Id).ToList();

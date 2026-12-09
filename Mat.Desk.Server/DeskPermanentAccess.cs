@@ -343,6 +343,7 @@ public sealed class DeskPermanentAccess(
                 return new RedeemResult(RedeemOutcome.NotSupported);
             default:
                 Failed("install_failed");
+                Journal(offer.UserId, offer.UserName, offer.DeskId, offer.HostName, "Desk permanent access failed", "install_failed", address);
                 return new RedeemResult(RedeemOutcome.BadRequest);
         }
     }

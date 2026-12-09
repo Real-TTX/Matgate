@@ -502,6 +502,21 @@ public sealed partial class DeskServerTests
     }
 
     [Fact]
+    public async Task A_trade_whose_registration_fails_is_told_and_journalled_once_whatever_the_host_reports_after_it()
+    {
+        using var rig = await OpenQuickSessionAsync();
+        var offer = await OfferAsync(rig);
+        var permit = await GrantAsync(rig, offer);
+        _directory.RegistrationFails = true;
+
+        var failed = await RedeemAsync(permit);
+
+        Assert.Equal(HttpStatusCode.BadRequest, failed.StatusCode);
+        await AssertRefusedOnceAsync(rig, offer, "install_failed");
+        Assert.Empty(_directory.Made);
+    }
+
+    [Fact]
     public async Task The_wrong_PC_key_tells_nobody_and_journals_nothing_and_the_right_PC_can_still_trade_the_permit()
     {
         using var rig = await OpenQuickSessionAsync();
