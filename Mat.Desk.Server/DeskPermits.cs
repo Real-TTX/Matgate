@@ -266,6 +266,19 @@ public sealed class DeskPermits
         }
     }
 
+    // The server refused the trade after it had accepted the permit (setting off, limit, not allowed): the offer is over and the supporter was told the exact reason. The host's own report of the
+    // failed installation that follows (desk.permitResult) is ignored then - one answer, one journal line. No device exists yet, so there is nothing to undo.
+    public void Refuse(PermanentOffer offer)
+    {
+        lock (_gate)
+        {
+            if (offer.State == OfferState.Redeemed && offer.DeviceKey is null)
+            {
+                offer.State = OfferState.Failed;
+            }
+        }
+    }
+
     // The installer brings the permit and the key of the PC it runs on. Once: the permit is used up the moment it is accepted, whatever happens after (a failed registration needs a new yes).
     public (RedeemProblem Problem, PermanentOffer? Offer) Redeem(string? permit, string pcKeyHash)
     {

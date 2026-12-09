@@ -459,6 +459,67 @@ public sealed partial class DeskServerTests
         Assert.Empty(_directory.Made);
     }
 
+    // The host reports the failed installation after the server refused the trade: the supporter has heard the exact reason already, and nothing is told or journalled a second time.
+    private async Task AssertRefusedOnceAsync(Rig rig, string offer, string reason)
+    {
+        Assert.Equal(reason, (await StateAsync(rig, DeskPermanentStates.Failed))["reason"]!.GetValue<string>());
+        await SendAsync(rig.Host, DeskOps.PermitResult, new JsonObject { ["session"] = PermanentSession, ["offer"] = offer, ["ok"] = false, ["reason"] = "install_failed" });
+        await AssertSilentAsync(rig.Viewer);
+        Assert.Equal(reason, Assert.Single(_memory.Log, line => line.Kind == "Desk permanent access failed").Outcome);
+    }
+
+    [Fact]
+    public async Task A_trade_the_server_refuses_because_the_setting_is_off_is_told_and_journalled_once_whatever_the_host_reports_after_it()
+    {
+        var settings = _app.Services.GetRequiredService<DeskSettingsStore>();
+        using var rig = await OpenQuickSessionAsync();
+        var offer = await OfferAsync(rig);
+        var permit = await GrantAsync(rig, offer);
+        settings.Save(new DeskSettings { QuickDeskUnattended = false });
+
+        var refused = await RedeemAsync(permit);
+
+        Assert.Equal((HttpStatusCode.Forbidden, PermitErrors.Off), (refused.StatusCode, await ErrorAsync(refused)));
+        await AssertRefusedOnceAsync(rig, offer, "off");
+        Assert.Empty(_directory.Made);
+    }
+
+    [Fact]
+    public async Task A_trade_the_server_refuses_because_of_the_account_limit_is_told_and_journalled_once_whatever_the_host_reports_after_it()
+    {
+        var settings = _app.Services.GetRequiredService<DeskSettingsStore>();
+        settings.Save(new DeskSettings { MaxDevicesPerAccount = 2 });
+        using var rig = await OpenQuickSessionAsync();
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Request(HttpMethod.Post, DeskApi.DevicesPath, rig.Token, new DeviceRequest("ANDERER-PC", "windows", null, null, null, "other")))).StatusCode);
+        var offer = await OfferAsync(rig);
+        var permit = await GrantAsync(rig, offer);
+        settings.Save(new DeskSettings { MaxDevicesPerAccount = 1 });
+
+        var full = await RedeemAsync(permit);
+
+        Assert.Equal((HttpStatusCode.Conflict, PermitErrors.TooManyDevices), (full.StatusCode, await ErrorAsync(full)));
+        await AssertRefusedOnceAsync(rig, offer, "limit");
+    }
+
+    [Fact]
+    public async Task The_wrong_PC_key_tells_nobody_and_journals_nothing_and_the_right_PC_can_still_trade_the_permit()
+    {
+        using var rig = await OpenQuickSessionAsync();
+        var offer = await OfferAsync(rig);
+        var permit = await GrantAsync(rig, offer);
+
+        var other = await RedeemAsync(permit, PcKey.Compute("fedcba98-7654-3210-fedc-ba9876543210", _base));
+        Assert.Equal((HttpStatusCode.Forbidden, PermitErrors.Invalid), (other.StatusCode, await ErrorAsync(other)));
+        await AssertSilentAsync(rig.Viewer);
+        Assert.DoesNotContain(_memory.Log, line => line.Kind == "Desk permanent access failed");
+
+        Assert.Equal(HttpStatusCode.OK, (await RedeemAsync(permit)).StatusCode);
+        await StateAsync(rig, DeskPermanentStates.Registered);
+        await SendAsync(rig.Host, DeskOps.PermitResult, new JsonObject { ["session"] = PermanentSession, ["offer"] = offer, ["ok"] = true });
+        await StateAsync(rig, DeskPermanentStates.Done);
+        Assert.Single(_directory.Made);
+    }
+
     [Fact]
     public async Task The_account_limit_is_told_before_the_person_is_asked_and_holds_when_the_permit_is_traded()
     {

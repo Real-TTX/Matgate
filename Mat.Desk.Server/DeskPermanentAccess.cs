@@ -277,7 +277,12 @@ public sealed class DeskPermanentAccess(
             return new RedeemResult(RedeemOutcome.Invalid);
         }
 
-        void Failed(string reason) => offer.Notify(new DeskPermanentState(offer.Session, DeskPermanentStates.Failed, reason));
+        // The supporter hears the reason, and the offer is closed: the host's report of the failed installation that follows must not tell (and journal) it a second time.
+        void Failed(string reason)
+        {
+            permits.Refuse(offer);
+            offer.Notify(new DeskPermanentState(offer.Session, DeskPermanentStates.Failed, reason));
+        }
 
         if (problem == DeskPermits.RedeemProblem.SessionEnded)
         {
