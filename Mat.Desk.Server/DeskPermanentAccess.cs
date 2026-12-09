@@ -356,8 +356,10 @@ public sealed class DeskPermanentAccess(
             return false;
         }
 
+        var removed = await desk.TakeDeviceAwayAsync(person, key, offer.HostName, DeviceOrigins.QuickDesk, offer.DeviceDeskId ?? offer.DeskId, address, any: false, cancellationToken, tellAgent: false);
+        // The supporter hears it only when the device is really gone.
         offer.Notify(new DeskPermanentState(offer.Session, DeskPermanentStates.Failed, "install_failed"));
-        return await desk.TakeDeviceAwayAsync(person, key, offer.HostName, DeviceOrigins.QuickDesk, offer.DeviceDeskId ?? offer.DeskId, address, any: false, cancellationToken, tellAgent: false);
+        return removed;
     }
 
     // ---- helpers

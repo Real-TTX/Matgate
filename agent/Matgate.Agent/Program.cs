@@ -664,7 +664,7 @@ static async Task RunAgentAsync(string[] args, string version)
     // update plugin either - the server (its operator, or somebody who took it over) must not be able to bring code that then runs as LocalSystem or root; what the agent
     // has been checked against is the package the app installed. A newer agent is the app's to install (it checks the package against the manifest of its release).
     // Step 11: the one thing besides the screen is the instruction to remove itself when the server took the device away (DeskManagementPlugin).
-    IReadOnlyList<IAgentPlugin> Offer() => config.DeskManaged ? [new ScreenAgentPlugin(screen), new DeskManagementPlugin(config)] : OfferAll();
+    IReadOnlyList<IAgentPlugin> Offer() => config.DeskManaged ? [new ScreenAgentPlugin(screen), new Matgate.Agent.Desk.DeskManagementPlugin(() => config.DeskManaged, () => SelfUninstall.Start(AgentLog.Write))] : OfferAll();
 
     IReadOnlyList<IAgentPlugin> OfferAll() =>
     [

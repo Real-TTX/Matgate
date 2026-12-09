@@ -231,6 +231,12 @@ public sealed class DeskPermanentHost
     // The permit: only for the offer the person said yes to, once.
     private async Task PermitAsync(string session, string id, string? permit, int expiresIn, Func<AgentFrame, Task> send)
     {
+        if (string.IsNullOrWhiteSpace(permit) || !permit.StartsWith(DeskApi.PermitPrefix, StringComparison.Ordinal) || permit.Length > 100)
+        {
+            // Not a permit.
+            return;
+        }
+
         Offer? offer;
         lock (_gate)
         {
@@ -241,7 +247,7 @@ public sealed class DeskPermanentHost
             }
         }
 
-        if (offer is null || string.IsNullOrWhiteSpace(permit) || !permit.StartsWith(DeskApi.PermitPrefix, StringComparison.Ordinal) || permit.Length > 100)
+        if (offer is null)
         {
             // Nobody asked for this, or the person did not say yes to it: no installation, whatever the server sends.
             return;
@@ -298,7 +304,7 @@ public sealed class DeskPermanentHost
     }
 
     // What a supporter or a server calls itself is shown on the person's screen: no control characters, no line breaks, no format characters (U+202E reverses text), 60 characters.
-    internal static string Clean(string? text, string fallback)
+    public static string Clean(string? text, string fallback)
     {
         var clean = new string((text ?? "").Where(character => !char.IsControl(character) && char.GetUnicodeCategory(character) is not System.Globalization.UnicodeCategory.Format).ToArray()).Trim();
         if (clean.Length > 60)

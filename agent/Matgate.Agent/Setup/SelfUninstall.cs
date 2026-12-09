@@ -46,37 +46,3 @@ internal static class SelfUninstall
         }
     }
 }
-
-// The one event this agent takes from the server besides the screen: desk.uninstall. Nothing else of an agent's plugins is offered on a device like this.
-internal sealed class DeskManagementPlugin(AgentConfig config) : IAgentPlugin
-{
-    private int _started;
-
-    public void Describe(System.Text.Json.Nodes.JsonArray plugins, System.Text.Json.Nodes.JsonObject hello)
-    {
-        // Nothing to say: the server knows what a device like this takes.
-    }
-
-    public bool Answers(string op) => false;
-
-    public Task<AgentFrame> AnswerAsync(AgentFrame request, Func<AgentFrame, Task> send, CancellationToken cancellationToken) =>
-        throw new InvalidOperationException("The agent does not offer this.");
-
-    public bool TakesEvent(string op) => op == DeskOps.Uninstall;
-
-    public Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
-    {
-        // Only a device that an app set up; once.
-        if (config.DeskManaged && Interlocked.Exchange(ref _started, 1) == 0)
-        {
-            AgentLog.Write("The server took this device away (desk.uninstall): the agent removes itself.");
-            SelfUninstall.Start(AgentLog.Write);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public void Detached(Func<AgentFrame, Task> send)
-    {
-    }
-}
