@@ -182,6 +182,10 @@ docker exec matgate-tests-matgate-1 sh -c 'echo "[]" > /data/workspaces.json'
 docker restart matgate-tests-matgate-1
 ```
 
+`desk-input-paused.js` is the exception: it needs no stack, no agent and no login. It takes the screen page
+from the source, plays the socket itself and checks that the viewer shows "input paused" and sends no input
+while the customer is asked about permanent access (`NODE_PATH=tests/node_modules node tests/desk-input-paused.js`).
+
 ## Writing another one
 
 Copy the shortest script that is close to what you need (`tab-scrollbar.js` is a good start) and
