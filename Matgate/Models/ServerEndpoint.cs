@@ -143,6 +143,15 @@ public sealed class ServerEndpoint
     // What tells the computer from another one of the same name (the app sends a hash of the machine's id): the app finds its own device again by it.
     public string DeskInstallId { get; set; } = "";
 
+    // Step 11: where the device came from - DeviceOrigins ("thixdesk": the person's own app, "quickdesk": a supporter offered it in a QuickDesk session and the person at the PC agreed) - and the shown
+    // name of the account that set it up (the supporter), for the list of devices. Empty on a device from before.
+    public string DeskOrigin { get; set; } = "";
+
+    public string DeskSupporter { get; set; } = "";
+
+    // The last time the agent of such a device was connected (set when it attaches and when it detaches).
+    public DateTimeOffset? DeskLastSeen { get; set; }
+
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 

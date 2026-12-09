@@ -22,7 +22,10 @@ internal sealed class AgentTray
     private readonly IClassicDesktopStyleApplicationLifetime _lifetime;
     private readonly MatTrayMenu _menu;
     private readonly MatTray _tray;
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    // Step 11 B: the red frame and the bar while somebody looks at a device that an app or a QuickDesk session set up.
+    private readonly ViewerOverlay _overlay = new();
+    private int _ticks;
     private MatInfoWindow? _info;
     private ConnectionWindow? _connection;
     private AgentStatus.Snapshot? _status;
@@ -35,10 +38,22 @@ internal sealed class AgentTray
     // otherwise it would show the old version until the next sign-in.
     private static readonly (DateTime, long) StartedFrom = Stamp();
 
+    // A device that is looked at shows its notice from this icon: ending it while somebody looks is refused (the Info window says why). The helper starts it again if it was ended some other way.
+    private void Quit()
+    {
+        if (_status is { Desk: true, Viewed: true })
+        {
+            ShowInfo();
+            return;
+        }
+
+        _lifetime.Shutdown();
+    }
+
     private AgentTray(AgentApp app, IClassicDesktopStyleApplicationLifetime lifetime)
     {
         _lifetime = lifetime;
-        _menu = new MatTrayMenu(AgentInstall.ProductName, AgentVersion.Number, quit: () => lifetime.Shutdown())
+        _menu = new MatTrayMenu(AgentInstall.ProductName, AgentVersion.Number, quit: Quit)
         {
             // "Matgate Agent öffnen": the agent has no page of its own and does not know the address of the Matgate that connects
             // to it, so it opens Info (TRAY-01: the window, or the web page, or Info).
@@ -87,7 +102,14 @@ internal sealed class AgentTray
         var code = AgentApp.Run((app, lifetime) =>
         {
             var tray = new AgentTray(app, lifetime);
-            single.SecondStart += (_, _) => Dispatcher.UIThread.Post(tray.ShowInfo);
+            single.SecondStart += (_, started) =>
+            {
+                // The helper only asks whether a tray runs: no window for that.
+                if (!started.Contains(Matgate.Agent.Desk.DeskNoticeKeeper.Ensure))
+                {
+                    Dispatcher.UIThread.Post(tray.ShowInfo);
+                }
+            };
             tray.RestartRequested += () =>
             {
                 restart = true;
@@ -127,6 +149,13 @@ internal sealed class AgentTray
     private void Refresh()
     {
         Look();
+        // The notice on the PC follows every look at the agent (every two seconds); the rest of the icon is redrawn every fourth second as before.
+        _overlay.Update(_status);
+        if (++_ticks % 2 != 0)
+        {
+            return;
+        }
+
         Describe();
         if (_state.Kind == MatStateKind.Running)
         {
@@ -234,6 +263,11 @@ internal sealed class AgentTray
             // Worth knowing before a restart - it ends them.
             facts.Add(new("Terminals", status.Terminals == 0 ? "keine offen" : $"{status.Terminals} offen"));
             facts.Add(new("Bildschirm", status.Viewed ? "wird gerade angesehen" : "niemand sieht zu"));
+            // Step 11 B: a PC that was set up for remote maintenance says by whom (and how to remove it).
+            if (status.Desk && ViewerOverlay.DescribeOrigin(status.Supporter, status.ServerName) is { } origin)
+            {
+                facts.Add(new("Fernwartung", origin + " - entfernen: Windows unter Programme und Features, macOS mit dem Skript im Ordner Programme"));
+            }
         }
 
         facts.Add(new("Datenordner", InstallFolders.Data, IsMono: true));

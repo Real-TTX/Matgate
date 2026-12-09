@@ -19,6 +19,9 @@ public sealed class DeskInvite
 }
 
 // How the server treats QuickDesk and what it calls itself (Matgate: desk-settings.json): Administration -> Remote maintenance.
+// Written as JSON by a host program that keeps files: the two newer settings (step 11) are written only when they are not the default, so that a file that never had them is written back
+// exactly as it was read (and an older Matgate that reads a newer file simply does not know them).
+[System.Text.Json.Serialization.JsonConverter(typeof(DeskSettingsJson))]
 public sealed class DeskSettings
 {
     // DeskApi.QuickOn | QuickInvite | QuickOff. A server that never set it: on.
@@ -26,6 +29,14 @@ public sealed class DeskSettings
 
     // The name an app shows for this server ("Support Schmoldt IT"). Empty: "Matgate".
     public string DisplayName { get; set; } = "";
+
+    // Step 11 A: how many installed devices one account may have (devices an app or QuickDesk set up for it): 1 to DeskApi.MaxDevicesPerAccountLimit; a file from before says nothing: 25.
+    public int MaxDevicesPerAccount { get; set; } = DeskApi.DefaultMaxDevicesPerAccount;
+
+    // Step 11 B: "Dauerhafter Zugriff aus QuickDesk" - a supporter may offer it in a running QuickDesk session (feature "quickdesk-unattended"). A file from before says nothing: on.
+    public bool QuickDeskUnattended { get; set; } = true;
+
+    public static int NormalizeMaxDevices(int value) => value < 1 ? DeskApi.DefaultMaxDevicesPerAccount : Math.Min(value, DeskApi.MaxDevicesPerAccountLimit);
 
     public static string NormalizeMode(string? mode) =>
         mode is DeskApi.QuickOn or DeskApi.QuickInvite or DeskApi.QuickOff ? mode : DeskApi.QuickOn;
@@ -68,6 +79,14 @@ public sealed class DeskLogEntry
     // The viewer got control during a session that started in "view" (and may have lost it again).
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ControlGranted { get; set; }
+
+    // Step 11: the address the person (or, for a permit, the installer) came from - written for device and permanent-access lines; not written when empty, so an older line looks as it did.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Address { get; set; }
+
+    // Step 11: more about a line of a device or of permanent access - the device's origin ("thixdesk", "quickdesk") for "Desk device ..." lines. Not written when empty.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; set; }
 }
 
 // The fixed Desk-ID of a PC (step 10), as the server keeps it: only the hash of the PC's key (PcKey.Hash), never the key. "LastUsed": the last time a host of this PC registered or
@@ -108,6 +127,9 @@ public sealed class DeskActiveSession
 
     public string Viewer { get; internal set; } = "";
 
+    // The account of the viewer (step 11: a permit is bound to the supporter who offered it).
+    public Guid ViewerId { get; internal set; }
+
     public DateTimeOffset Started { get; internal set; }
 
     public string? Mode { get; internal set; }
@@ -117,4 +139,61 @@ public sealed class DeskActiveSession
 
     // Control was granted during a session that began in "view".
     public bool ControlGranted { get; internal set; }
+}
+
+// The JSON form of DeskSettings (see there): quickDesk and displayName always, maxDevicesPerAccount and quickDeskUnattended when they differ from the defaults. Unknown names are skipped.
+internal sealed class DeskSettingsJson : System.Text.Json.Serialization.JsonConverter<DeskSettings>
+{
+    public override DeskSettings Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
+    {
+        var settings = new DeskSettings();
+        if (reader.TokenType != System.Text.Json.JsonTokenType.StartObject)
+        {
+            throw new System.Text.Json.JsonException("The desk settings are an object.");
+        }
+
+        while (reader.Read() && reader.TokenType != System.Text.Json.JsonTokenType.EndObject)
+        {
+            var name = reader.GetString() ?? "";
+            reader.Read();
+            switch (name.ToLowerInvariant())
+            {
+                case "quickdesk" when reader.TokenType == System.Text.Json.JsonTokenType.String:
+                    settings.QuickDesk = reader.GetString() ?? "";
+                    break;
+                case "displayname" when reader.TokenType == System.Text.Json.JsonTokenType.String:
+                    settings.DisplayName = reader.GetString() ?? "";
+                    break;
+                case "maxdevicesperaccount" when reader.TokenType == System.Text.Json.JsonTokenType.Number:
+                    settings.MaxDevicesPerAccount = reader.TryGetInt32(out var max) ? max : DeskApi.DefaultMaxDevicesPerAccount;
+                    break;
+                case "quickdeskunattended" when reader.TokenType is System.Text.Json.JsonTokenType.True or System.Text.Json.JsonTokenType.False:
+                    settings.QuickDeskUnattended = reader.GetBoolean();
+                    break;
+                default:
+                    reader.Skip();
+                    break;
+            }
+        }
+
+        return settings;
+    }
+
+    public override void Write(System.Text.Json.Utf8JsonWriter writer, DeskSettings value, System.Text.Json.JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("quickDesk", value.QuickDesk);
+        writer.WriteString("displayName", value.DisplayName);
+        if (value.MaxDevicesPerAccount != DeskApi.DefaultMaxDevicesPerAccount)
+        {
+            writer.WriteNumber("maxDevicesPerAccount", value.MaxDevicesPerAccount);
+        }
+
+        if (!value.QuickDeskUnattended)
+        {
+            writer.WriteBoolean("quickDeskUnattended", false);
+        }
+
+        writer.WriteEndObject();
+    }
 }

@@ -40,4 +40,7 @@ public sealed class DeskServerOptions
     // GET /api/desk/attach with a token that is not a QuickDesk token (mdq_...): the connection of an installed agent, which only the host program knows
     // how to check. It answers the request (accepts the socket, or sets a status). Without it such a token gets 401.
     public Func<HttpContext, Task>? AttachAgent { get; set; }
+
+    // Step 11 B: how long the person at a PC has to answer the question "permanent access?" before it closes (DeskApi.PermanentAnswerTime). Tests make it short.
+    public TimeSpan PermanentAnswerTime { get; set; } = DeskApi.PermanentAnswerTime;
 }

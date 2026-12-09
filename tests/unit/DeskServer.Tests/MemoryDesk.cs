@@ -44,13 +44,13 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
         }
     }
 
-    public DeskSettings LoadSettings() => new() { QuickDesk = Settings.QuickDesk, DisplayName = Settings.DisplayName };
+    public DeskSettings LoadSettings() => new() { QuickDesk = Settings.QuickDesk, DisplayName = Settings.DisplayName, MaxDevicesPerAccount = Settings.MaxDevicesPerAccount, QuickDeskUnattended = Settings.QuickDeskUnattended };
 
     public void SaveSettings(DeskSettings settings)
     {
         lock (_gate)
         {
-            Settings = new DeskSettings { QuickDesk = settings.QuickDesk, DisplayName = settings.DisplayName };
+            Settings = new DeskSettings { QuickDesk = settings.QuickDesk, DisplayName = settings.DisplayName, MaxDevicesPerAccount = settings.MaxDevicesPerAccount, QuickDeskUnattended = settings.QuickDeskUnattended };
         }
     }
 
@@ -113,7 +113,7 @@ internal sealed class MemoryDirectory : IDeskDirectory
 {
     public static readonly DeskPerson Supporter = new(Guid.Parse("00000000-0000-0000-0000-000000000001"), "sue", "Sue Support", true, SeesAllSessions: false);
 
-    public static readonly DeskPerson Boss = new(Guid.Parse("00000000-0000-0000-0000-000000000002"), "boss", "", true, SeesAllSessions: true);
+    public static readonly DeskPerson Boss = new(Guid.Parse("00000000-0000-0000-0000-000000000002"), "boss", "", true, SeesAllSessions: true, IsAdmin: true);
 
     public static readonly DeskPerson Pat = new(Guid.Parse("00000000-0000-0000-0000-000000000004"), "pat", "Pat Other", true, SeesAllSessions: false);
 
@@ -130,6 +130,124 @@ internal sealed class MemoryDirectory : IDeskDirectory
         Task.FromResult(People.FirstOrDefault(person => person.Id == userId));
 
     public bool IsDeviceOnline(Guid deviceKey) => deviceKey == DeviceKey && Device is { IsOpen: true };
+
+    // ---- devices an app or a QuickDesk session sets up (step 9.3 / 11): off until a test switches them on - then this host program behaves like MatDesk with one table of devices ----
+
+    public bool Devices { get; set; }
+
+    public bool SupportsDevices => Devices;
+
+    public sealed class MadeDevice
+    {
+        public Guid Key { get; init; } = Guid.NewGuid();
+
+        public Guid OwnerId { get; init; }
+
+        public string Name { get; set; } = "";
+
+        public string Os { get; set; } = "";
+
+        public string InstallId { get; set; } = "";
+
+        public string Origin { get; set; } = "";
+
+        public string Supporter { get; set; } = "";
+
+        public string Token { get; set; } = "";
+
+        public DateTimeOffset Created { get; init; } = DateTimeOffset.UtcNow;
+    }
+
+    public List<MadeDevice> Made { get; } = [];
+
+    // Pat has no right to make devices (the host program's rights); everybody else who is switched on has.
+    public Task<bool> MayRegisterDeviceAsync(DeskPerson person, CancellationToken cancellationToken) => Task.FromResult(person.IsEnabled && person != Pat);
+
+    // A test sets this to make the registration fail as if the device to renew had been removed in the meantime.
+    public bool RegistrationFails { get; set; }
+
+    public Task<DeskDeviceRegistration> RegisterDeviceAsync(DeskPerson person, DeskDeviceRequest request, CancellationToken cancellationToken)
+    {
+        if (RegistrationFails)
+        {
+            return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.UnknownDevice));
+        }
+
+        lock (Made)
+        {
+            var mine = Made.Where(device => device.OwnerId == person.Id).ToList();
+            if (request.ReplaceKey is { } replace)
+            {
+                var existing = mine.FirstOrDefault(device => device.Key == replace);
+                if (existing is null)
+                {
+                    return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.UnknownDevice));
+                }
+
+                existing.Token = "token-" + Guid.NewGuid().ToString("N");
+                existing.Name = request.Name;
+                existing.InstallId = request.InstallId;
+                existing.Origin = request.Origin;
+                existing.Supporter = request.Supporter;
+                return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.Registered, existing.Key, existing.Token, existing.Name));
+            }
+
+            if (mine.Count >= request.Limit)
+            {
+                return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.TooMany));
+            }
+
+            var device = new MadeDevice { OwnerId = person.Id, Name = request.Name, Os = request.Os, InstallId = request.InstallId, Origin = request.Origin, Supporter = request.Supporter, Token = "token-" + Guid.NewGuid().ToString("N") };
+            Made.Add(device);
+            return Task.FromResult(new DeskDeviceRegistration(DeskDeviceRegistrationOutcome.Registered, device.Key, device.Token, device.Name));
+        }
+    }
+
+    private DeskOwnDevice Describe(MadeDevice device, string owner) =>
+        new(device.Key, device.Name, device.Os, IsDeviceOnline(device.Key), null, device.InstallId) { Origin = device.Origin, Supporter = device.Supporter, Owner = owner, Created = device.Created };
+
+    public Task<IReadOnlyList<DeskOwnDevice>> OwnDevicesAsync(DeskPerson person, CancellationToken cancellationToken)
+    {
+        lock (Made)
+        {
+            return Task.FromResult<IReadOnlyList<DeskOwnDevice>>([.. Made.Where(device => device.OwnerId == person.Id).Select(device => Describe(device, ""))]);
+        }
+    }
+
+    public Task<IReadOnlyList<DeskOwnDevice>> AllDevicesAsync(DeskPerson administrator, CancellationToken cancellationToken)
+    {
+        lock (Made)
+        {
+            return Task.FromResult<IReadOnlyList<DeskOwnDevice>>(administrator.IsAdmin
+                ? [.. Made.Select(device => Describe(device, People.FirstOrDefault(person => person.Id == device.OwnerId)?.UserName ?? "?"))]
+                : []);
+        }
+    }
+
+    public Task<bool> RemoveDeviceAsync(DeskPerson person, Guid deviceKey, CancellationToken cancellationToken)
+    {
+        lock (Made)
+        {
+            return Task.FromResult(Made.RemoveAll(device => device.Key == deviceKey && device.OwnerId == person.Id) > 0);
+        }
+    }
+
+    public Task<bool> RemoveAnyDeviceAsync(DeskPerson administrator, Guid deviceKey, CancellationToken cancellationToken)
+    {
+        lock (Made)
+        {
+            return Task.FromResult(administrator.IsAdmin && Made.RemoveAll(device => device.Key == deviceKey) > 0);
+        }
+    }
+
+    // The agent of a device the person made, while it is connected (the test attaches one with the token of the fixture).
+    public AgentLink? DeviceLink(Guid deviceKey)
+    {
+        lock (Made)
+        {
+            return Made.Any(device => device.Key == deviceKey) && Device is { IsOpen: true } link ? link : null;
+        }
+    }
 
     public Task<IReadOnlyList<DeskDeviceOffer>> OnlineDevicesAsync(DeskPerson person, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<DeskDeviceOffer>>(Device is { IsOpen: true } link ? [new DeskDeviceOffer(DeviceKey, "Buchhaltung", link)] : []);

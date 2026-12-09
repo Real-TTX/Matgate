@@ -71,6 +71,9 @@ public static class Installer
                 options.Tunnel = config.Tunnel;
                 options.MatgateUrl = config.MatgateUrl;
                 options.Desk = config.DeskManaged;
+                options.Origin = config.DeskOrigin;
+                options.Supporter = config.DeskSupporter;
+                options.ServerName = config.DeskServerName;
                 options.CurrentLogo = AgentLogo.Find(config, DataFolder)?.Path ?? "";
             }
         }
@@ -177,6 +180,26 @@ public static class Installer
             config.Roots = [];
             config.Tunnel = false;
             config.TunnelAllow = [];
+            if (options.Origin is not null)
+            {
+                config.DeskOrigin = options.Origin;
+            }
+
+            if (options.Supporter is not null)
+            {
+                config.DeskSupporter = options.Supporter;
+            }
+
+            if (options.ServerName is not null)
+            {
+                config.DeskServerName = options.ServerName;
+            }
+        }
+        else
+        {
+            config.DeskOrigin = "";
+            config.DeskSupporter = "";
+            config.DeskServerName = "";
         }
 
         if (config.DetachedSessionMinutes == 60)
@@ -599,10 +622,15 @@ public static class Installer
         new DirectoryInfo(folder).SetAccessControl(security);
     }
 
+    // "Matgate Agent – Fernwartung durch Anna Support (Support Schmoldt IT)". The names are cleaned by the caller (no control characters, 60 at most).
+    public static string DeskProgramName(string supporter, string? serverName) =>
+        $"{ProductName} – Fernwartung durch {supporter}" + (string.IsNullOrWhiteSpace(serverName) ? "" : $" ({serverName})");
+
     private static void WriteUninstallEntry(SetupOptions options, string runAccount)
     {
         using var key = Registry.LocalMachine.CreateSubKey(UninstallKey);
-        key.SetValue("DisplayName", ProductName);
+        // A device that somebody else set up for a supporter says so in the list of programs, where the person at the PC finds it to remove: "Matgate Agent – Fernwartung durch <Supporter> (<Server>)".
+        key.SetValue("DisplayName", options.Desk && options.Supporter is { Length: > 0 } supporter ? DeskProgramName(supporter, options.ServerName) : ProductName);
         // The four parts, as everywhere else (SETUP-07).
         key.SetValue("DisplayVersion", AgentVersion.Number);
         key.SetValue("Publisher", "Matgate");

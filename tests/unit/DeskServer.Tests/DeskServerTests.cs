@@ -26,6 +26,8 @@ public sealed partial class DeskServerTests : IAsyncLifetime
     private HttpClient _http = null!;
     private Uri _base = null!;
     private int _attachCalls;
+    // The clock of the permits (step 11): a test moves it to let a permit run out or a pause end.
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
     public async Task InitializeAsync()
     {
@@ -36,8 +38,10 @@ public sealed partial class DeskServerTests : IAsyncLifetime
         builder.Services.AddSingleton<IDeskStore>(_memory);
         builder.Services.AddSingleton<IDeskAudit>(_memory);
         builder.Services.AddSingleton<IDeskDirectory>(_directory);
+        builder.Services.AddSingleton(new DeskPermits(() => _now));
         builder.Services.AddDeskServer(options =>
         {
+            options.PermanentAnswerTime = TimeSpan.FromMilliseconds(900);
             options.Kind = DeskApi.KindMatDesk;
             options.DefaultName = "MatDesk";
             options.Version = () => "9.9.9";
@@ -114,7 +118,7 @@ public sealed partial class DeskServerTests : IAsyncLifetime
     }
 
     // A host on the wire: connected with its quick token, saying hello the way an agent does.
-    private async Task<ClientWebSocket> ConnectHostAsync(string token, bool knowsModes = false)
+    private async Task<ClientWebSocket> ConnectHostAsync(string token, bool knowsModes = false, bool permanent = false)
     {
         var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + token);
@@ -132,7 +136,8 @@ public sealed partial class DeskServerTests : IAsyncLifetime
                 ["os"] = "windows",
                 ["plugins"] = new JsonArray(new JsonObject { ["id"] = "screen", ["kind"] = "screen", ["title"] = "Screen" }),
                 // A program from this version says it knows the modes; an older one says nothing.
-                ["deskFeatures"] = knowsModes ? new JsonArray(DeskApi.HostFeatureViewMode) : null,
+                // ... and one that can ask about permanent access (step 11) says so too.
+                ["deskFeatures"] = permanent ? new JsonArray(DeskApi.HostFeatureViewMode, DeskApi.HostFeaturePermanent) : knowsModes ? new JsonArray(DeskApi.HostFeatureViewMode) : null,
             },
         }, CancellationToken.None);
         return socket;
@@ -397,10 +402,19 @@ public sealed partial class DeskServerTests : IAsyncLifetime
 
     // ---- the way from a viewer to a host
 
+    // A receive that was started by AssertSilentAsync and has not got anything yet: the next read goes on with it (a receive that is cancelled aborts the socket, so it is never cancelled).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientWebSocket, Task<AgentFrame?>> PendingReads = new();
+
     private static async Task<AgentFrame> NextAsync(ClientWebSocket socket)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        return await AgentWire.ReceiveAsync(socket, timeout.Token) ?? throw new InvalidOperationException("The socket was closed.");
+        var receive = PendingReads.TryGetValue(socket, out var waiting) ? waiting : AgentWire.ReceiveAsync(socket, CancellationToken.None);
+        PendingReads.Remove(socket);
+        if (await Task.WhenAny(receive, Task.Delay(TimeSpan.FromSeconds(8))) != receive)
+        {
+            throw new TimeoutException("Nothing came on the socket in eight seconds.");
+        }
+
+        return await receive ?? throw new InvalidOperationException("The socket was closed.");
     }
 
     private static async Task<AgentFrame> ExpectAsync(ClientWebSocket socket, string op)

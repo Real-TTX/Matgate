@@ -19,6 +19,9 @@ using Matgate.Agent.Ui;
 //                       [--no-tray] [--logo picture|--no-logo] [--dry-run]
 //                       [--matgate-url address] [--name text] [--listen address] [--token-file file]
 //                       [--desk]   a device an app sets up for a desk server: the screen only, as a service, connected to --matgate-url with the token in --token-file
+//                       [--permit-file file --supporter name --server-name name --origin quickdesk]   step 11: instead of --token-file, the one-time permit of a QuickDesk session; it is
+//                                  traded for the device in this elevated process; the Programs list then says "Fernwartung durch <supporter> (<server-name>)"
+//                       [--replace]   with --desk: the person knows that a device of somebody else that is set up here is replaced; without it that is refused (exit code 9)
 //                Windows:      [--firewall|--no-firewall] [--mode user|system|service] [--account .\name|LocalSystem]
 //                              [--password pw] [--powershell]
 //                Linux, macOS: [--user name] [--shell]
@@ -338,6 +341,25 @@ static int RunSetup(string[] args)
                 options.ListenAddress ??= "127.0.0.1";
                 break;
             case "--matgate-url": options.MatgateUrl = Next(); break;
+            case "--supporter": options.Supporter = Matgate.Agent.Desk.DeskPermanentHost.Clean(Next(), "?"); break;
+            case "--server-name": options.ServerName = Matgate.Agent.Desk.DeskPermanentHost.Clean(Next(), "?"); break;
+            case "--origin": options.Origin = Mat.Remote.Contracts.Desk.DeviceOrigins.Normalize(Next()); break;
+            case "--replace": options.ReplaceDesk = true; break;
+            case "--permit-file":
+                // The one-time permit of "Dauerhafter Zugriff aus QuickDesk" (step 11): from a file that is deleted at once, like the token - never from the command line. It is traded for the device
+                // below, in this elevated process, after it is certain that the setup can run at all.
+                var permitFile = Next();
+                options.Permit = File.ReadAllText(permitFile).Trim();
+                try
+                {
+                    File.Delete(permitFile);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Console.WriteLine($"The file with the permit could not be deleted: {exception.Message}");
+                }
+
+                break;
             case "--name": options.Name = Next(); break;
             case "--listen": options.ListenAddress = Next(); break;
             case "--token-file":
@@ -378,9 +400,9 @@ static int RunSetup(string[] args)
             return 2;
         }
 
-        if (options.Token is not { Length: >= 16 })
+        if (options.Token is not { Length: >= 16 } && options.Permit is not { Length: > 0 })
         {
-            Console.WriteLine("--desk needs the token the server made: --token-file <file> (at least 16 characters).");
+            Console.WriteLine("--desk needs the token the server made (--token-file <file>, at least 16 characters) or the permit of a QuickDesk session (--permit-file <file>).");
             return 2;
         }
 
@@ -389,6 +411,26 @@ static int RunSetup(string[] args)
         {
             Console.WriteLine("A Matgate agent is already installed on this machine (not by an app). Remove it first, or use it: this setup would replace its settings.");
             return 4;
+        }
+
+        // A device of somebody else that is set up here (another supporter, another server, ThixDesk's own access): not replaced silently. The person at the PC must have known (QuickDesk's dialog
+        // names it, ThixDesk asks) - then --replace is given. The same device set up once more (an update) is no replacement. Nothing is traded or changed before this.
+        if (!options.DryRun && AgentInstall.IsElevated && AgentInstall.FindExisting() is { Desk: true } installed)
+        {
+            var kind = options.Origin ?? (options.Permit is { Length: > 0 } ? Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk : Mat.Remote.Contracts.Desk.DeviceOrigins.ThixDesk);
+            var old = new Matgate.Agent.Install.InstalledDesk(installed.MatgateUrl, installed.Origin, installed.Supporter, installed.ServerName);
+            if (Matgate.Agent.Install.DeskReplacement.Replaces(old, server, kind, options.Supporter))
+            {
+                var oldName = Matgate.Agent.Install.DeskReplacement.Describe(old.Supporter, old.ServerName);
+                if (!options.ReplaceDesk)
+                {
+                    Console.WriteLine($"This machine is already set up for remote maintenance by {oldName}. Nothing was changed - run the setup with --replace to replace it.");
+                    return 9;
+                }
+
+                Console.WriteLine($"Replacing the remote maintenance by {oldName} that was set up on this machine.");
+                Console.WriteLine($"Its device stays in the list of devices on {(Uri.TryCreate(old.Server, UriKind.Absolute, out var oldServer) ? oldServer.Host : "its server")} (the agent's token cannot remove it): its owner can remove it there.");
+            }
         }
     }
 
@@ -405,7 +447,70 @@ static int RunSetup(string[] args)
         options.Roots.Add(new AgentRoot { Name = "Home", Path = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) });
     }
 
-    var result = AgentInstall.Install(options, Console.WriteLine);
+    // "Dauerhafter Zugriff aus QuickDesk" (step 11 B): the permit is traded for the device only now - the setup is allowed to run (administrator rights are there, no agent of somebody's own is in the
+    // way), so a declined question for rights, a foreign agent or a wrong argument leave the server as it was.
+    var permitUsed = false;
+    if (options.Desk && options.Token is null && options.Permit is { Length: > 0 } permit)
+    {
+        if (options.DryRun)
+        {
+            Console.WriteLine("Dry run: the permit would be traded for the device now - nothing was changed.");
+            return 0;
+        }
+
+        var server = new Uri(options.MatgateUrl!.Trim());
+        var pcKey = Mat.Remote.Contracts.Desk.PcKey.Compute(server);
+        if (pcKey is null)
+        {
+            Console.WriteLine("This PC gives no machine id, so the permit cannot be tied to it.");
+            return 5;
+        }
+
+        var traded = Matgate.Agent.Desk.DeskPermitClient.RedeemAsync(
+            server,
+            new Mat.Remote.Contracts.Desk.PermitRequest(permit, options.Name ?? Environment.MachineName, OperatingSystem.IsWindows() ? "windows" : "macos", AgentVersion.Number, MachineInstallId(), pcKey),
+            null,
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (traded.Response is not { } device)
+        {
+            Console.WriteLine($"The server did not give the device ({traded.Error ?? traded.Status?.ToString() ?? "no answer"}): nothing was set up.");
+            return Matgate.Agent.Desk.DeskPermitClient.ExitCodeOf(traded);
+        }
+
+        permitUsed = true;
+        options.Token = device.AgentToken;
+        // What the server says wins: it knows who the supporter is and what the server is called.
+        options.Supporter = Matgate.Agent.Desk.DeskPermanentHost.Clean(device.Supporter, "?");
+        options.ServerName = Matgate.Agent.Desk.DeskPermanentHost.Clean(device.Server, "?");
+        options.Origin = Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk;
+        options.Name = device.Name;
+    }
+
+    if (options.Desk)
+    {
+        // A device of an app says who it came from; what a replaced device left in the settings (another supporter, another origin) does not stay.
+        options.Origin ??= options.Permit is { Length: > 0 } ? Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk : Mat.Remote.Contracts.Desk.DeviceOrigins.ThixDesk;
+        options.Supporter ??= "";
+        options.ServerName ??= "";
+    }
+
+    SetupResult result;
+    try
+    {
+        result = AgentInstall.Install(options, Console.WriteLine);
+    }
+    catch (Exception exception) when (permitUsed && exception is not OutOfMemoryException)
+    {
+        // The device exists on the server and the installation failed: it is taken back, so that nothing stays behind there either.
+        var undone = Matgate.Agent.Desk.DeskPermitClient.UndoAsync(
+            new Uri(options.MatgateUrl!.Trim()),
+            new Mat.Remote.Contracts.Desk.PermitUndoRequest(options.Permit, options.Token),
+            null,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Console.WriteLine($"The installation failed ({exception.Message}); the device on the server was {(undone ? "taken back" : "NOT taken back - the supporter can remove it in the list of devices")}.");
+        return 1;
+    }
+
     if (options.Desk)
     {
         // The token came from the server and is the server's to know: it is not printed (the output of an elevated run may be kept somewhere).
@@ -429,6 +534,13 @@ static int RunSetup(string[] args)
 
     return result.Listening || options.DryRun ? 0 : 3;
 }
+
+// A hash of this PC's machine id that tells it from another one of the same name: the server keeps it with the device, so that a second installation on the same PC renews the device instead of making
+// another. The id itself never leaves the PC.
+static string? MachineInstallId() =>
+    Mat.Remote.Contracts.Desk.PcKey.MachineId is { Length: > 0 } machineId
+        ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("quickdesk-device:" + machineId.Trim().ToLowerInvariant())))[..32].ToLowerInvariant()
+        : null;
 
 static int RunUninstall(string[] args)
 {
@@ -569,13 +681,20 @@ static async Task RunAgentAsync(string[] args, string version)
 
     AgentStatus.OpenTerminals = () => terminals.Count;
     AgentStatus.Viewed = () => screen.IsViewed;
+    // Step 11 B: a device that an app or a QuickDesk session set up shows the person at the PC who looks (the tray draws the red frame and the bar from this).
+    AgentStatus.Desk = () => config.DeskManaged;
+    AgentStatus.Viewer = () => screen.ViewerName;
+    AgentStatus.Controls = () => screen.ViewerControls;
+    AgentStatus.Supporter = () => config.DeskSupporter is { Length: > 0 } supporter ? supporter : null;
+    AgentStatus.ServerName = () => config.DeskServerName is { Length: > 0 } serverName ? serverName : null;
 
     // What this agent offers on a connection: everything it has. The tunnel's streams belong to one connection, so the list
     // (and the tunnel in it) is made anew for each.
     // A device an app set up for a desk server (DeskManaged) offers the screen and nothing else: no files (there are no roots anyway), no tunnel, no terminals, and no
     // update plugin either - the server (its operator, or somebody who took it over) must not be able to bring code that then runs as LocalSystem or root; what the agent
     // has been checked against is the package the app installed. A newer agent is the app's to install (it checks the package against the manifest of its release).
-    IReadOnlyList<IAgentPlugin> Offer() => config.DeskManaged ? [new ScreenAgentPlugin(screen)] : OfferAll();
+    // Step 11: the one thing besides the screen is the instruction to remove itself when the server took the device away (DeskManagementPlugin).
+    IReadOnlyList<IAgentPlugin> Offer() => config.DeskManaged ? [new ScreenAgentPlugin(screen), new Matgate.Agent.Desk.DeskManagementPlugin(() => config.DeskManaged, () => SelfUninstall.Start(AgentLog.Write))] : OfferAll();
 
     IReadOnlyList<IAgentPlugin> OfferAll() =>
     [
@@ -658,6 +777,13 @@ static async Task RunAgentAsync(string[] args, string version)
                 }
                 catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or HttpRequestException or IOException or InvalidOperationException)
                 {
+                    // A device that was taken away on the server answers 401 for good: asking every minute for ever helps nobody, so it asks every quarter of an hour (the setup of a new token restarts it).
+                    var refused = config.DeskManaged && exception.Message.Contains("401", StringComparison.Ordinal);
+                    if (refused)
+                    {
+                        wait = TimeSpan.FromMinutes(15);
+                    }
+
                     AgentLog.Write($"Matgate at {matgateUri.Host} not reached ({exception.Message.Split('\n')[0]}) - trying again in {wait.TotalSeconds:0} s");
                 }
                 catch (OperationCanceledException)
@@ -674,7 +800,7 @@ static async Task RunAgentAsync(string[] args, string version)
                     break;
                 }
 
-                wait = TimeSpan.FromSeconds(Math.Min(60, wait.TotalSeconds * 2));
+                wait = wait >= TimeSpan.FromMinutes(15) ? wait : TimeSpan.FromSeconds(Math.Min(60, wait.TotalSeconds * 2));
             }
         });
     }

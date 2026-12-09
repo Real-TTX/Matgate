@@ -5237,7 +5237,7 @@ public static partial class EndpointMapping
         }
 
         return Results.Content(views.AdminHome(context, user, servers, users, workspaces, browser, groups, folderObjects, grants, connectionsAccess,
-            user.IsAdmin ? new DeskAdminData(deskSettings.Current, deskAudit.Recent(100), deskService.ActiveSessions()) : null), "text/html");
+            user.IsAdmin ? new DeskAdminData(deskSettings.Current, deskAudit.Recent(100), deskService.ActiveSessions(), await deskService.AllDevicesAsync(MatgateDeskDirectory.PersonOf(user), context.RequestAborted) ?? []) : null), "text/html");
     }
 
     private static async Task<IResult> ServersAsync(HttpContext context, JsonDataStore store, HtmlViews views)

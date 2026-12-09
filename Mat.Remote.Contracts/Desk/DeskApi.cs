@@ -21,6 +21,11 @@ public static class DeskApi
     public const string InvitesPath = "/app/api/desk/invites";
     public const string DevicesPath = "/app/api/desk/devices";
     public const string GroupsPath = "/app/api/desk/groups";
+
+    // Step 11 B: the installer of "Dauerhafter Zugriff aus QuickDesk" trades the one-time permit for the device (anonymous, the permit is the key); "undo" takes the device back when the
+    // installation failed after that (the permit and the agent's token together are the key).
+    public const string PermitPath = "/api/desk/permit";
+    public const string PermitUndoPath = "/api/desk/permit/undo";
     public const string TokenPath = "/app/api/token";
     public const string LogoutPath = "/app/api/logout";
 
@@ -64,11 +69,32 @@ public static class DeskApi
     // "pcid" (step 10): a host that sends its PcKey with POST /api/desk/quick gets one fixed Desk-ID per PC from the server (kept 90 days without use).
     public const string FeaturePcId = "pcid";
 
+    // "quickdesk-unattended" (step 11 B): a viewer in a running QuickDesk session may offer "Dauerhaften Zugriff" (desk.offerPermanent); listed only where the server takes devices
+    // (feature "unattended") and the administrator has not switched it off (DeskSettings.QuickDeskUnattended). A viewer shows the button only when this is listed.
+    public const string FeatureQuickDeskUnattended = "quickdesk-unattended";
+
     public static readonly IReadOnlyList<string> Features = [FeatureScreen, FeatureClipboard, FeatureAudio, FeatureFiles, FeatureH264, FeatureViewMode, FeaturePcId];
 
     // What an agent that is a desk host says about itself in its hello (the key "deskFeatures"): "viewmode" = it knows the modes (desk.hello carries "mode",
     // the host enforces watching, it takes desk.requestControl). The server asks a host without it for "control" only.
     public const string HostFeatureViewMode = "viewmode";
+
+    // "permanent" (step 11 B): the host program can ask its person about permanent access and install the agent when the person says yes (QuickDesk). The server passes a viewer's
+    // "desk.offerPermanent" only to a host that says so.
+    public const string HostFeaturePermanent = "permanent";
+
+    // The one-time permit has a prefix of its own (the agent's token, the host program's connection password, has none).
+    public const string PermitPrefix = "mdp_";
+
+    // How long a permit counts after the person at the PC said yes; how long the person has to answer the question; the pause after a "no"; how many offers one session may make.
+    public static readonly TimeSpan PermitLifetime = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan PermanentAnswerTime = TimeSpan.FromMinutes(3);
+    public static readonly TimeSpan PermanentPause = TimeSpan.FromSeconds(30);
+    public const int PermanentOffersPerSession = 3;
+
+    // How many installed devices one account may have by default (DeskSettings.MaxDevicesPerAccount) and the bounds of the setting.
+    public const int DefaultMaxDevicesPerAccount = 25;
+    public const int MaxDevicesPerAccountLimit = 500;
 
     // How long a Desk-ID that nobody used (a host registering or connecting, a viewer connecting) is kept for its PC, and how long an expired one is not given to
     // another PC.
