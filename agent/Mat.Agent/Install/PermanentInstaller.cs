@@ -11,7 +11,8 @@ public static class PermanentInstaller
 {
     // The arguments of the elevated setup. Neither the permit nor any token is among them (a command line can be read by every process): the permit is in permitFile, which only this user can read.
     // supporter and serverName are what the Programs list will say: "Matgate Agent – Fernwartung durch <supporter> (<serverName>)".
-    public static IReadOnlyList<string> SetupArguments(Uri server, string machineName, string permitFile, string supporter, string serverName) =>
+    // replace: the person was told that a device that is on this PC already is replaced (DeskPermanentRequest.Replaces) - without it the setup refuses to replace a device of somebody else (exit 9).
+    public static IReadOnlyList<string> SetupArguments(Uri server, string machineName, string permitFile, string supporter, string serverName, bool replace = false) =>
     [
         "setup",
         "--desk",
@@ -21,6 +22,7 @@ public static class PermanentInstaller
         "--supporter", supporter,
         "--server-name", serverName,
         "--origin", DeviceOrigins.QuickDesk,
+        .. replace ? new[] { "--replace" } : [],
     ];
 
     // Installs. folder: where the app keeps the loaded agent and the short-lived permit file; userAgent: what the app calls itself towards the release. Never throws for what the person or the
@@ -36,7 +38,7 @@ public static class PermanentInstaller
             var name = string.IsNullOrWhiteSpace(machineName) ? Environment.MachineName : machineName;
             var exit = await ElevatedAgent.RunAsync(
                 program.Path,
-                SetupArguments(server, name, permitFile, DeskPermanentHost.Clean(grant.Supporter, "?"), DeskPermanentHost.Clean(grant.Server, "?")),
+                SetupArguments(server, name, permitFile, DeskPermanentHost.Clean(grant.Supporter, "?"), DeskPermanentHost.Clean(grant.Server, "?"), grant.Replaces is not null),
                 cancellationToken,
                 program.Sha256,
                 log);
@@ -65,6 +67,7 @@ public static class PermanentInstaller
     public static DeskPermanentResult ResultOf(int exit) => exit switch
     {
         ElevatedAgent.SetupOk or ElevatedAgent.SetupNotAnswering => new DeskPermanentResult(true),
+        ElevatedAgent.SetupWouldReplace => Failed("Auf diesem PC ist schon eine andere Fernwartung eingerichtet. Sie wird nicht ersetzt, ohne dass Sie es wissen – bitte erst deren Einrichtung entfernen oder es noch einmal anbieten lassen."),
         ElevatedAgent.SetupForeignAgent => Failed("Auf diesem PC ist schon ein Matgate-Agent eingerichtet, den jemand von Hand installiert hat. Er wird nicht überschrieben – bitte erst dessen Einrichtung entfernen."),
         ElevatedAgent.SetupPermitRefused => Failed("Der Server hat die Freigabe nicht angenommen (sie ist abgelaufen oder schon benutzt). Es wurde nichts eingerichtet."),
         ElevatedAgent.SetupServerUnreachable => Failed("Der Server war nicht erreichbar. Es wurde nichts eingerichtet."),

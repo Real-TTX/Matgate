@@ -38,10 +38,22 @@ internal sealed class AgentTray
     // otherwise it would show the old version until the next sign-in.
     private static readonly (DateTime, long) StartedFrom = Stamp();
 
+    // A device that is looked at shows its notice from this icon: ending it while somebody looks is refused (the Info window says why). The helper starts it again if it was ended some other way.
+    private void Quit()
+    {
+        if (_status is { Desk: true, Viewed: true })
+        {
+            ShowInfo();
+            return;
+        }
+
+        _lifetime.Shutdown();
+    }
+
     private AgentTray(AgentApp app, IClassicDesktopStyleApplicationLifetime lifetime)
     {
         _lifetime = lifetime;
-        _menu = new MatTrayMenu(AgentInstall.ProductName, AgentVersion.Number, quit: () => lifetime.Shutdown())
+        _menu = new MatTrayMenu(AgentInstall.ProductName, AgentVersion.Number, quit: Quit)
         {
             // "Matgate Agent öffnen": the agent has no page of its own and does not know the address of the Matgate that connects
             // to it, so it opens Info (TRAY-01: the window, or the web page, or Info).
@@ -90,7 +102,14 @@ internal sealed class AgentTray
         var code = AgentApp.Run((app, lifetime) =>
         {
             var tray = new AgentTray(app, lifetime);
-            single.SecondStart += (_, _) => Dispatcher.UIThread.Post(tray.ShowInfo);
+            single.SecondStart += (_, started) =>
+            {
+                // The helper only asks whether a tray runs: no window for that.
+                if (!started.Contains(Matgate.Agent.Desk.DeskNoticeKeeper.Ensure))
+                {
+                    Dispatcher.UIThread.Post(tray.ShowInfo);
+                }
+            };
             tray.RestartRequested += () =>
             {
                 restart = true;

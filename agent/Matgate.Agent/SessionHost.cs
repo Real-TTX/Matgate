@@ -53,6 +53,9 @@ internal static class SessionHost
             }
         }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
 
+        // A device an app set up for a desk server shows who looks (the tray draws it): a tray that was ended is started again while somebody looks (NoticeKeeper).
+        using var notice = new System.Threading.Timer(_ => Ui.NoticeKeeper.Tick(), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+
         try
         {
             while (await pipe.ReceiveAsync(CancellationToken.None) is { } frame)

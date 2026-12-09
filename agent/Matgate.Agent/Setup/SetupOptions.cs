@@ -74,6 +74,9 @@ public sealed class SetupOptions
 
     public string? Origin { get; set; }
 
+    // --replace: the person at the PC knows that a device of somebody else that is set up here is replaced by this one (QuickDesk's dialog said so, ThixDesk asked). Without it the setup refuses (exit 9).
+    public bool ReplaceDesk { get; set; }
+
     // The name Matgate shows. Null: whatever is there stays.
     public string? Name { get; set; }
 

@@ -21,6 +21,7 @@ using Matgate.Agent.Ui;
 //                       [--desk]   a device an app sets up for a desk server: the screen only, as a service, connected to --matgate-url with the token in --token-file
 //                       [--permit-file file --supporter name --server-name name --origin quickdesk]   step 11: instead of --token-file, the one-time permit of a QuickDesk session; it is
 //                                  traded for the device in this elevated process; the Programs list then says "Fernwartung durch <supporter> (<server-name>)"
+//                       [--replace]   with --desk: the person knows that a device of somebody else that is set up here is replaced; without it that is refused (exit code 9)
 //                Windows:      [--firewall|--no-firewall] [--mode user|system|service] [--account .\name|LocalSystem]
 //                              [--password pw] [--powershell]
 //                Linux, macOS: [--user name] [--shell]
@@ -343,6 +344,7 @@ static int RunSetup(string[] args)
             case "--supporter": options.Supporter = Matgate.Agent.Desk.DeskPermanentHost.Clean(Next(), "?"); break;
             case "--server-name": options.ServerName = Matgate.Agent.Desk.DeskPermanentHost.Clean(Next(), "?"); break;
             case "--origin": options.Origin = Mat.Remote.Contracts.Desk.DeviceOrigins.Normalize(Next()); break;
+            case "--replace": options.ReplaceDesk = true; break;
             case "--permit-file":
                 // The one-time permit of "Dauerhafter Zugriff aus QuickDesk" (step 11): from a file that is deleted at once, like the token - never from the command line. It is traded for the device
                 // below, in this elevated process, after it is certain that the setup can run at all.
@@ -410,6 +412,26 @@ static int RunSetup(string[] args)
             Console.WriteLine("A Matgate agent is already installed on this machine (not by an app). Remove it first, or use it: this setup would replace its settings.");
             return 4;
         }
+
+        // A device of somebody else that is set up here (another supporter, another server, ThixDesk's own access): not replaced silently. The person at the PC must have known (QuickDesk's dialog
+        // names it, ThixDesk asks) - then --replace is given. The same device set up once more (an update) is no replacement. Nothing is traded or changed before this.
+        if (!options.DryRun && AgentInstall.IsElevated && AgentInstall.FindExisting() is { Desk: true } installed)
+        {
+            var kind = options.Origin ?? (options.Permit is { Length: > 0 } ? Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk : Mat.Remote.Contracts.Desk.DeviceOrigins.ThixDesk);
+            var old = new Matgate.Agent.Install.InstalledDesk(installed.MatgateUrl, installed.Origin, installed.Supporter, installed.ServerName);
+            if (Matgate.Agent.Install.DeskReplacement.Replaces(old, server, kind, options.Supporter))
+            {
+                var oldName = Matgate.Agent.Install.DeskReplacement.Describe(old.Supporter, old.ServerName);
+                if (!options.ReplaceDesk)
+                {
+                    Console.WriteLine($"This machine is already set up for remote maintenance by {oldName}. Nothing was changed - run the setup with --replace to replace it.");
+                    return 9;
+                }
+
+                Console.WriteLine($"Replacing the remote maintenance by {oldName} that was set up on this machine.");
+                Console.WriteLine($"Its device stays in the list of devices on {(Uri.TryCreate(old.Server, UriKind.Absolute, out var oldServer) ? oldServer.Host : "its server")} (the agent's token cannot remove it): its owner can remove it there.");
+            }
+        }
     }
 
     if (!options.DryRun && !AgentInstall.IsElevated)
@@ -462,6 +484,14 @@ static int RunSetup(string[] args)
         options.ServerName = Matgate.Agent.Desk.DeskPermanentHost.Clean(device.Server, "?");
         options.Origin = Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk;
         options.Name = device.Name;
+    }
+
+    if (options.Desk)
+    {
+        // A device of an app says who it came from; what a replaced device left in the settings (another supporter, another origin) does not stay.
+        options.Origin ??= options.Permit is { Length: > 0 } ? Mat.Remote.Contracts.Desk.DeviceOrigins.QuickDesk : Mat.Remote.Contracts.Desk.DeviceOrigins.ThixDesk;
+        options.Supporter ??= "";
+        options.ServerName ??= "";
     }
 
     SetupResult result;

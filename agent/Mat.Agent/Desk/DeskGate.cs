@@ -33,10 +33,16 @@ public sealed class DeskGate : IAgentPlugin
     private Func<AgentFrame, Task>? _guardOf;
     private Func<AgentFrame, Task>? _guard;
     private bool _audio;
+    private bool _inputPaused;
 
     public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null, DeskPermanentHost? permanent = null)
     {
         _permanent = permanent;
+        if (permanent is not null)
+        {
+            permanent.Changed += PermanentChanged;
+        }
+
         _screen = screen;
         _handshake = handshake;
         _policy = policy ?? new DeskPolicy();
@@ -65,6 +71,38 @@ public sealed class DeskGate : IAgentPlugin
 
     public DeskPolicy Policy => _policy;
 
+    // Watching, or the person at the PC is being asked about permanent access: then nothing of the viewer reaches the machine (step 11 B). Otherwise a supporter in control mode could click
+    // "Erlauben" in the person's dialog himself, and the question the person must answer would be answered by the one who asks.
+    private bool HeldToView(string? session) => _handshake.IsViewOnly(session) || _permanent is { InputPaused: true };
+
+    // The question about permanent access has opened: what the viewer held down at that moment (a key, a mouse button) is let go; from then on the input is dropped (HeldToView).
+    private void PermanentChanged()
+    {
+        var paused = _permanent is { InputPaused: true };
+        bool opened;
+        lock (_imageUploads)
+        {
+            opened = paused && !_inputPaused;
+            _inputPaused = paused;
+        }
+
+        if (opened && _handshake.AcceptedSession is { } session && _send is { } send)
+        {
+            _ = ReleaseHeldAsync(session, send);
+        }
+    }
+
+    private async Task ReleaseHeldAsync(string session, Func<AgentFrame, Task> send)
+    {
+        try
+        {
+            await _screen.EventAsync(new AgentFrame { Kind = "evt", Op = "screen.input", Data = new JsonObject { ["session"] = session, ["t"] = "r" } }, Guard(send));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.Net.WebSockets.WebSocketException or ObjectDisposedException)
+        {
+        }
+    }
+
     public void Describe(JsonArray plugins, JsonObject hello)
     {
         _screen.Describe(plugins, hello);
@@ -86,7 +124,7 @@ public sealed class DeskGate : IAgentPlugin
         if (request.Op == "screen.open" && request.Data is { } open)
         {
             // The gate holds the session to its mode itself; the screen is not told (it would hold it to "view" for good, also after control is granted).
-            if (_handshake.IsViewOnly(session))
+            if (HeldToView(session))
             {
                 ViewOnly.TameOpen(open);
             }
@@ -134,7 +172,7 @@ public sealed class DeskGate : IAgentPlugin
 
         try
         {
-            if (_handshake.IsViewOnly(session))
+            if (HeldToView(session))
             {
                 // Watching: only what leaves the machine as it is.
                 if (!ViewOnly.Allows(frame.Op))

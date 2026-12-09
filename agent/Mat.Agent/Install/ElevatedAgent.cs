@@ -28,7 +28,7 @@ public static class ElevatedAgent
     public const int PackageCheckFailed = 97;
 
     // The exit codes of "matgate-agent setup --desk": 0 installed, 3 installed but it does not answer yet (it stays), 4 an agent somebody set up by hand is there, 5 the server refused the permit
-    // (unknown, used, run out, another PC), 6 the server could not be reached, 7 the session of the permit had ended, 8 the server's rules said no (switched off, limit, rights).
+    // (unknown, used, run out, another PC), 6 the server could not be reached, 7 the session of the permit had ended, 8 the server's rules said no (switched off, limit, rights). 9 another device is set up here and --replace was not given.
     public const int SetupOk = 0;
     public const int SetupNotAnswering = 3;
     public const int SetupForeignAgent = 4;
@@ -36,6 +36,9 @@ public static class ElevatedAgent
     public const int SetupServerUnreachable = 6;
     public const int SetupSessionEnded = 7;
     public const int SetupRulesRefused = 8;
+
+    // 9: a device of somebody else (another supporter, another server, ThixDesk's own) is set up on this PC and the setup was not told with --replace that the person knew: nothing was changed.
+    public const int SetupWouldReplace = 9;
 
     public const string DeclinedText = "Die Rückfrage nach Administratorrechten wurde abgelehnt – ohne sie lässt sich der Agent nicht als Dienst einrichten oder entfernen.";
 

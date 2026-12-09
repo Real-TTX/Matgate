@@ -83,6 +83,10 @@ public sealed class DeskHostOptions
     public Func<DeskPermanentRequest, Task<bool>>? ConfirmPermanent { get; init; }
 
     public Func<DeskPermanentGrant, CancellationToken, Task<DeskPermanentResult>>? InstallPermanent { get; init; }
+
+    // What a device that is set up on this PC already is, asked when the question is shown (DeskPermanentRequest.Replaces); null from it = nothing. By default the installed agent is asked
+    // (Matgate.Agent.Install.DeskReplacement.ExistingDescription: its status pipe). Tests give their own.
+    public Func<string?>? ReplacesProvider { get; init; }
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
@@ -112,7 +116,7 @@ public sealed class DeskHost
         Policy = new DeskPolicy(options.AllowClipboard, options.AllowFiles, options.AllowAudio);
         if (options is { ConfirmPermanent: { } confirmPermanent, InstallPermanent: { } installPermanent })
         {
-            Permanent = new DeskPermanentHost(confirmPermanent, installPermanent, _handshake.IsAccepted);
+            Permanent = new DeskPermanentHost(confirmPermanent, installPermanent, _handshake.IsAccepted, options.ReplacesProvider ?? Matgate.Agent.Install.DeskReplacement.ExistingDescription);
             Permanent.Changed += () => Changed?.Invoke();
         }
 

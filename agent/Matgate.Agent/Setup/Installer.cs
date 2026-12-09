@@ -71,6 +71,9 @@ public static class Installer
                 options.Tunnel = config.Tunnel;
                 options.MatgateUrl = config.MatgateUrl;
                 options.Desk = config.DeskManaged;
+                options.Origin = config.DeskOrigin;
+                options.Supporter = config.DeskSupporter;
+                options.ServerName = config.DeskServerName;
                 options.CurrentLogo = AgentLogo.Find(config, DataFolder)?.Path ?? "";
             }
         }
