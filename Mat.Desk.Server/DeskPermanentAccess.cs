@@ -43,7 +43,12 @@ public sealed class DeskPermanentAccess(
         void Refuse(string reason)
         {
             Tell(DeskPermanentStates.Refused, reason);
-            Journal(viewer.UserId, viewer.UserName, target.DeskId, target.HostName, "Desk permanent access refused", reason, viewer.Address);
+            // What a viewer can bring about as often as it likes (a question is open, the pause, the three offers) is not written down: the journal keeps the last lines only, and one supporter
+            // must not be able to push the others out with it.
+            if (reason is not (DeskPermanentRefusals.Pending or DeskPermanentRefusals.Pause or DeskPermanentRefusals.TooMany or DeskPermanentRefusals.NotAccepted))
+            {
+                Journal(viewer.UserId, viewer.UserName, target.DeskId, target.HostName, "Desk permanent access refused", reason, viewer.Address);
+            }
         }
 
         var current = settings.Current;

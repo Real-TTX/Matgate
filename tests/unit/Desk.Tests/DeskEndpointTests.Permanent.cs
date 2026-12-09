@@ -65,7 +65,7 @@ public sealed partial class DeskEndpointTests
         await RegisterOkAsync(bernd, "BERNDS-PC");
 
         var all = (await (await _http.SendAsync(Request(HttpMethod.Get, DeskApi.DevicesPath + "?scope=all", Token(admin)))).Content.ReadFromJsonAsync<DeviceEntry[]>(DeskApi.Json))!;
-        Assert.Equal(["anna", "bernd"], all.Select(entry => entry.Owner).Order().ToArray());
+        Assert.Equal(["anna", "bernd"], all.Select(entry => entry.Owner ?? "").Order().ToArray());
         Assert.Equal(HttpStatusCode.Forbidden, (await _http.SendAsync(Request(HttpMethod.Get, DeskApi.DevicesPath + "?scope=all", anna))).StatusCode);
         // The overview is not the person's own list.
         Assert.Empty(await DevicesAsync(Token(admin)));
