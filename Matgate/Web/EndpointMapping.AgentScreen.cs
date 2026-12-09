@@ -287,6 +287,7 @@ public static partial class EndpointMapping
                 permRegistered = de ? "Der dauerhafte Zugriff wird installiert ..." : "Permanent access is being installed ...",
                 permDone = de ? "Dauerhafter Zugriff ist eingerichtet. Der PC steht jetzt unter Ihren Geräten." : "Permanent access is set up. The PC is now in your devices.",
                 permDeclined = de ? "Der Kunde hat abgelehnt." : "The customer said no.",
+                permPaused = de ? "Eingaben pausiert, bis der Kunde antwortet." : "Input paused until the customer answers.",
                 permTimeout = de ? "Am PC hat niemand geantwortet." : "Nobody at the PC answered.",
                 permCancelled = de ? "Der Kunde hat die Installation nicht zugelassen (die Rückfrage nach Administratorrechten wurde abgebrochen). Es ist nichts zurückgeblieben." : "The installation was not allowed at the PC (the question for administrator rights was cancelled). Nothing was left behind.",
                 permFailed = de ? "Die Installation auf dem PC ist fehlgeschlagen – es ist nichts zurückgeblieben." : "The installation on the PC failed - nothing was left behind.",

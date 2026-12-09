@@ -28,6 +28,9 @@ public static class AgentScreenPage
             /* Step 11 B: "Offer permanent access" - only in a running QuickDesk session, only where the server says it can. */
             button.desk-permanent { border-color: #9333ea; color: #d2b0f7; flex: 0 0 auto; }
             button.desk-permanent[disabled] { cursor: default; opacity: .7; }
+            /* Step 11 B: while the customer is asked about permanent access the host drops all input of the viewer - said on the picture, and the pointer shows it. */
+            .desk-paused { background: rgba(147, 51, 234, .88); border-radius: 999px; color: #fff; font-weight: 600; left: 50%; max-width: calc(100% - 32px); padding: 6px 16px; pointer-events: none; position: absolute; text-align: center; top: 12px; transform: translateX(-50%); z-index: 6; }
+            body.input-paused canvas#screen { cursor: not-allowed !important; }
             .stats { color: #8fa39a; flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
             button, select { background: #1b2420; border: 1px solid #33413a; border-radius: 6px; color: inherit; cursor: pointer; font: inherit; min-height: 28px; padding: 2px 8px; }
             button:hover, select:hover { background: #24302a; }
@@ -164,6 +167,7 @@ public static class AgentScreenPage
             <div id="frame"><canvas id="screen" width="16" height="9"></canvas><img id="pointer" class="hidden" alt=""></div>
             <div id="notice" class="notice"><p id="notice-text"></p><div class="notice-actions"><button id="notice-action" type="button" class="hidden"></button><button id="notice-action-2" type="button" class="hidden secondary"></button></div></div>
             <div id="toast" class="toast hidden"></div>
+            <div id="desk-paused" class="desk-paused hidden" role="status"></div>
             <div id="perf" class="perf hidden" aria-hidden="true"><div class="perf-text"></div><canvas class="perf-graph"></canvas><div class="perf-legend"></div></div>
             <div id="auth" class="auth hidden">
                 <form id="auth-form" autocomplete="off">
@@ -322,8 +326,11 @@ public static class AgentScreenPage
             let deskAsking = false;
             let deskMessageTimer = 0;
             const viewSends = new Set(['screen.ack', 'screen.key', 'screen.config', 'screen.audio', 'screen.windows', 'desk.requestControl', 'desk.offerPermanent']);
+            // While the customer is asked about permanent access (desk.permanent asked, granted or registered) the host drops all input of the viewer, whatever the mode is (step 11 B,
+            // DeskPermanentHost.InputPaused): nothing is sent for nothing, and the page says so. The mode itself stays as it is - once the offer is over the viewer is in it again.
+            let inputPaused = false;
             const send = (op, data, payload) => {
-                if (deskMode === 'view' && !viewSends.has(op)) {
+                if ((deskMode === 'view' || inputPaused) && !viewSends.has(op)) {
                     return;
                 }
                 if (socket && socket.readyState === WebSocket.OPEN) {
@@ -881,6 +888,10 @@ public static class AgentScreenPage
                 socket.onclose = () => {
                     statsLine.textContent = '';
                     releaseAll();
+                    // A new connection hears of an offer that is still open (or not): the pause does not outlive its socket.
+                    permanentBusy = false;
+                    setInputPaused(false);
+                    showPermanent();
                     stopSound(false);
                     if (ended) {
                         return;
@@ -987,6 +998,22 @@ public static class AgentScreenPage
                 permTooMany: 'Too many offers - try again later.',
                 permNotAccepted: 'The session is not open yet.',
             };
+            const setInputPaused = (on) => {
+                on = !!on;
+                if (on === inputPaused) {
+                    return;
+                }
+                if (on) {
+                    // What the viewer holds is let go while it still can be said; then the input stops.
+                    releaseAll();
+                }
+                inputPaused = on;
+                const note = $('desk-paused');
+                note.textContent = on ? deskText('permPaused', 'Input paused until the customer answers.') : '';
+                note.classList.toggle('hidden', !on);
+                document.body.classList.toggle('input-paused', on);
+                window.__screen.inputPaused = on;
+            };
             const showPermanent = () => {
                 const button = $('desk-permanent');
                 button.classList.toggle('hidden', !permanentAllowed);
@@ -1022,6 +1049,7 @@ public static class AgentScreenPage
                 }
                 // The offer is over for good (no, no answer, done, failed, refused): another may be made; it is still on its way while it is asked, granted or registered.
                 permanentBusy = state === 'asked' || state === 'granted' || state === 'registered';
+                setInputPaused(permanentBusy);
                 showPermanent();
                 window.__screen.permanent = { state, reason, deskId: data.deskId || '' };
                 if (message) {
@@ -1188,6 +1216,9 @@ public static class AgentScreenPage
                         sessionOver = data.reason !== 'taken';
                         statsLine.textContent = '';
                         releaseAll();
+                        permanentBusy = false;
+                        setInputPaused(false);
+                        showPermanent();
                         stopSound(false);
                         stopMic(false);
                         if (data.reason === 'taken') {
@@ -1206,6 +1237,9 @@ public static class AgentScreenPage
                     case 'screen.error':
                         ended = true;
                         sessionOver = true;
+                        permanentBusy = false;
+                        setInputPaused(false);
+                        showPermanent();
                         setStatus(data.message || text.error, true);
                         showNotice(data.message || text.error, text.reconnect, connect);
                         break;
