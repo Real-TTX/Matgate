@@ -199,7 +199,7 @@ const shells = () => onMachine("ps -eo user:20,args | grep 'bash --noprofile' | 
     (said => [/display:\s+:7\s+key file: \/home\/demo\/\.xauth7/.test(said), /capture:\s+\d+ pictures of 1280x800/.test(said), /OpenH264/.test(said), /windows:\s+1/.test(said)])(onMachine("/opt/matgate-agent/matgate-agent screen-probe")),
     [true, true, true, true]);
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
-  await context.addInitScript(id => localStorage.setItem("matgate.screen.resolution." + id, "native"), server.id);
+  await context.addInitScript(id => localStorage.setItem("matgate.screen.resolution.v2." + id, "native"), server.id);
   const view = await context.newPage();
   view.on("pageerror", e => { console.log("JS ERROR: " + e.message); failures.push("JS error"); });
   await view.goto(BASE + "/agent/" + server.id + "/screen", { waitUntil: "domcontentloaded" });

@@ -246,6 +246,10 @@ internal sealed class RdpBackend : IScreenBackend, IRdpHandler, IScreenMeter, IS
 
     void IRdpHandler.CursorDefault() => _host.CursorDefault();
 
+    // The session's pointer moved without this viewer's mouse (a program set it, or somebody steers the session another way): the page draws it there until its own mouse moves.
+    void IRdpHandler.PointerMoved(int x, int y) =>
+        _host.Event("screen.pointer", new JsonObject { ["x"] = x, ["y"] = y, ["visible"] = true, ["server"] = true });
+
     // ---- the size of the viewer's window -------------------------------------------------------------------
 
     public void Resize(int width, int height)

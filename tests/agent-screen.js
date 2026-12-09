@@ -45,7 +45,8 @@ let agent;
 
   let b; try { b = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] }); }
   catch { b = await chromium.launch({ headless: true }); }
-  const context = await b.newContext({ viewport: { width: 1400, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
+  // A screen of its own (by default a headless browser's screen is its viewport): the page tells a window the person resized from a screen that changed.
+  const context = await b.newContext({ viewport: { width: 1400, height: 900 }, screen: { width: 2560, height: 1440 }, permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
   page.on("pageerror", e => { console.log("JS ERROR: " + e.message); failures.push("JS error"); });
   await page.goto(BASE + "/login", { waitUntil: "networkidle" });
@@ -115,9 +116,12 @@ let agent;
       await sleep(200);
       const dialog = await page.evaluate(() => [...document.querySelectorAll(".resolution-option")].filter(b => b.offsetParent).map(b => b.textContent));
       check("and the machine's modes behind a button", dialog.includes("An Fenster anpassen") || dialog.includes("Fit to window") ? dialog.includes("1920 × 1080") : dialog, true);
-      await page.evaluate(() => [...document.querySelectorAll(".resolution-option")].find(b => /Wie am Rechner|As on the machine/.test(b.textContent))?.click());
+      // An agent's PC keeps its resolution by default ("An Fenster anpassen" only scales the picture); changing it is a choice of its own.
+      check("an agent's PC starts as it is", await tabFrame.evaluate(() => window.MatgateScreen.state().resolution), "native");
+      await page.evaluate(() => [...document.querySelectorAll(".resolution-option")].find(b => /Auflösung des PCs anpassen|Adapt the PC's resolution/.test(b.textContent))?.click());
       await sleep(600);
-      check("and a choice there reaches the page", await tabFrame.evaluate(() => window.MatgateScreen.state().resolution), "native");
+      check("and a choice there reaches the page", await tabFrame.evaluate(() => window.MatgateScreen.state().resolution), "auto");
+      await tabFrame.evaluate(() => window.MatgateScreen.setResolution("native"));
       const soundBefore = await tabFrame.evaluate(() => window.MatgateScreen.state().sound);
       await page.evaluate(() => document.querySelector("#connection-tab-actions [data-action='sound']")?.click());
       await sleep(800);
@@ -127,7 +131,7 @@ let agent;
 
   // --- The screen page on its own (as the tab shows it): picture first. At the machine's own resolution for now;
   // fitting it to the window comes further down.
-  await context.addInitScript(id => localStorage.setItem("matgate.screen.resolution." + id, "native"), server.id);
+  await context.addInitScript(id => localStorage.setItem("matgate.screen.resolution.v2." + id, "native"), server.id);
   const view = await context.newPage();
   view.on("pageerror", e => { console.log("JS ERROR: " + e.message); failures.push("JS error"); });
   await view.goto(BASE + "/agent/" + server.id + "/screen", { waitUntil: "domcontentloaded" });
@@ -209,10 +213,11 @@ let agent;
   check("\"the whole screen\" is the whole screen again", await pictureIs(1280, 720), [1280, 720]);
   check("and no window is the picture", await view.evaluate(() => window.MatgateScreen.state().windowOnly), "");
   await view.evaluate(() => { localStorage.setItem("matgate.screen.window.only", "0"); document.getElementById("windows-only").checked = false; });
-  check("the monitor keeps its own size in the list of monitors", await view.evaluate(() => document.querySelector("#monitor option").textContent), "1: 1280×720");
+  check("the monitor keeps its own size in the list of monitors", await view.evaluate(() => document.querySelector("#monitor option").textContent.replace(/ · .*/, "")), "1: 1280×720");
 
-  // --- Two monitors: a choice, and switching shows the other one.
-  check("two monitors: the choice is offered", await view.evaluate(() => [...document.querySelectorAll("#monitor option")].map(o => o.textContent)), ["1: 1280×720", "2: 800×600"]);
+  // --- Two monitors: a choice, and switching shows the other one. The primary one says so.
+  check("two monitors: the choice is offered", await view.evaluate(() => [...document.querySelectorAll("#monitor option")].map(o => o.textContent.replace(/ · .*/, ""))), ["1: 1280×720", "2: 800×600"]);
+  check("the primary one is named", await view.evaluate(() => / · (Hauptbildschirm|main)$/.test(document.querySelector("#monitor option").textContent)), true);
   await view.selectOption("#monitor", "1");
   for (let i = 0; i < 20 && (await picture()).width !== 800; i++) { await sleep(300); }
   check("choosing the second shows the second", (await picture()).width + "x" + (await picture()).height, "800x600");
@@ -363,19 +368,22 @@ let agent;
     check(label, await picture().then(p => [p.width, p.height]), want);
   };
   check("the monitor's modes are offered", await view.evaluate(() => [...document.querySelectorAll("#resolution option")].map(o => o.value)),
-    ["auto", "native", "1920x1080", "1600x900", "1280x1024", "1280x720", "1024x768", "800x600"]);
+    ["native", "auto", "1920x1080", "1600x900", "1280x1024", "1280x720", "1024x768", "800x600"]);
   await debug();
   await view.selectOption("#resolution", "auto");
-  await resolutionPicture([1280, 720], "fit to window: 1400x864 takes 1280x720 on the second monitor");
+  await resolutionPicture([1280, 720], "adapt the PC's resolution: 1400x864 takes 1280x720 on the second monitor");
   check("the monitor really changed", (await debug()).filter(l => /^display/.test(l)), ["display TEST2 1280x720"]);
+  // Right after the PC's resolution changed, a change of the picture area is taken for its consequence, not for the person's: the window is resized a moment later.
+  await sleep(3200);
   await view.setViewportSize({ width: 1000, height: 700 });
   await resolutionPicture([800, 600], "a smaller window: the monitor goes back to 800x600");
   check("its own mode again", (await debug()).filter(l => /^display/.test(l)), ["display TEST2 restored"]);
+  await sleep(3200);
   await view.setViewportSize({ width: 1400, height: 900 });
   await resolutionPicture([1280, 720], "and grows with the window");
   await view.selectOption("#resolution", "1600x900");
   await resolutionPicture([1600, 900], "a mode of one's own");
-  check("the choice is kept for this machine", await view.evaluate(id => localStorage.getItem("matgate.screen.resolution." + id), server.id), "1600x900");
+  check("the choice is kept for this machine", await view.evaluate(id => localStorage.getItem("matgate.screen.resolution.v2." + id), server.id), "1600x900");
   await debug();
   await view.selectOption("#resolution", "native");
   await resolutionPicture([800, 600], "as on the machine: its own mode");

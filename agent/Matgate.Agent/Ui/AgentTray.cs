@@ -38,6 +38,13 @@ internal sealed class AgentTray
     // otherwise it would show the old version until the next sign-in.
     private static readonly (DateTime, long) StartedFrom = Stamp();
 
+    // A tray that runs as SYSTEM (it never should: the screen helper starts it with the person's own token) opens nothing - no Explorer, no setup - on the person's desktop.
+#if AGENT_WINDOWS
+    private static bool AsSystem { get; } = SessionNative.IsLocalSystem;
+#else
+    private static bool AsSystem => false;
+#endif
+
     // A device that is looked at shows its notice from this icon: ending it while somebody looks is refused (the Info window says why). The helper starts it again if it was ended some other way.
     private void Quit()
     {
@@ -60,7 +67,13 @@ internal sealed class AgentTray
             Open = ShowInfo,
             Info = ShowInfo,
             SetUp = OpenSetup,
-            LogFolder = () => AgentInstall.OpenFolder(AgentInstall.DataFolder),
+            LogFolder = () =>
+            {
+                if (!AsSystem)
+                {
+                    AgentInstall.OpenFolder(AgentInstall.DataFolder);
+                }
+            },
         };
         Look();
         Describe();
@@ -73,6 +86,11 @@ internal sealed class AgentTray
     // macOS it opens as this person and asks for an administrator's rights when it installs.
     private static void OpenSetup()
     {
+        if (AsSystem)
+        {
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
             _ = Task.Run(() => AgentInstall.RunElevated([], wait: false));

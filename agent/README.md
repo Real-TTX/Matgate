@@ -80,12 +80,20 @@ there (it only shows one when opened on its own, outside Matgate).
   remote-play tools use); the agent speaks to it directly. Without it the page says so when a controller
   is connected. `matgate-agent screen-probe --gamepad [--plug]` tells whether the driver is there (and
   plugs a controller in for three seconds).
-- **Resolution, as RDP does it:** "an Fenster anpassen" (the default) sets the machine's monitor to the
-  largest mode that fits the picture area of the browser - and again whenever the window changes size; in
-  full screen that is the size of this screen. A real monitor only has the modes its driver offers, so the
-  picture may keep a narrow border. "wie am Rechner" leaves the monitor alone; a mode can also be picked by
-  hand. The change is temporary: when the viewer leaves (or another one takes over) the monitor gets its
-  own mode back, and Windows' saved setting is never touched.
+- **Resolution - only when asked for:** the machine keeps its resolution by default; "An Fenster anpassen"
+  only scales the picture. "Auflösung des PCs anpassen" (a choice of its own) sets the monitor to the largest
+  mode that fits the picture area of the browser, and follows the window when the person resizes it - not when
+  the picture area shrinks by itself: never within 5 s of its own change, never back to the size it set last,
+  at most once per session to a smaller one (otherwise a browser on the monitor it shows would chase it down to
+  800 x 600). A mode can also be picked by hand. Changing one of several monitors writes all of them with their
+  places and applies them at once, so the others stay where they are. The change is temporary: when the viewer
+  leaves - however it leaves (socket gone, another viewer, an update, the program ending) - the monitor gets
+  its own mode back; a process that could not (killed, crashed) leaves `display-changed-<pid>.json` and the
+  next one puts it back. Every change and every putting back is in the agent's log.
+- **The viewer at the PC it shows:** the page puts a random mark into its window title; the agent finds that
+  window on its desktop (at once and every 3 s) and says so (`screen.self`). The page then sends no input and
+  says why until the person clicks "Trotzdem steuern", "auto" changes nothing for the rest of the session, and
+  another monitor is shown where there is one (docs/thixdesk-plan.md, Desk-API "Selbstansicht").
 - **Full screen:** Matgate's own, as for RDP - the picture takes the whole screen, the toolbar slides away
   and comes back through the handle at the top. The browser then also hands over keys it otherwise keeps for
   itself (Esc, Alt+Tab, the Windows key; holding Esc leaves full screen).
@@ -103,7 +111,10 @@ there (it only shows one when opened on its own, outside Matgate).
   files land in the folder that is open on the machine. Text and pictures copied on the machine land on
   this device's clipboard; files copied there are offered for download (a browser cannot put files on a
   clipboard).
-- **Several monitors:** a choice in the bar.
+- **Several monitors:** the primary monitor unless one is chosen; a choice in the bar with a "next monitor"
+  button and Ctrl+Alt+Shift+→/←; the list follows when a monitor comes, goes or changes (`screen.monitors`).
+  Moves carry the picture size they were computed for (`w`/`h`), so they land right after a change of
+  resolution too.
 - **Windows:** a list of the machine's windows in the bar (what Alt+Tab offers there) - picking one brings it
   to the front, a minimised one comes back first. With "show the chosen window only" that window is the whole
   picture and stays it wherever it is moved or resized; the mouse then moves inside it. What covers the window
@@ -135,7 +146,8 @@ Where it works depends on how the agent runs:
 | Ctrl+Alt+Del | no | yes |
 
 As a system service (LocalSystem, session 0, no screen of its own) the agent starts a helper as SYSTEM in
-the session the monitor shows and follows it from desktop to desktop (sign-in, lock screen, UAC); when the
+the session the monitor shows - the console; when nobody is signed in there but exactly one remote desktop
+session has somebody in it, that session (the viewer is told: `sessionKind: "rdp"`) - and follows it from desktop to desktop (sign-in, lock screen, UAC); when the
 monitor shows another session - someone signs out, the sign-in screen gives way to a desktop - a new helper
 takes over there and the picture comes back by itself. Programs in a terminal still run as the person who is
 signed in, through a second helper with their token in their session: Claude Code keeps their login, as in
@@ -522,4 +534,4 @@ The desk mode speaks the same wire, opened by the host (see above); its messages
 
 While the question about permanent access is open (and the installation runs) the host drops everything the viewer sends that would reach the machine (mouse, keys, clipboard, files ...) - as in the mode "view" - so that the supporter cannot click "Erlauben" himself. If another device is set up on the PC, the question names it and the setup is run with `--replace`. A device that is looked at keeps its notice (red frame, bar) up: ending the tray icon from its menu is refused meanwhile, and on Windows the screen helper starts the tray again if it was ended.
 
-The Programs list of Windows then shows **"Matgate Agent – Fernwartung durch <supporter> (<server>)"**; on macOS `/Applications/Fernwartung entfernen (Matgate Agent).command` removes it. A device like this offers the screen and one more thing, `desk.uninstall`: when the supporter removes the device on the server, the online agent removes itself (`uninstall --desk` from outside the service). While somebody looks at such a PC, the tray program draws a **red frame around every screen and a bar** ("Name sieht diesen PC" / "… steuert diesen PC", "Fernwartung durch …"); the agent's status (`AgentStatus.Snapshot`) carries `Desk`, `Viewed`, `Viewer`, `Controls`, `Supporter`, `ServerName` for it. The shared way to load and start the agent (`Matgate.Agent.Install`: `AgentPackage`, `ElevatedAgent`, `PermanentInstaller`) lives in `Mat.Agent` and is used by QuickDesk and ThixDesk alike.
+The Programs list of Windows then shows **"Matgate Agent – Fernwartung durch <supporter> (<server>)"**; on macOS `/Applications/Fernwartung entfernen (Matgate Agent).command` removes it. A device like this offers the screen and one more thing, `desk.uninstall`: when the supporter removes the device on the server, the online agent removes itself (`uninstall --desk` from outside the service). While somebody looks at such a PC, the tray program draws a **red frame and a bar around the monitor that is shown** ("Name sieht diesen PC" / "… steuert diesen PC", "Fernwartung durch …") and a small hint on every other monitor; the agent's status (`AgentStatus.Snapshot`) carries `Desk`, `Viewed`, `Viewer`, `Controls`, `Supporter`, `ServerName` and the monitor shown (`Monitor`, `MonitorLeft/Top/Width/Height`) for it. The notice is placed in physical pixels, laid out again whenever a monitor changes, kept small (frame 2-12 px, bar at most 40 % of the width) and left out of screen captures; the arithmetic and the Windows parts are `Matgate.Agent.Overlay` in `Mat.Agent`, for ThixDesk's and QuickDesk's notice too. The tray is started from the SYSTEM screen helper with the signed-in person's token only, never as SYSTEM. The shared way to load and start the agent (`Matgate.Agent.Install`: `AgentPackage`, `ElevatedAgent`, `PermanentInstaller`) lives in `Mat.Agent` and is used by QuickDesk and ThixDesk alike.

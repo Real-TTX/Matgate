@@ -32,6 +32,9 @@ public interface IAgentScreen
     string? ViewerName => null;
 
     bool ViewerControls => false;
+
+    // The monitor the open session shows (device name and place on the desktop, in pixels) - the notice on the PC draws its frame around it. Null while nobody looks or before it is known.
+    (string Name, int Left, int Top, int Width, int Height)? ViewedMonitor => null;
 }
 
 // A system the agent does not show the screen of (yet).

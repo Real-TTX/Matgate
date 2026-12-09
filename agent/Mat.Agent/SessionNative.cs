@@ -76,6 +76,74 @@ internal static class SessionNative
     // The token of whoever is signed in to this session, or null. The caller closes it.
     public static IntPtr? UserToken(int session) => WTSQueryUserToken((uint)session, out var token) ? token : null;
 
+    public static void CloseToken(IntPtr token) => CloseHandle(token);
+
+    // Whether somebody is signed in to the session (a service can ask: it has SeTcbPrivilege).
+    public static bool HasUser(int session)
+    {
+        if (!WTSQueryUserToken((uint)session, out var token))
+        {
+            return false;
+        }
+
+        CloseHandle(token);
+        return true;
+    }
+
+    // Whether the session is a remote desktop session (and not the PC's own console).
+    public static bool IsRemote(int session)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, WtsClientProtocolType, out var buffer, out var bytes) || buffer == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            return bytes >= 2 && Marshal.ReadInt16(buffer) != 0;
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
+        }
+    }
+
+    // Every session of the machine but session 0: whether it is active, a remote desktop session, and whether somebody is signed in.
+    public static IReadOnlyList<Screen.SessionCandidate> Sessions()
+    {
+        var found = new List<Screen.SessionCandidate>();
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var list, out var count))
+        {
+            return found;
+        }
+
+        try
+        {
+            var size = Marshal.SizeOf<WtsSessionInfo>();
+            for (var i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<WtsSessionInfo>(list + i * size);
+                if (info.SessionId != 0)
+                {
+                    found.Add(new Screen.SessionCandidate(info.SessionId, info.State == WtsActive, IsRemote(info.SessionId), HasUser(info.SessionId)));
+                }
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(list);
+        }
+
+        return found;
+    }
+
+    // The session the screen helper of a service belongs in (Screen.SessionChoice: the console, or the one remote desktop session with somebody in it while nobody is at the console).
+    public static Screen.SessionChoice.Choice? ScreenSession()
+    {
+        var console = ConsoleSession();
+        return Screen.SessionChoice.Pick(console, console > 0 && HasUser(console), Sessions());
+    }
+
     public static SecurityIdentifier? UserOf(IntPtr token)
     {
         using var identity = new WindowsIdentity(token);
@@ -265,6 +333,11 @@ internal static class SessionNative
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr memory);
+
+    private const int WtsClientProtocolType = 16;
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int infoClass, out IntPtr buffer, out int bytes);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);

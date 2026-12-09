@@ -57,6 +57,10 @@ public sealed unsafe class DesktopCapture : IScreenSource
     private IDXGIOutputDuplication? _duplication;
     private ID3D11Texture2D? _staging;
     private byte[] _shape = new byte[64 * 64 * 4];
+    private int _pointerX;
+    private int _pointerY;
+    private bool _pointerVisible;
+    private bool _pointerKnown;
 
     public DesktopCapture(int monitor)
     {
@@ -76,11 +80,12 @@ public sealed unsafe class DesktopCapture : IScreenSource
         return list;
     }
 
-    // Every output attached to the desktop, in a stable order; `visit` returns true to stop.
+    // Every output attached to the desktop, in a stable order - the primary monitor (the one at 0,0) first, so that monitor 0 is the primary whichever graphics card lists it
+    // (a viewer or a server that knows nothing of the primary asks for 0), then the others as the graphics cards list them; `visit` returns true to stop.
     private static void Walk(Func<IDXGIAdapter1, IDXGIOutput, MonitorInfo, bool> visit)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-        var index = 0;
+        var order = new List<(uint Adapter, uint Output, bool Primary)>();
         for (uint a = 0; factory.EnumAdapters1(a, out var adapter).Success; a++)
         {
             using (adapter)
@@ -90,18 +95,39 @@ public sealed unsafe class DesktopCapture : IScreenSource
                     using (output)
                     {
                         var description = output.Description;
-                        if (!description.AttachedToDesktop)
+                        if (description.AttachedToDesktop)
                         {
-                            continue;
+                            order.Add((a, o, description.DesktopCoordinates.Left == 0 && description.DesktopCoordinates.Top == 0));
                         }
+                    }
+                }
+            }
+        }
 
-                        var bounds = description.DesktopCoordinates;
-                        var info = new MonitorInfo(index++, description.DeviceName.TrimStart('\\', '.'), bounds.Left, bounds.Top,
-                            bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, bounds.Left == 0 && bounds.Top == 0);
-                        if (visit(adapter, output, info))
-                        {
-                            return;
-                        }
+        var indices = MonitorOrder.PrimaryFirst(order.Select(entry => entry.Primary).ToList());
+        for (var i = 0; i < order.Count; i++)
+        {
+            if (!factory.EnumAdapters1(order[i].Adapter, out var adapter).Success)
+            {
+                continue;
+            }
+
+            using (adapter)
+            {
+                if (!adapter.EnumOutputs(order[i].Output, out var output).Success)
+                {
+                    continue;
+                }
+
+                using (output)
+                {
+                    var description = output.Description;
+                    var bounds = description.DesktopCoordinates;
+                    var info = new MonitorInfo(indices[i], description.DeviceName.TrimStart('\\', '.'), bounds.Left, bounds.Top,
+                        bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, bounds.Left == 0 && bounds.Top == 0);
+                    if (visit(adapter, output, info))
+                    {
+                        return;
                     }
                 }
             }
@@ -180,17 +206,26 @@ public sealed unsafe class DesktopCapture : IScreenSource
         var changed = false;
         try
         {
-            if (info.LastMouseUpdateTime != 0)
-            {
-                pointer.Visible = info.PointerPosition.Visible;
-                pointer.X = info.PointerPosition.Position.X;
-                pointer.Y = info.PointerPosition.Position.Y;
-                pointer.Moved = true;
-            }
-
+            // DXGI gives the top left corner of the pointer's shape, not the point it points with (Microsoft's DesktopDuplication sample draws the shape there): the viewer and the
+            // input both mean the hot spot, so it is added - with the shape of this frame when it brings a new one.
             if (info.PointerShapeBufferSize > 0)
             {
                 ReadPointerShape((int)info.PointerShapeBufferSize, pointer);
+            }
+
+            if (info.LastMouseUpdateTime != 0)
+            {
+                _pointerVisible = info.PointerPosition.Visible;
+                _pointerX = info.PointerPosition.Position.X;
+                _pointerY = info.PointerPosition.Position.Y;
+                _pointerKnown = true;
+            }
+
+            if (info.LastMouseUpdateTime != 0 || (info.PointerShapeBufferSize > 0 && _pointerKnown))
+            {
+                pointer.Visible = _pointerVisible;
+                (pointer.X, pointer.Y) = PointerSpot.HotSpot(_pointerX, _pointerY, pointer.HotX, pointer.HotY);
+                pointer.Moved = true;
             }
 
             if (info.LastPresentTime != 0)
@@ -211,7 +246,7 @@ public sealed unsafe class DesktopCapture : IScreenSource
             return Grab.PointerOnly;
         }
 
-        var map = _context!.Map(_staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+        var map = _context!.Map(_staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
         try
         {
             image(map.DataPointer, (int)map.RowPitch);
@@ -324,6 +359,38 @@ internal static unsafe class CursorImage
     }
 }
 #endif
+
+// Where the primary monitor goes in the list of monitors, and where the pointer points: plain arithmetic, for every system and for the tests.
+public static class MonitorOrder
+{
+    // The index of each monitor of a list in the order the graphics cards give them (`primary` says which is the primary one): the primary gets 0, the others follow in their order.
+    public static IReadOnlyList<int> PrimaryFirst(IReadOnlyList<bool> primary)
+    {
+        var first = -1;
+        for (var i = 0; i < primary.Count && first < 0; i++)
+        {
+            if (primary[i])
+            {
+                first = i;
+            }
+        }
+
+        var indices = new int[primary.Count];
+        var next = first >= 0 ? 1 : 0;
+        for (var i = 0; i < primary.Count; i++)
+        {
+            indices[i] = i == first ? 0 : next++;
+        }
+
+        return indices;
+    }
+}
+
+public static class PointerSpot
+{
+    // DXGI's pointer position is the top left corner of the shape; the pointer points with its hot spot.
+    public static (int X, int Y) HotSpot(int shapeLeft, int shapeTop, int hotX, int hotY) => (shapeLeft + hotX, shapeTop + hotY);
+}
 
 // A generated picture instead of the desktop: the tests see moving content without anyone's real screen.
 public sealed unsafe class TestPattern : IScreenSource

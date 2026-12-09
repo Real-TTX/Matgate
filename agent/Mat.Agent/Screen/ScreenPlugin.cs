@@ -29,6 +29,12 @@ public sealed class ScreenPlugin : IAgentScreen
     private readonly ConcurrentDictionary<string, string> _names = new();
     private ScreenSession? _session;
 
+    // The monitor the open session shows, as its last screen.monitor said (for the notice on the PC: the frame goes around that one). Null while nothing is shown.
+    private volatile ShownMonitor? _shown;
+#if AGENT_WINDOWS
+    private static int _leftoversChecked;
+#endif
+
     // inThisProcess: the helper itself, which always does the work here.
     public ScreenPlugin(AgentCoreConfig config, bool inThisProcess = false)
     {
@@ -37,6 +43,53 @@ public sealed class ScreenPlugin : IAgentScreen
         if (_helper)
         {
             _host = new HostLink("screen", StartHelper, null, OnHelperEvent, OnHelperExit);
+        }
+#if AGENT_WINDOWS
+        else if (!TestMode && config.Screen && Interlocked.Exchange(ref _leftoversChecked, 1) == 0)
+        {
+            // A process that showed this screen before and ended without putting the resolution back (killed, crashed): put back now.
+            WindowsDisplay.RestoreLeftovers();
+        }
+#endif
+    }
+
+    public sealed record ShownMonitor(string Name, int Left, int Top, int Width, int Height);
+
+    public (string Name, int Left, int Top, int Width, int Height)? ViewedMonitor =>
+        IsViewed && _shown is { } shown ? (shown.Name, shown.Left, shown.Top, shown.Width, shown.Height) : null;
+
+    // What a session sends, looked at on the way: which monitor it shows.
+    private void Observe(AgentFrame frame)
+    {
+        if (frame.Op == "screen.monitor" && frame.Data is { } data)
+        {
+            _shown = new ShownMonitor(frame.Text("monitorName") ?? "", data["monitorLeft"]?.GetValue<int>() ?? 0, data["monitorTop"]?.GetValue<int>() ?? 0,
+                data["monitorWidth"]?.GetValue<int>() ?? data["width"]?.GetValue<int>() ?? 0, data["monitorHeight"]?.GetValue<int>() ?? data["height"]?.GetValue<int>() ?? 0);
+        }
+        else if (frame.Op == "screen.ended")
+        {
+            _shown = null;
+        }
+    }
+
+    // Every session ends now and puts back what it changed (the agent ends for an update).
+    public void StopAll(string reason)
+    {
+        ScreenSession? session;
+        lock (_gate)
+        {
+            session = _session;
+            _session = null;
+        }
+
+        session?.Stop(reason);
+        if (_helper)
+        {
+            foreach (var viewer in _viewers.Values.ToList())
+            {
+                _viewers.TryRemove(viewer.Id, out _);
+                _host!.Post("screen.close", new JsonObject { ["session"] = viewer.Id });
+            }
         }
     }
 
@@ -69,10 +122,15 @@ public sealed class ScreenPlugin : IAgentScreen
     // "ok", or why the browser's controllers cannot be controllers here: "nodriver" (no ViGEmBus), "off".
     public string GamepadState => !_config.Gamepads ? "off" : TestMode ? "ok" : ScreenPlatform.Current.GamepadState;
 
-    public static JsonArray Monitors()
+    public static JsonArray Monitors() => Monitors(MonitorList());
+
+    public static IReadOnlyList<MonitorInfo> MonitorList() => TestMode ? TestPattern.Monitors() : ScreenPlatform.Current.Monitors();
+
+    // The monitors as a viewer gets them (ScreenFrames: index 0 is the primary; left/top place them, negative left of or above it).
+    public static JsonArray Monitors(IReadOnlyList<MonitorInfo> monitors)
     {
         var list = new JsonArray();
-        foreach (var monitor in TestMode ? TestPattern.Monitors() : ScreenPlatform.Current.Monitors())
+        foreach (var monitor in monitors)
         {
             list.Add(new JsonObject
             {
@@ -81,6 +139,8 @@ public sealed class ScreenPlugin : IAgentScreen
                 ["width"] = monitor.Width,
                 ["height"] = monitor.Height,
                 ["primary"] = monitor.Primary,
+                ["left"] = monitor.Left,
+                ["top"] = monitor.Top,
             });
         }
 
@@ -140,7 +200,7 @@ public sealed class ScreenPlugin : IAgentScreen
             }
         }
 
-        var session = new ScreenSession(id, send, request, _config.Microphone, _config.Gamepads);
+        var session = new ScreenSession(id, send, request, _config.Microphone, _config.Gamepads, Observe);
         ScreenSession? previous;
         lock (_gate)
         {
@@ -406,6 +466,8 @@ public sealed class ScreenPlugin : IAgentScreen
             _viewers.TryRemove(viewer.Id, out _);
         }
 
+        Observe(frame);
+
         // In order and at the browser's pace, as in this process.
         try
         {
@@ -625,6 +687,22 @@ internal sealed unsafe class ScreenSession
     private int _fitWidth;
     private int _fitHeight;
     private MonitorInfo? _changedDisplay;
+    // The guard of "auto" against the picture chasing itself, and why "auto" does not follow right now ("", "self", "loop", "hold").
+    private readonly AutoResolutionGuard _guard = new();
+    private string _resolutionHeld = "";
+    private long _resolutionRetryAt;
+    // Moves of the viewer's mouse are dropped from a change of resolution until the screen.monitor that tells the viewer of it (or a moment later at the latest).
+    private long _inputHoldUntil;
+    // The viewer sits at this PC (ScreenFrames.SelfMark): the mark, whether the window was ever found (then no automatic resolution for the rest of the session), whether it is now, and where.
+    private volatile string? _selfMark;
+    private volatile bool _selfSeen;
+    private bool _selfNow;
+    private int _selfMonitor = -1;
+    private long _nextSelfCheck;
+    private string? _monitorsFingerprint;
+    private long _nextMonitorsCheck;
+    private (int Width, int Height) _lastVideo;
+    private readonly Action<AgentFrame>? _observe;
     private long _sent;
     private long _acked;
     private DateTime _lastAck = DateTime.UtcNow;
@@ -657,13 +735,16 @@ internal sealed unsafe class ScreenSession
     // Every change of tiles is a rectangle of pixels, not a few kilobytes of video: fewer pictures a second.
     private int Fps => _tiles ? Math.Min(_fps, TileFramesPerSecond) : _fps;
 
-    public ScreenSession(string id, Func<AgentFrame, Task> send, AgentFrame request, string microphone = "", bool gamepads = true)
+    public ScreenSession(string id, Func<AgentFrame, Task> send, AgentFrame request, string microphone = "", bool gamepads = true, Action<AgentFrame>? observe = null)
     {
         Id = id;
         Send = send;
+        _observe = observe;
         _microphoneSetting = microphone;
         _gamepadsAllowed = gamepads;
-        _monitor = request.Int("monitor", 0);
+        // Without a monitor asked for (or a negative one): the primary one - not the first a graphics card lists.
+        _monitor = request.Data?["monitor"] is null || request.Int("monitor", 0) < 0 ? PrimaryMonitor() : request.Int("monitor", 0);
+        _selfMark = Mat.Remote.Contracts.Desk.ScreenFrames.IsMark(request.Text(Mat.Remote.Contracts.Desk.ScreenFrames.SelfMark)) ? request.Text(Mat.Remote.Contracts.Desk.ScreenFrames.SelfMark) : null;
         _maxWidth = Math.Clamp(request.Int("maxWidth", 2560), 640, 7680);
         _quality = request.Text("quality") ?? "auto";
         _fpsGiven = request.Data?["fps"] is not null;
@@ -724,6 +805,9 @@ internal sealed unsafe class ScreenSession
         {
             _thread.Join(TimeSpan.FromSeconds(3));
         }
+
+        // Also when the thread did not end in time: put back here (only once - whoever comes second finds nothing to put back).
+        RestoreDisplay("the viewer left (" + reason + ")");
 
         _input.Dispose();
         _audio?.Dispose();
@@ -816,6 +900,47 @@ internal sealed unsafe class ScreenSession
                         _current = source.Monitor;
                         _opened.TrySetResult(source.Monitor);
                     }
+                    else if (encoder is not null && source.Monitor != _current && source.Monitor.Width == _current.Width && source.Monitor.Height == _current.Height)
+                    {
+                        // The same size, but another place (Windows moved the monitor when another one changed) or another monitor: the input follows at once.
+                        _current = source.Monitor;
+                        EmitMonitor(encoder.Width, encoder.Height);
+                    }
+                }
+
+                var tick = Environment.TickCount64;
+                if (_selfMark is not null && tick >= _nextSelfCheck)
+                {
+                    // Is the viewer's window on this desktop? At once, then every few seconds; on the input thread, which is on the desktop the monitor shows. The first time
+                    // before any resolution is applied - a viewer at this PC must not see its monitor change even once.
+                    var first = _nextSelfCheck == 0;
+                    _nextSelfCheck = tick + 3000;
+                    if (first)
+                    {
+                        var checkedOnce = new ManualResetEventSlim();
+                        _input.Run(() =>
+                        {
+                            try
+                            {
+                                CheckSelf();
+                            }
+                            finally
+                            {
+                                checkedOnce.Set();
+                            }
+                        });
+                        checkedOnce.Wait(1000);
+                    }
+                    else
+                    {
+                        _input.Run(CheckSelf);
+                    }
+                }
+
+                if (tick >= _nextMonitorsCheck)
+                {
+                    _nextMonitorsCheck = tick + 2000;
+                    CheckMonitors();
                 }
 
                 if (_reconfigure)
@@ -825,7 +950,7 @@ internal sealed unsafe class ScreenSession
                     encoder = null;
                     if (source.Monitor.Index != _monitor)
                     {
-                        RestoreDisplay();
+                        RestoreDisplay("another monitor is shown");
                         source.Dispose();
                         source = null;
                         _resolutionDirty = true;
@@ -833,9 +958,10 @@ internal sealed unsafe class ScreenSession
                     }
                 }
 
-                if (_resolutionDirty)
+                if (_resolutionDirty || (_resolutionRetryAt > 0 && Environment.TickCount64 >= _resolutionRetryAt))
                 {
                     _resolutionDirty = false;
+                    _resolutionRetryAt = 0;
                     if (ApplyResolution(source.Monitor))
                     {
                         // The monitor has its new mode now: capture afresh.
@@ -1037,7 +1163,7 @@ internal sealed unsafe class ScreenSession
         {
             encoder?.Dispose();
             source?.Dispose();
-            RestoreDisplay();
+            RestoreDisplay("the session ended");
             _opened.TrySetException(new InvalidOperationException("The screen could not be captured."));
         }
     }
@@ -1140,13 +1266,30 @@ internal sealed unsafe class ScreenSession
 
         // With one window as the picture, the picture's size is what the viewer's mouse moves in.
         var area = _crop;
-        Emit("screen.monitor", new JsonObject
+        var shown = _current;
+        _lastVideo = (videoWidth, videoHeight);
+        IReadOnlyList<MonitorInfo> monitors;
+        try
         {
-            ["monitor"] = _current.Index,
-            ["width"] = area?.Width ?? _current.Width,
-            ["height"] = area?.Height ?? _current.Height,
-            ["monitorWidth"] = _current.Width,
-            ["monitorHeight"] = _current.Height,
+            monitors = ScreenPlugin.MonitorList();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            monitors = [shown];
+        }
+
+        var data = new JsonObject
+        {
+            ["monitor"] = shown.Index,
+            ["width"] = area?.Width ?? shown.Width,
+            ["height"] = area?.Height ?? shown.Height,
+            ["monitorWidth"] = shown.Width,
+            ["monitorHeight"] = shown.Height,
+            ["monitorName"] = shown.Name,
+            ["monitorLeft"] = shown.Left,
+            ["monitorTop"] = shown.Top,
+            ["primary"] = shown.Primary,
+            ["monitors"] = ScreenPlugin.Monitors(monitors),
             ["window"] = area is null ? "" : Interlocked.Read(ref _window).ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["videoWidth"] = videoWidth,
             ["videoHeight"] = videoHeight,
@@ -1154,7 +1297,111 @@ internal sealed unsafe class ScreenSession
             ["modes"] = modes,
             ["saved"] = saved,
             ["resolution"] = _resolution,
-        });
+            [Mat.Remote.Contracts.Desk.ScreenFrames.ResolutionHeld] = _resolutionHeld,
+            [Mat.Remote.Contracts.Desk.ScreenFrames.SelfView] = _selfNow,
+        };
+        if (!ScreenPlugin.TestMode && ScreenPlatform.Current.ShownSession is { } session)
+        {
+            data[Mat.Remote.Contracts.Desk.ScreenFrames.SessionId] = session.Id;
+            data[Mat.Remote.Contracts.Desk.ScreenFrames.SessionKind] = session.Kind;
+        }
+
+        Emit("screen.monitor", data);
+        // The viewer knows the new size now: its moves count again.
+        Interlocked.Exchange(ref _inputHoldUntil, 0);
+    }
+
+    // The monitors of the machine changed (one came, went, or got another resolution or place): the viewer gets the new list.
+    private void CheckMonitors()
+    {
+        IReadOnlyList<MonitorInfo> monitors;
+        try
+        {
+            monitors = ScreenPlugin.MonitorList();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return;
+        }
+
+        var fingerprint = SelfView.Fingerprint(monitors);
+        if (_monitorsFingerprint is not null && fingerprint != _monitorsFingerprint)
+        {
+            Emit(Mat.Remote.Contracts.Desk.ScreenFrames.MonitorsEvent, new JsonObject { ["monitors"] = ScreenPlugin.Monitors(monitors), ["monitor"] = _current.Index });
+        }
+
+        _monitorsFingerprint = fingerprint;
+    }
+
+    private static int PrimaryMonitor()
+    {
+        try
+        {
+            return SelfView.Primary(ScreenPlugin.MonitorList());
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return 0;
+        }
+    }
+
+    // ---- the viewer sits at this PC ------------------------------------------------------------------------
+
+    // On the input thread (on the desktop the monitor shows): is there a window whose title carries the viewer's mark?
+    private void CheckSelf()
+    {
+        if (_selfMark is not { } mark || !_running)
+        {
+            return;
+        }
+
+        SelfView.Found? found;
+        try
+        {
+            found = SelfView.Find(_windows, mark, ScreenPlugin.MonitorList());
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return;
+        }
+
+        var self = found is not null;
+        var monitor = found?.Monitor ?? -1;
+        if (self && !_selfSeen)
+        {
+            // From now on nothing changes the resolution by itself in this session; what "auto" changed is put back.
+            _selfSeen = true;
+            AgentLog.Write($"Screen: the viewer's own window is on this desktop (monitor {monitor + 1}) - no automatic resolution in this session.");
+            _resolutionDirty = true;
+            _wake.Set();
+        }
+
+        if (self != _selfNow || (self && monitor != _selfMonitor))
+        {
+            _selfNow = self;
+            _selfMonitor = monitor;
+            Emit(Mat.Remote.Contracts.Desk.ScreenFrames.SelfEvent, new JsonObject
+            {
+                [Mat.Remote.Contracts.Desk.ScreenFrames.SelfView] = self,
+                [Mat.Remote.Contracts.Desk.ScreenFrames.ViewerMonitor] = monitor,
+                ["monitor"] = _current.Index,
+            });
+        }
+    }
+
+    // A change of why "auto" waits is told at once (the viewer says it), not only with the next picture size.
+    private void SetHeld(string held)
+    {
+        if (held == _resolutionHeld)
+        {
+            return;
+        }
+
+        _resolutionHeld = held;
+        if (_lastVideo.Width > 0)
+        {
+            EmitMonitor(_lastVideo.Width, _lastVideo.Height);
+        }
     }
 
     // Once a second: how many pictures, how much data, how long the way to the browser and back takes.
@@ -1179,17 +1426,22 @@ internal sealed unsafe class ScreenSession
 
     // ---- resolution ----------------------------------------------------------------------------------
 
-    // Sets the monitor to what the viewer wants; true when its mode changed.
+    // Sets the monitor to what the viewer wants; true when its mode changed. Every change and every putting back is written to the agent's log (monitor, before, after, why).
     private bool ApplyResolution(MonitorInfo monitor)
     {
+        var now = Environment.TickCount64;
+        var resolution = _resolution;
+        var automatic = resolution == "auto";
+        // The viewer sits at this PC: "auto" would chase itself - it counts as "native" for the rest of the session. A mode chosen by hand still applies.
+        var held = automatic && _selfSeen ? "self" : "";
         (int Width, int Height)? target;
         try
         {
-            target = _resolution switch
+            target = held.Length > 0 ? null : resolution switch
             {
                 "auto" => Resolution.Pick(_display.Modes(monitor), _fitWidth, _fitHeight),
                 "native" => null,
-                _ => Resolution.Parse(_resolution) is { } size && _display.Modes(monitor).Contains(size) ? size : null,
+                _ => Resolution.Parse(resolution) is { } size && _display.Modes(monitor).Contains(size) ? size : null,
             };
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1197,20 +1449,44 @@ internal sealed unsafe class ScreenSession
             target = null;
         }
 
+        var current = (monitor.Width, monitor.Height);
+        if (automatic && held.Length == 0 && target is { } wanted)
+        {
+            // "auto" only follows what the guard lets through - also back to the size Windows has saved.
+            switch (_guard.Decide(current, wanted, now))
+            {
+                case AutoResolutionGuard.Verdict.Same:
+                    SetHeld("");
+                    return false;
+                case AutoResolutionGuard.Verdict.Hold:
+                    // Too soon after the last change: looked at again when the hold-off is over.
+                    _resolutionRetryAt = Math.Max(_guard.HoldsUntil, now + 100);
+                    SetHeld("hold");
+                    return false;
+                case AutoResolutionGuard.Verdict.Loop:
+                    AgentLog.WriteLimited("screen-loop", $"Screen: {monitor.Name} stays {Resolution.Text(current)} - a further automatic change to {Resolution.Text(wanted)} was refused (the picture area shrank without the viewer resizing it).");
+                    SetHeld("loop");
+                    return false;
+            }
+        }
+
         if (target is null || (_changedDisplay is not null && target == _display.Saved(monitor)))
         {
             // As Windows has it saved.
+            SetHeld(held);
             if (_changedDisplay is null)
             {
                 return false;
             }
 
-            RestoreDisplay();
+            RestoreDisplay(held == "self" ? "the viewer sits at this PC" : $"the viewer chose {resolution}");
+            _guard.Restored(now);
             return true;
         }
 
-        if (target == (monitor.Width, monitor.Height))
+        if (!automatic && target == current)
         {
+            SetHeld("");
             return false;
         }
 
@@ -1220,23 +1496,35 @@ internal sealed unsafe class ScreenSession
             return false;
         }
 
-        _changedDisplay = monitor;
+        AgentLog.Write($"Screen: {monitor.Name} {Resolution.Text(current)} -> {Resolution.Text(target.Value)} ({(automatic ? $"fitted to the viewer's {_fitWidth}x{_fitHeight}" : "chosen by the viewer")}).");
+        if (automatic)
+        {
+            _guard.Applied(current, target.Value, now);
+        }
+
+        _changedDisplay ??= monitor;
+        // Said before the moves are held: SetHeld may tell the viewer at once, and that screen.monitor still has the old size.
+        SetHeld("");
+        Interlocked.Exchange(ref _inputHoldUntil, now + 3000);
         return true;
     }
 
-    private void RestoreDisplay()
+    // Puts the monitor back as it was; once, whoever asks first (the screen's thread at its end, or Stop when that thread does not end in time).
+    private void RestoreDisplay(string reason)
     {
-        if (_changedDisplay is { } monitor)
+        if (Interlocked.Exchange(ref _changedDisplay, null) is { } monitor)
         {
-            _changedDisplay = null;
             try
             {
                 _display.Restore(monitor);
+                AgentLog.Write($"Screen: {monitor.Name} put back to {Resolution.Text(_display.Saved(monitor))} ({reason}).");
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 AgentLog.Write("Screen: the resolution could not be put back - " + exception.Message);
             }
+
+            Interlocked.Exchange(ref _inputHoldUntil, Environment.TickCount64 + 3000);
         }
     }
 
@@ -1312,7 +1600,8 @@ internal sealed unsafe class ScreenSession
 
     public void Configure(AgentFrame frame)
     {
-        _monitor = frame.Int("monitor", _monitor);
+        var monitor = frame.Int("monitor", _monitor);
+        _monitor = monitor < 0 ? PrimaryMonitor() : monitor;
         _maxWidth = Math.Clamp(frame.Int("maxWidth", _maxWidth), 640, 7680);
         if (frame.Text("quality") is { } quality && quality != _quality)
         {
@@ -1334,7 +1623,15 @@ internal sealed unsafe class ScreenSession
             _resolution = frame.Text("resolution") ?? _resolution;
             _fitWidth = frame.Int("fitWidth", _fitWidth);
             _fitHeight = frame.Int("fitHeight", _fitHeight);
+            // A size the person chose (not the picture area changing by itself) is followed at once (AutoResolutionGuard).
+            _guard.Asked(frame.Bool(Mat.Remote.Contracts.Desk.ScreenFrames.FitUser));
             _resolutionDirty = true;
+        }
+
+        if (frame.Text(Mat.Remote.Contracts.Desk.ScreenFrames.SelfMark) is { } mark && Mat.Remote.Contracts.Desk.ScreenFrames.IsMark(mark) && mark != _selfMark)
+        {
+            _selfMark = mark;
+            _nextSelfCheck = 0;
         }
 
         if (_picturesChoosable && frame.Text("picture") is { } wanted && wanted is Mat.Remote.Contracts.Desk.DeskApi.PictureTiles or Mat.Remote.Contracts.Desk.DeskApi.PictureH264)
@@ -1506,10 +1803,18 @@ internal sealed unsafe class ScreenSession
             switch (frame.Text("t"))
             {
                 case "m":
-                    // The viewer's mouse moves in the picture: the monitor, or the one window that is shown.
+                    if (Environment.TickCount64 < Interlocked.Read(ref _inputHoldUntil))
+                    {
+                        // The resolution just changed and the viewer does not know it yet: where it points is not where it means.
+                        break;
+                    }
+
+                    // The viewer's mouse moves in the picture: the monitor, or the one window that is shown - scaled from the picture size it was computed for (w/h).
                     var area = _crop;
-                    var (left, top, width, height) = area is null ? (0, 0, _current.Width, _current.Height) : (area.Left, area.Top, area.Width, area.Height);
-                    _input.MoveTo(_current.Left + left + Math.Clamp(frame.Int("x"), 0, width - 1), _current.Top + top + Math.Clamp(frame.Int("y"), 0, height - 1));
+                    var shown = _current;
+                    var (left, top, width, height) = area is null ? (0, 0, shown.Width, shown.Height) : (area.Left, area.Top, area.Width, area.Height);
+                    var (x, y) = SelfView.Scale(frame.Int("x"), frame.Int("y"), frame.Int(Mat.Remote.Contracts.Desk.ScreenFrames.MoveWidth), frame.Int(Mat.Remote.Contracts.Desk.ScreenFrames.MoveHeight), width, height);
+                    _input.MoveTo(shown.Left + left + x, shown.Top + top + y);
                     break;
                 case "b":
                     var button = frame.Int("b");
@@ -1966,7 +2271,9 @@ internal sealed unsafe class ScreenSession
         data["session"] = Id;
         try
         {
-            Send(new AgentFrame { Kind = "evt", Op = op, Data = data, Payload = payload ?? ReadOnlyMemory<byte>.Empty }).GetAwaiter().GetResult();
+            var frame = new AgentFrame { Kind = "evt", Op = op, Data = data, Payload = payload ?? ReadOnlyMemory<byte>.Empty };
+            _observe?.Invoke(frame);
+            Send(frame).GetAwaiter().GetResult();
         }
         catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or IOException)
         {

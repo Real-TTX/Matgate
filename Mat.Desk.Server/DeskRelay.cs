@@ -19,7 +19,8 @@ public sealed record DeskTarget(string DeskId, string HostName, string Kind, Age
 
 // What the viewer asked for with its address: ?session=...&picture=tiles&quality=...&mode=view. The mode in the viewer's desk.hello counts before the one here (a viewer that
 // sends none and no mode here is a viewer from before the modes: control).
-public sealed record DeskScreenRequest(string Session, string Picture, string Quality, string Resolution, int Monitor, int MaxWidth, int FitWidth, int FitHeight, string Mode = DeskModes.Control, bool ModeGiven = false);
+// Monitor: a negative one is none asked for (the host shows its primary monitor). SelfMark: the mark the viewer put into its window's title (ScreenFrames.SelfMark), "" for none.
+public sealed record DeskScreenRequest(string Session, string Picture, string Quality, string Resolution, int Monitor, int MaxWidth, int FitWidth, int FitHeight, string Mode = DeskModes.Control, bool ModeGiven = false, string SelfMark = "");
 
 // The two sockets of a desk session: the host's (/api/desk/attach) and the viewer's (/app/api/desk/{id}/screen). The host is an agent
 // connection like any other (AgentLink); the viewer speaks the screen wire of the browser's agent screen. In between the server passes the
@@ -350,13 +351,21 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             {
                 ["session"] = request.Session,
                 ["picture"] = request.Picture,
-                ["monitor"] = request.Monitor,
                 ["maxWidth"] = request.MaxWidth,
                 ["quality"] = request.Quality,
                 ["resolution"] = request.Resolution,
                 ["fitWidth"] = request.FitWidth,
                 ["fitHeight"] = request.FitHeight,
             };
+            if (request.Monitor >= 0)
+            {
+                data["monitor"] = request.Monitor;
+            }
+
+            if (ScreenFrames.IsMark(request.SelfMark))
+            {
+                data[ScreenFrames.SelfMark] = request.SelfMark;
+            }
             if (state.Target.Kind == "device")
             {
                 // Step 11: whoever sits at an installed device sees who looks (the agent's tray shows it: a red frame and "Name sieht diesen PC"). Names are cleaned: no control characters, 60 at most.

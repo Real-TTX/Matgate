@@ -43,6 +43,9 @@ internal abstract class ScreenPlatform
     // A helper that is no longer where the monitor is ends, and the agent starts a new one there.
     public virtual bool HelperMisplaced() => false;
 
+    // The session this process shows (Windows: its number and "console" or "rdp"); null where the system has no such thing.
+    public virtual (int Id, string Kind)? ShownSession => null;
+
     public abstract IReadOnlyList<MonitorInfo> Monitors();
 
     public abstract IScreenSource Source(int monitor);
@@ -126,17 +129,25 @@ internal sealed class WindowsScreenPlatform : ScreenPlatform
             return SessionNative.StartChild(arguments);
         }
 
-        var console = SessionNative.ConsoleSession();
-        if (console < 0)
+        // The console - or, while nobody is signed in there, the one remote desktop session somebody works in (SessionChoice).
+        if (SessionNative.ScreenSession() is not { } choice)
         {
             throw new InvalidOperationException("The machine shows no screen right now.");
         }
 
-        return SessionNative.StartAsSystem(console, arguments);
+        if (choice.Remote)
+        {
+            AgentLog.Write($"Screen: nobody is signed in at the console - showing remote desktop session {choice.Session}.");
+        }
+
+        return SessionNative.StartAsSystem(choice.Session, arguments);
     }
 
     public override bool HelperMisplaced() =>
-        SessionNative.IsLocalSystem && SessionNative.ConsoleSession() is var console and >= 0 && console != SessionNative.CurrentSession;
+        SessionNative.IsLocalSystem && SessionNative.ScreenSession() is { } choice && choice.Session != SessionNative.CurrentSession;
+
+    public override (int Id, string Kind)? ShownSession => (SessionNative.CurrentSession,
+        SessionNative.IsRemote(SessionNative.CurrentSession) ? Mat.Remote.Contracts.Desk.ScreenFrames.SessionRdp : Mat.Remote.Contracts.Desk.ScreenFrames.SessionConsole);
 
     public override IReadOnlyList<MonitorInfo> Monitors() => DesktopCapture.Monitors();
 

@@ -492,12 +492,14 @@ public static class DeskEndpoints
             picture,
             query["quality"].ToString() is { Length: > 0 and <= 16 } quality ? quality : "auto",
             query["resolution"].ToString() is { Length: > 0 and <= 16 } resolution2 ? resolution2 : "native",
-            int.TryParse(query["monitor"], out var monitor) ? monitor : 0,
+            // Without a monitor (or a negative one) the host shows the primary one.
+            int.TryParse(query["monitor"], out var monitor) ? monitor : -1,
             int.TryParse(query["maxWidth"], out var maxWidth) ? maxWidth : 2560,
             int.TryParse(query["fitWidth"], out var fitWidth) ? Math.Clamp(fitWidth, 0, 16384) : 0,
             int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
             DeskModes.Normalize(query["mode"].ToString()),
-            query["mode"].ToString().Length > 0);
+            query["mode"].ToString().Length > 0,
+            ScreenFrames.IsMark(query[ScreenFrames.SelfMark]) ? query[ScreenFrames.SelfMark].ToString() : "");
         var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName, options.ClientAddress(context));
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);

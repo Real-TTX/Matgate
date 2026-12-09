@@ -67,4 +67,10 @@ public interface IRdpHandler
     void CursorHidden();
 
     void CursorDefault();
+
+    // The server moved the pointer by itself (MS-RDPBCGR: fast-path update 8, TS_FP_POINTERPOSATTRIBUTE; slow-path TS_PTRMSGTYPE_POSITION 3) - a program set it, or
+    // somebody else steers the session. In the desktop's pixels.
+    void PointerMoved(int x, int y)
+    {
+    }
 }

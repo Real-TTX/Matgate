@@ -228,11 +228,11 @@ internal sealed class Rig : IDisposable
         new(host.DeskId, host.Name, "quick", host.Link!, host.InviteOwnerId, WatchOnly: false);
 
     // A viewer's socket: Matgate's end is served by the relay, the fake viewer is the Peer.
-    public async Task<(Peer Peer, Task Serving)> ConnectViewerAsync(DeskTarget target, DeskViewer viewer, string session = "viewer-session-1", string picture = "tiles")
+    public async Task<(Peer Peer, Task Serving)> ConnectViewerAsync(DeskTarget target, DeskViewer viewer, string session = "viewer-session-1", string picture = "tiles", DeskScreenRequest? asked = null)
     {
         var pair = await SocketPair.CreateAsync();
         _pairs.Add(pair);
-        var request = new DeskScreenRequest(session, picture, "auto", "native", 0, 2560, 0, 0);
+        var request = asked ?? new DeskScreenRequest(session, picture, "auto", "native", 0, 2560, 0, 0);
         var serving = Relay.ServeViewerAsync(pair.Server, viewer, target, request, _stop.Token);
         _running.Add(serving);
         return (new Peer(pair.Client), serving);

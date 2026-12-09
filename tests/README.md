@@ -185,6 +185,11 @@ docker restart matgate-tests-matgate-1
 `desk-input-paused.js` is the exception: it needs no stack, no agent and no login. It takes the screen page
 from the source, plays the socket itself and checks that the viewer shows "input paused" and sends no input
 while the customer is asked about permanent access (`NODE_PATH=tests/node_modules node tests/desk-input-paused.js`).
+`desk-selfview.js` works the same way: an agent's PC keeps its resolution unless the person chooses otherwise
+(default `native`, the old stored `auto` is no choice), a size goes out as the person's only when it is, the mark
+in the title and what the page does when the agent finds its window (`screen.self`: no input, the note, "Trotzdem
+steuern", another monitor), `w`/`h` on every move, the monitor picker and its keys, and the pointer a remote
+desktop moved by itself.
 
 ## Writing another one
 
