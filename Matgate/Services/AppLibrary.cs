@@ -84,6 +84,14 @@ public static class AppLibrary
     public static bool CanWatch(MatgateUser user, ServerEndpoint server) =>
         server.IsEnabled && IsScreenProtocol(server.Protocol) && AccessResolver.Level(user, server) >= AccessLevel.ReadOnly;
 
+    // May this user open this SSH connection as a terminal on Matgate (GET /app/api/ssh/{id}/terminal)? Matgate signs
+    // in with its own login, as in the browser; read-only = the terminal shows, nothing typed goes.
+    public static bool CanOpenTerminal(MatgateUser user, ServerEndpoint server) =>
+        server.IsEnabled && server.Protocol == ServerProtocol.Ssh && AccessResolver.Level(user, server) >= AccessLevel.ReadOnly;
+
+    // What this Matgate offers apps beyond the library (GET /app/api/me "features"): an app asks before it offers it.
+    public static readonly IReadOnlyList<string> Features = ["screen", "terminal"];
+
     public static bool CanCreate(MatgateUser user, bool shared) =>
         shared ? user.IsAdmin || user.CanManageServers : user.IsAdmin || user.CanCreateServers;
 

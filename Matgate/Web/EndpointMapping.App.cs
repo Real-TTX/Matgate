@@ -23,6 +23,8 @@ public static partial class EndpointMapping
         app.MapGet("/app/api/relay/{id:guid}/latency", AppRelayLatencyAsync);
         // Stage 3 (EndpointMapping.AppScreen.cs): a session on Matgate, and writing connections back.
         app.Map("/app/api/screen/{id:guid}", AppScreenAsync);
+        // An SSH connection as a terminal on Matgate (EndpointMapping.AppSsh.cs).
+        app.Map("/app/api/ssh/{id:guid}/terminal", AppSshTerminalAsync);
         app.MapPost("/app/api/connections", AppCreateConnectionAsync);
         app.MapPut("/app/api/connections/{id:guid}", AppUpdateConnectionAsync);
         app.MapDelete("/app/api/connections/{id:guid}", AppDeleteConnectionAsync);
@@ -139,7 +141,7 @@ public static partial class EndpointMapping
         var (user, device) = await AppUserAsync(context, store, devices, anyApp: true);
         return user is null || device is null
             ? Results.Unauthorized()
-            : Results.Json(new { user = AppUser(user), deviceId = device.Id, deviceName = device.Name, version = HtmlViews.ApplicationVersion() });
+            : Results.Json(new { user = AppUser(user), deviceId = device.Id, deviceName = device.Name, version = HtmlViews.ApplicationVersion(), features = AppLibrary.Features });
     }
 
     // The library, with its revision as ETag: an app that asks again with If-None-Match gets 304 while nothing changed.

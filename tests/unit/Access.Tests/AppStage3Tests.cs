@@ -128,6 +128,21 @@ public sealed class AppStage3Tests
     }
 
     [Fact]
+    public void An_app_opens_an_ssh_connection_as_a_terminal_on_Matgate_with_watching_or_more()
+    {
+        var ssh = new ServerEndpoint { Name = "Shell", Protocol = ServerProtocol.Ssh, Host = "shell" };
+        var rdp = new ServerEndpoint { Name = "Desk", Protocol = ServerProtocol.Rdp, Host = "desk" };
+        Assert.True(AppLibrary.CanOpenTerminal(UserWith(AccessLevel.ReadOnly, ssh), ssh));
+        Assert.True(AppLibrary.CanOpenTerminal(UserWith(AccessLevel.Connect, ssh), ssh));
+        Assert.False(AppLibrary.CanOpenTerminal(UserWith(AccessLevel.None, ssh), ssh));
+        // A remote desktop is the screen socket's, never a terminal.
+        Assert.False(AppLibrary.CanOpenTerminal(UserWith(AccessLevel.Manage, rdp), rdp));
+        ssh.IsEnabled = false;
+        Assert.False(AppLibrary.CanOpenTerminal(UserWith(AccessLevel.Manage, ssh), ssh));
+        Assert.Contains("terminal", AppLibrary.Features);
+    }
+
+    [Fact]
     public void Changing_needs_edit_and_deleting_needs_manage()
     {
         var server = new ServerEndpoint { Name = "Desk", Protocol = ServerProtocol.Rdp, Host = "desk" };
