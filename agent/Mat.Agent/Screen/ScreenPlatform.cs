@@ -74,6 +74,16 @@ internal abstract class ScreenPlatform
 
     public virtual bool SecureAttention(IInputSink input) => false;
 
+    // "ok", or "blocked" when the system drops the mouse and keys the agent sends (a Mac whose person has not
+    // allowed it "Accessibility" yet). Asked in the process that sends them.
+    public virtual string InputState => "ok";
+
+    // Once, when the agent starts with its screen on: whatever the system wants a person to allow is asked now
+    // (a Mac shows its questions for screen recording and accessibility to whoever is signed in).
+    public virtual void Prepare()
+    {
+    }
+
     public virtual string MicrophoneState(string setting) => "off";
 
     // "ok", "nodriver" or "off" - asked only where controllers are allowed.

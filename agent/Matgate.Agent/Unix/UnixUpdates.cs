@@ -106,6 +106,12 @@ public sealed class UnixUpdates(string configPath) : IAgentUpdates
         var staged = target + ".new";
         File.Copy(incoming, staged, overwrite: true);
         File.SetUnixFileMode(staged, File.GetUnixFileMode(incoming));
+        if (OperatingSystem.IsMacOS())
+        {
+            // Like the setup: signed with this Mac's own certificate, the new version keeps what macOS allowed the old one.
+            MacSigning.Sign(staged, AgentLog.Write);
+        }
+
         File.Move(staged, target, overwrite: true);
         File.Delete(incoming);
         AgentLog.Write($"Update {_expectedVersion} checked and in place - restarting with it");

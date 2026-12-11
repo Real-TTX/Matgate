@@ -32,6 +32,38 @@ internal static class Snapshot
         RunAs = "anna",
     };
 
+    // matgate-agent icon <file> [size] [--mac]: the agent's mark as a PNG. --mac: with the margin a Mac's icons have
+    // around their square (824 of 1024) - what the Mac's app shows in Finder and the Dock (agent/macos/matgate-agent.png).
+    public static int Icon(string file, int size, bool mac)
+    {
+        AgentApp.Started = null;
+        AppBuilder.Configure<AgentApp>()
+            .UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .SetupWithoutStarting();
+        size = Math.Clamp(size, 16, 2048);
+        if (!mac)
+        {
+            AgentMark.Picture(size).Save(Path.GetFullPath(file));
+        }
+        else
+        {
+            var inner = (int)Math.Round(size * 824 / 1024.0);
+            using var mark = AgentMark.Picture(inner);
+            using var canvas = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(size, size), new Vector(96, 96));
+            using (var context = canvas.CreateDrawingContext())
+            {
+                var offset = (size - inner) / 2.0;
+                context.DrawImage(mark, new Rect(offset, offset, inner, inner));
+            }
+
+            canvas.Save(Path.GetFullPath(file));
+        }
+
+        Console.WriteLine(Path.GetFullPath(file));
+        return 0;
+    }
+
     public static int Run(string folder)
     {
         folder = Path.GetFullPath(folder);
@@ -111,6 +143,17 @@ internal static class Snapshot
         setup.Window.RunAsync().GetAwaiter();
         Settle();
         Shot("setup-finish", setup.Window);
+
+        // The first and the last page as a Mac shows them: the two permissions the screen needs.
+        Machine.SampleMac = true;
+        setup = AgentSetup.Create(uninstall: false, installed: null, NoInstall, NoUninstall);
+        Shot("setup-welcome-mac", setup.Window);
+        setup = AgentSetup.Create(uninstall: false, installed: null, NoInstall, NoUninstall);
+        setup.Window.Show();
+        setup.Window.RunAsync().GetAwaiter();
+        Settle();
+        Shot("setup-finish-mac", setup.Window);
+        Machine.SampleMac = false;
 
         // Installed already: the same version asks again (the settings), an older one is an update that asks nothing.
         setup = AgentSetup.Create(uninstall: false, SampleInstalled("0.9.0.17"), NoInstall, NoUninstall);

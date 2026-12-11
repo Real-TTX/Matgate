@@ -32,6 +32,12 @@ public sealed class ScreenTarget
 
     public int FitHeight { get; init; }
 
+    // How many of the device's pixels the whole picture covers in the viewer's window, zoom included: where the
+    // remote desktop cannot take the window's size, the picture is made no larger than that (0: not known).
+    public int ViewWidth { get; init; }
+
+    public int ViewHeight { get; init; }
+
     public string Session { get; init; } = "";
 
     // RDP: the monitors of the viewer's computer the desktop spans (two or more; otherwise one monitor of the window's
@@ -106,6 +112,11 @@ public interface IScreenBackend : IAsyncDisposable
     // bits). They are settled when it connects.
     bool QualityColours { get; }
 
+    // Whether the remote desktop takes the size the viewer asks for (Resize). Where it does not - a Mac, many VNC
+    // servers - the session makes the picture smaller itself, to what the viewer's window shows of it. True unless a
+    // backend says otherwise, so that backends made outside Matgate (ThixDesk's DeskScreen) need not change.
+    bool CanResize => true;
+
     // Connects and signs in, asking the host for credentials where needed. Throws ScreenException.
     Task ConnectAsync(CancellationToken cancellationToken);
 
@@ -144,9 +155,21 @@ internal static class ScreenJson
             return fallback;
         }
 
+        // A number from the browser's JSON reads as any type; one put in here by Matgate itself (an int, a long)
+        // only as what it was made of.
         if (value.TryGetValue<double>(out var number))
         {
             return double.IsFinite(number) ? (long)Math.Round(number) : fallback;
+        }
+
+        if (value.TryGetValue<long>(out var whole))
+        {
+            return whole;
+        }
+
+        if (value.TryGetValue<int>(out var small))
+        {
+            return small;
         }
 
         return value.TryGetValue<bool>(out var flag) ? (flag ? 1 : 0) : fallback;

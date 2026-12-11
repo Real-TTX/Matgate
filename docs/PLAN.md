@@ -582,12 +582,23 @@ Anmeldebildschirm. Etappen:
   fehlenden Freigabe „Bildschirmaufnahme“ für dieses Programm.
 - **Nicht geprüft:** ein Mac, der über Matgate bedient wird (Bild im Browser, ob Maus und Tasten ankommen,
   Zwischenablage); die Freigaben „Bildschirmaufnahme“ und „Bedienungshilfen“, wie ein Mensch sie erteilt -
-  und ob sie ein Update überleben (das Programm ist ohne Identität signiert); Retina, mehrere Monitore,
-  Intel (nur gebaut).
-- **Offen:** Anmeldefenster (bräuchte einen LaunchAgent mit `LimitLoadToSessionType=LoginWindow`),
-  Änderungen statt Vergleich (ScreenCaptureKit/CGDisplayStream brauchen Objective-C-Blöcke), echte
-  Zeigerform, Fensterliste, Ton, Mikrofon, Controller, `.app`/dmg mit Signatur (dann blieben auch die
-  Freigaben über Updates erhalten).
+  und ob sie ein Update überleben; Retina, mehrere Monitore, Intel (nur gebaut).
+- **Agent 0.22.0 (Arbeit vom 2026-12-06, „Bau die Mac sachen bitte fertig!“; am 2026-12-11 auf `agent/Mat.Agent` übertragen, Matgate 0.76.0, Mat.Agent 0.8.0):** Auflösung folgt dem Fenster
+  (`MacDisplay`), Fensterliste (`MacWindows`), Ton über ScreenCaptureKit (`MacSound`), Freigaben werden beim
+  Start abgefragt und auf der Seite erklärt, optionales Disk-Image mit Setup-App (`agent/macos/`).
+  **Freigaben über Updates:** Der Agent signiert sich auf jedem Mac mit einem eigenen, dort erzeugten
+  Zertifikat (`MacSigning`, Schlüsselbund im Einstellungsordner, nur root) - Setup und jedes Update
+  signieren das neue Programm damit; ohne Apple-Konto, ohne Secret in der CI. **Anmeldefenster:** ein
+  LaunchAgent mit `LimitLoadToSessionType=LoginWindow` (`matgate-agent login-window`, `MacLoginWindow`)
+  wartet dort auf einem Socket nur für root und startet auf Wunsch des Dienstes den Hilfsprozess in der
+  Sitzung des Anmeldefensters. Beides prüft die CI nur so weit, wie ein Runner es zulässt (zweimal
+  installieren und die Signatur vergleichen; den Weg zum Hilfsprozess ohne echtes Anmeldefenster).
+  **Matgate 0.76.0 dazu:** Ein Rechner, der seine Auflösung behält (ein Mac über VNC, manche VNC-Server;
+  `IScreenBackend.CanResize`), bekommt sein Bild in Matgate auf das Fenster verkleinert, Zoom eingerechnet
+  (`Mat.Remote/Video/Downscaler.cs`, `ScreenSession.PictureSize`); „Wie am Rechner“ schickt jedes Pixel. Die Seite
+  nennt die Freigaben des Macs in der Sprache des Benutzers, „Hierher holen“ übernimmt die Größe des neuen Geräts.
+- **Offen:** Änderungen statt Vergleich, echte Zeigerform, Mikrofon (bräuchte ein virtuelles Audiogerät als
+  Treiber), Controller (virtuelle Gamecontroller erlaubt macOS nur mit einer Berechtigung von Apple).
 
 ## Oberfläche aufräumen (0.29.0, Wunsch vom 2026-11-19)
 

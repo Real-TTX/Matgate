@@ -65,6 +65,33 @@ public static class UnixInstaller
         }
     }
 
+    // macOS: the agent at the sign-in window (see Mat.Agent's MacLoginWindow) - a LaunchAgent only for that window's session.
+    public const string LoginWindowLabel = LaunchLabel + ".loginwindow";
+
+    public static string LoginWindowAgentPath => $"/Library/LaunchAgents/{LoginWindowLabel}.plist";
+
+    public static string LoginWindowAgent() => $"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>Label</key><string>{LoginWindowLabel}</string>
+            <key>ProgramArguments</key>
+            <array>
+                <string>{InstalledProgram}</string>
+                <string>login-window</string>
+            </array>
+            <key>LimitLoadToSessionType</key><string>LoginWindow</string>
+            <key>RunAtLoad</key><true/>
+            <key>KeepAlive</key><true/>
+            <key>ProcessType</key><string>Interactive</string>
+            <key>StandardOutPath</key><string>{System.Security.SecurityElement.Escape(Path.Combine(DataFolder, "loginwindow.log"))}</string>
+            <key>StandardErrorPath</key><string>{System.Security.SecurityElement.Escape(Path.Combine(DataFolder, "loginwindow.log"))}</string>
+        </dict>
+        </plist>
+
+        """;
+
     // The icon in the notification area starts with whoever signs in: Linux through the desktop's autostart
     // folder, macOS as a LaunchAgent of the signed-in session.
     public static string TrayAutostartPath => Mac ? $"/Library/LaunchAgents/{LaunchLabel}.tray.plist" : "/etc/xdg/autostart/matgate-agent-tray.desktop";
@@ -78,7 +105,7 @@ public static class UnixInstaller
             return null;
         }
 
-        var options = new SetupOptions { Mode = "service", Tray = File.Exists(TrayAutostartPath) };
+        var options = new SetupOptions { Mode = "service", Tray = File.Exists(TrayAutostartPath), Version = InstalledVersion() };
         try
         {
             if (File.Exists(ConfigPath))
@@ -90,6 +117,8 @@ public static class UnixInstaller
                 options.Shell = config.Terminals.Any(t => t.Id == "shell" && t.Enabled);
                 options.AutoUpdate = config.AutoUpdate;
                 options.Screen = config.Screen;
+                options.Tunnel = config.Tunnel;
+                options.MatgateUrl = config.MatgateUrl;
                 options.RunAs = config.RunAs;
                 options.MatgateUrl = config.MatgateUrl;
                 options.Desk = config.DeskManaged;
@@ -122,12 +151,22 @@ public static class UnixInstaller
         var source = Environment.ProcessPath ?? throw new InvalidOperationException("The program does not know where it is.");
         Stop(log);
         Directory.CreateDirectory(ProgramFolder);
-        if (!string.Equals(Path.GetFullPath(source), InstalledProgram, StringComparison.Ordinal))
+        // On a Mac also the installed program itself, run again: an older version left it without the Mac's own signature.
+        if (Mac || !string.Equals(Path.GetFullPath(source), InstalledProgram, StringComparison.Ordinal))
         {
             // Written beside and moved over: a program that still runs keeps its old file.
             var incoming = InstalledProgram + ".new";
             File.Copy(source, incoming, overwrite: true);
             File.SetUnixFileMode(incoming, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            if (Mac)
+            {
+                // Downloaded with a browser, the program carries the mark of the download, and a mark like that keeps
+                // launchd from starting it. The person who ran the setup has decided already.
+                RemoveQuarantine(incoming);
+                // Signed with this Mac's own certificate: what macOS allows the agent stays allowed for its updates.
+                MacSigning.Sign(incoming, log);
+            }
+
             File.Move(incoming, InstalledProgram, overwrite: true);
         }
 
@@ -139,6 +178,7 @@ public static class UnixInstaller
         config.ListenAddress = options.ListenAddress ?? "0.0.0.0";
         config.AutoUpdate = options.AutoUpdate;
         config.Screen = options.Screen;
+        config.Tunnel = options.Tunnel;
         if (options.MatgateUrl is not null)
         {
             config.MatgateUrl = options.MatgateUrl.Trim();
@@ -235,6 +275,17 @@ public static class UnixInstaller
 
         if (Mac)
         {
+            // The screen at the sign-in window too: macOS starts this agent there from the next time it shows the window.
+            if (options.Screen)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LoginWindowAgentPath)!);
+                File.WriteAllText(LoginWindowAgentPath, LoginWindowAgent());
+            }
+            else
+            {
+                Remove(LoginWindowAgentPath);
+            }
+
             Run(log, "launchctl", "bootstrap", "system", UnitPath);
             Run(log, "launchctl", "kickstart", "-k", "system/" + LaunchLabel);
         }
@@ -261,6 +312,10 @@ public static class UnixInstaller
         Remove(UnitPath);
         Remove(TrayAutostartPath);
         Remove(RemovalScriptPath);
+        if (Mac)
+        {
+            Remove(LoginWindowAgentPath);
+        }
         if (!Mac)
         {
             Run(log, "systemctl", "daemon-reload");
@@ -279,6 +334,7 @@ public static class UnixInstaller
         {
             try
             {
+                MacSigning.Forget();
                 Directory.Delete(DataFolder, recursive: true);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
@@ -405,6 +461,53 @@ public static class UnixInstaller
         }
 
         return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    }
+
+    // What the installed program says it is (four parts): an older one makes the setup window an update.
+    private static string InstalledVersion()
+    {
+        if (!File.Exists(InstalledProgram))
+        {
+            return "";
+        }
+
+        try
+        {
+            var info = new ProcessStartInfo(InstalledProgram, "--version") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var process = Process.Start(info);
+            if (process is null)
+            {
+                return "";
+            }
+
+            var output = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(10000))
+            {
+                process.Kill();
+                return "";
+            }
+
+            var text = output.Result.Trim();
+            return Version.TryParse(text, out _) ? text : "";
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return "";
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "removexattr", SetLastError = true)]
+    private static extern int RemoveAttribute(string path, string name, int options);
+
+    private static void RemoveQuarantine(string path)
+    {
+        try
+        {
+            RemoveAttribute(path, "com.apple.quarantine", 0);
+        }
+        catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException)
+        {
+        }
     }
 
     private static bool WaitForAgent(int port)

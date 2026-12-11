@@ -371,6 +371,19 @@ public static partial class EndpointMapping
                 soundOff = de ? "Ton ausschalten" : "Turn sound off",
                 soundBlocked = de ? "Ton: einmal ins Bild klicken" : "Sound: click into the picture once",
                 noSound = de ? "Der Rechner hat keine Tonausgabe." : "The machine has no sound output.",
+                // A Mac whose person has not allowed the agent yet (the agent's own sentences are English).
+                noInput = de
+                    ? "macOS lässt den Agent Maus und Tastatur noch nicht bedienen - das Bild ist nur zu sehen. Am Mac unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen „matgate-agent“ einschalten (macOS hat dort gerade danach gefragt), dann neu verbinden."
+                    : "macOS does not let the agent use mouse and keyboard yet - the picture can only be watched. On the Mac, switch on \"matgate-agent\" under System Settings > Privacy & Security > Accessibility (macOS just asked there), then connect again.",
+                macScreen = de
+                    ? "macOS lässt den Agent den Bildschirm noch nicht sehen. Am Mac unter Systemeinstellungen > Datenschutz & Sicherheit > Bildschirm- & Systemaudioaufnahme „matgate-agent“ einschalten (macOS hat dort gerade danach gefragt), dann neu verbinden."
+                    : "macOS does not let the agent see the screen yet. On the Mac, switch on \"matgate-agent\" under System Settings > Privacy & Security > Screen & System Audio Recording (macOS just asked there), then connect again.",
+                // Shown only when the sign-in window cannot be reached: right after installing, macOS starts the agent
+                // for it the next time it shows the window.
+                macNobody = de
+                    ? "An diesem Mac ist niemand angemeldet, und sein Anmeldefenster lässt sich gerade nicht zeigen. Nach dem nächsten Neustart oder Abmelden des Macs geht es - und sobald sich jemand anmeldet."
+                    : "Nobody is signed in at this Mac, and its sign-in window cannot be shown right now. It can after the Mac's next restart or sign-out - and as soon as somebody signs in.",
+                gotIt = de ? "Verstanden" : "Got it",
                 micOn = de ? "Mikrofon einschalten" : "Turn the microphone on",
                 micOff = de ? "Mikrofon ausschalten" : "Turn the microphone off",
                 micStarting = de ? "Mikrofon an ..." : "Microphone on ...",
@@ -437,6 +450,9 @@ public static partial class EndpointMapping
                 graphLatency = de ? "Latenz" : "Latency",
                 scale = de ? "Skalierung" : "Scale",
                 fixedSizes = de ? "Feste Auflösung" : "A fixed resolution",
+                notResizable = de
+                    ? "Dieser Rechner behält seine eigene Auflösung (ein Mac über VNC, manche VNC-Server). „An Fenster anpassen“: Matgate verkleinert das Bild auf dieses Fenster - schneller und weniger Daten, beim Hineinzoomen wird es wieder schärfer. „Wie am Rechner“: jedes Pixel kommt. Mit dem Matgate-Agent auf dem Mac passt sich seine Auflösung dem Fenster an, und der Ton kommt mit."
+                    : "This machine keeps its own resolution (a Mac over VNC, some VNC servers). \"Fit to window\": Matgate makes the picture as small as this window - faster and less data, sharper again when zoomed in. \"As on the machine\": every pixel comes. With the Matgate agent on the Mac, its resolution follows the window, and the sound comes along.",
                 keyboardResize = de ? "Auflösung an die Tastatur anpassen" : "Fit the resolution to the keyboard",
                 keyboardResizeHint = de
                     ? "An: der Rechner bekommt eine Auflösung, die über die Tastatur passt. Aus: das Bild bleibt, wie es ist - mit zwei Fingern verschieben, es folgt dem Zeiger."

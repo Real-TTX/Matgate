@@ -26,12 +26,12 @@ export VIDEO_TESTS_REPORT=/work/report.txt
 dotnet build -c Release --nologo -v q
 dotnet test -c Release --no-build "$@"
 
-# The converter once more with the vectors every x64 processor has (128 bit instead of 256), and once with
-# none at all - the two other ways through the same code.
+# The converter and the scaler once more with the vectors every x64 processor has (128 bit instead of 256), and
+# once with none at all - the other ways through the same code.
 if [ "$(uname -m)" = "x86_64" ]; then
-    DOTNET_EnableAVX2=0 dotnet test -c Release --no-build --filter-class "*ColorConverterTests"
+    DOTNET_EnableAVX2=0 dotnet test -c Release --no-build --filter-class "*ColorConverterTests" --filter-class "*DownscalerTests"
 fi
-DOTNET_EnableHWIntrinsic=0 dotnet test -c Release --no-build --filter-class "*ColorConverterTests"
+DOTNET_EnableHWIntrinsic=0 dotnet test -c Release --no-build --filter-class "*ColorConverterTests" --filter-class "*DownscalerTests"
 
 echo
 echo "---- what the tests measured ----"

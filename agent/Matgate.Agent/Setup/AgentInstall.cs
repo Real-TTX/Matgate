@@ -90,15 +90,16 @@ internal static class AgentInstall
     // Runs this program again with the rights of an administrator - Windows asks (UAC), Linux asks through
     // polkit (pkexec), macOS through its own password dialog. `output` gets what the command prints (not on
     // Windows, where the elevated program has no console of ours). False when the question was declined or
-    // the command failed.
-    public static bool RunElevated(IReadOnlyList<string> arguments, bool wait = true, Action<string>? output = null)
+    // the command failed. `self`: this very program, not the installed one - a setup brings the program it is.
+    public static bool RunElevated(IReadOnlyList<string> arguments, bool wait = true, Action<string>? output = null, bool self = false)
     {
+        var program = self ? Environment.ProcessPath! : Program;
         try
         {
             ProcessStartInfo info;
             if (OperatingSystem.IsWindows())
             {
-                info = new ProcessStartInfo(Program) { UseShellExecute = true, Verb = IsElevated ? "" : "runas" };
+                info = new ProcessStartInfo(program) { UseShellExecute = true, Verb = IsElevated ? "" : "runas" };
                 foreach (var argument in arguments)
                 {
                     info.ArgumentList.Add(argument);
@@ -106,17 +107,17 @@ internal static class AgentInstall
             }
             else if (IsElevated)
             {
-                info = Redirected(Program, arguments);
+                info = Redirected(program, arguments);
             }
             else if (OperatingSystem.IsMacOS())
             {
                 // AppleScript runs a shell command "with administrator privileges": the system asks for the password.
-                var command = string.Join(' ', new[] { Program }.Concat(arguments).Select(ShellQuote));
+                var command = string.Join(' ', new[] { program }.Concat(arguments).Select(ShellQuote));
                 info = Redirected("/usr/bin/osascript", ["-e", $"do shell script \"{command.Replace("\\", "\\\\").Replace("\"", "\\\"")}\" with administrator privileges"]);
             }
             else
             {
-                info = Redirected("pkexec", new[] { Program }.Concat(arguments).ToArray());
+                info = Redirected("pkexec", new[] { program }.Concat(arguments).ToArray());
             }
 
             using var process = Process.Start(info);
@@ -193,6 +194,8 @@ internal static class AgentInstall
         if (!options.Claude) { arguments.Add("--no-claude"); }
         if (!options.AutoUpdate) { arguments.Add("--no-auto-update"); }
         if (!options.Screen) { arguments.Add("--no-screen"); }
+        arguments.Add(options.Tunnel ? "--tunnel" : "--no-tunnel");
+        if (options.MatgateUrl is not null) { arguments.Add("--matgate-url"); arguments.Add(options.MatgateUrl); }
         if (!options.Tray) { arguments.Add("--no-tray"); }
         if (options.Logo is { Length: > 0 } logo) { arguments.Add("--logo"); arguments.Add(logo); }
         else if (options.Logo is not null) { arguments.Add("--no-logo"); }

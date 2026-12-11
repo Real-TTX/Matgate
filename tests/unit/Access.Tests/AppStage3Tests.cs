@@ -251,7 +251,7 @@ public sealed class AppStage3Tests
     }
 
     // A remote desktop of 'width' x 'height' that only changes when the test says so.
-    private sealed class FakeBackend(int width, int height) : IScreenBackend
+    internal sealed class FakeBackend(int width, int height) : IScreenBackend
     {
         private readonly byte[] _pixels = new byte[width * height * 4];
         private readonly TaskCompletionSource<string?> _end = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -275,6 +275,8 @@ public sealed class AppStage3Tests
         public int ColorDepth => 32;
 
         public bool QualityColours => false;
+
+        public bool CanResize { get; set; } = true;
 
         public Task ConnectAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

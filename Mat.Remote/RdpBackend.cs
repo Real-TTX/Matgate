@@ -101,6 +101,10 @@ internal sealed class RdpBackend : IScreenBackend, IRdpHandler, IScreenMeter, IS
 
     public bool QualityColours => true;
 
+    // RDP connects in the size asked for, and follows a new one where the server has the Display Control channel;
+    // Matgate does not make its picture smaller to the window.
+    public bool CanResize => true;
+
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
         var userName = _target.UserName;

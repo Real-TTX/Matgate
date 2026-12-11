@@ -112,7 +112,7 @@ internal sealed class AgentSetup
                 var options = isUpdate ? setup.Unchanged() : setup.Collect(run.Options);
                 var result = await Task.Run(() => install(options, Report));
                 setup.Result = result;
-                setup.ShowDetails(result);
+                setup.ShowDetails(result, options.Screen);
             })
         {
             Logo = AgentMark.Picture(96),
@@ -152,9 +152,12 @@ internal sealed class AgentSetup
         }
     }
 
-    private Notice WelcomeNote() => new(_windows
+    private Notice WelcomeNote() => new(_windows && !Machine.SampleMac
         ? $"Das Programm kommt nach {InstallFolders.Program}, die Einstellungen nach {InstallFolders.Data}. Für die Installation braucht es einmal Administratorrechte."
-        : $"Das Programm kommt nach {InstallFolders.Program}, die Einstellungen nach {InstallFolders.Data}. Der Agent läuft als Dienst des Systems; dafür fragt das Setup einmal nach dem Passwort eines Administrators.");
+        : $"Das Programm kommt nach {InstallFolders.Program}, die Einstellungen nach {InstallFolders.Data}. Der Agent läuft als Dienst des Systems; dafür fragt das Setup einmal nach dem Passwort eines Administrators."
+            + (OperatingSystem.IsMacOS() || Machine.SampleMac
+                ? " Für den Bildschirm fragt macOS danach nach zwei Freigaben für „matgate-agent“: Bildschirm- & Systemaudioaufnahme (Bild und Ton) und Bedienungshilfen (Maus und Tastatur)."
+                : ""));
 
     private MatSetupStep ConnectionStep()
     {
@@ -463,7 +466,7 @@ internal sealed class AgentSetup
         {
             Port = has.Port, OpenFirewall = has.OpenFirewall, Mode = has.Mode, Account = has.Account, Password = "", RunAs = has.RunAs,
             Roots = has.Roots, Claude = has.Claude, PowerShell = has.PowerShell, Shell = has.Shell, Screen = has.Screen,
-            AutoUpdate = has.AutoUpdate, Tray = has.Tray, Logo = null,
+            Tunnel = has.Tunnel, MatgateUrl = null, AutoUpdate = has.AutoUpdate, Tray = has.Tray, Logo = null,
         };
     }
 
@@ -471,12 +474,15 @@ internal sealed class AgentSetup
         ? $"Entfernt werden {(_installed?.Mode == "service" ? "der Dienst" : "die Anmeldeaufgabe")}, die Firewall-Regel, das Symbol im Infobereich, der Eintrag unter Apps und das Programm in {InstallFolders.Program}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird."
         : $"Entfernt werden der Dienst, das Symbol im Infobereich und das Programm in {InstallFolders.Program}. Die Verbindung in Matgate bleibt bestehen, bis sie dort gelöscht wird.";
 
-    // The last page: whether the agent answers, and what Matgate needs - ready to copy (AGENT-02).
-    internal void ShowDetails(SetupResult result)
+    // The last page: whether the agent answers, and what Matgate needs - ready to copy (AGENT-02). On a Mac with
+    // the screen on, also that macOS asks for its two permissions now (the page has room for one sentence more,
+    // not for more: the welcome page says what they are).
+    internal void ShowDetails(SetupResult result, bool screen = false)
     {
         _details.Children.Clear();
+        var mac = screen && (OperatingSystem.IsMacOS() || Machine.SampleMac);
         _details.Children.Add(result.Listening
-            ? new Notice($"Der Agent läuft und wartet auf Port {result.Port} auf Matgate.", "Success")
+            ? new Notice(mac ? $"Läuft auf Port {result.Port}. macOS fragt gleich nach zwei Freigaben: erlauben." : $"Der Agent läuft und wartet auf Port {result.Port} auf Matgate.", "Success")
             : new Notice($"Installiert, aber der Agent antwortet noch nicht auf Port {result.Port}. Das Log liegt in {InstallFolders.Data}.", "Warning"));
         foreach (var field in ConnectionDetails.Fields(result.Token, result.Fingerprint, result.Port))
         {

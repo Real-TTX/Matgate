@@ -231,7 +231,13 @@ internal sealed unsafe class VideoToolboxEncoder : IVideoEncoder
 // signed in at the screen. The system's service (a LaunchDaemon, root) has no window server of its own; it
 // starts the helper in that user's session ("launchctl asuser" - "bsexec" into the loginwindow process no
 // longer reaches a screen: tried on macOS 26). When somebody signs in or out the console changes hands, the
-// helper ends and a new one is started. The sign-in window itself belongs to nobody's session and is not shown.
+// helper ends and a new one is started. The sign-in window belongs to nobody's session: there the helper comes
+// from the agent macOS starts in that window's own session (MacLoginWindow).
+//
+// Like on Windows: the resolution follows the viewer's window (MacDisplay), the windows are a list to pick
+// from (MacWindowList), the sound comes along (MacSound, ScreenCaptureKit). macOS lets a program do that only
+// with two permissions a person gives it at the Mac - "Screen & System Audio Recording" and "Accessibility",
+// for the program /usr/local/lib/matgate-agent/matgate-agent; the agent asks for both when it starts.
 internal sealed class MacScreenPlatform : ScreenPlatform
 {
     private readonly int _consoleAtStart = Mac.ConsoleUser();
@@ -248,7 +254,8 @@ internal sealed class MacScreenPlatform : ScreenPlatform
             var console = Mac.ConsoleUser();
             if (console <= 0)
             {
-                throw new InvalidOperationException("Nobody is signed in at this Mac - its sign-in window cannot be shown yet.");
+                // Nobody signed in: the sign-in window, through the agent macOS starts in its session.
+                return MacLoginWindow.StartHelper(arguments);
             }
 
             start.FileName = "/bin/launchctl";
@@ -279,21 +286,80 @@ internal sealed class MacScreenPlatform : ScreenPlatform
     public override IVideoEncoder Encoder(int width, int height, int framesPerSecond, int bitrate, Action<byte[], bool> output) =>
         new VideoToolboxEncoder(width, height, framesPerSecond, bitrate, output);
 
+    private static int _askedForInput;
+
     public override IInputSink Input()
     {
         if (!MacInput.Allowed)
         {
             AgentLog.Write("Screen: macOS does not let the agent use mouse and keyboard - allow it under System Settings > Privacy & Security > Accessibility.");
+            if (Interlocked.Exchange(ref _askedForInput, 1) == 0)
+            {
+                // Once per helper: macOS shows the person at the Mac where it is allowed.
+                Mac.Trusted(ask: true);
+            }
         }
 
         return new MacInput();
     }
 
+    public override string InputState => MacInput.Allowed ? "ok" : "blocked";
+
     public override IClipboardBridge Clipboard() => new MacClipboard();
 
-    public override IDisplayControl Display() => new FixedDisplay();
+    public override IDisplayControl Display() => new MacDisplay();
 
-    public override IWindowList Windows() => new NoWindows();
+    public override IWindowList Windows() => new MacWindowList();
+
+    public override IDisposable Audio(bool opus, Action<byte[]> packet) => new MacSound(opus, packet);
+
+    // The questions for both permissions, on the Mac's screen: from a helper in the session of whoever is signed
+    // in, as the program that needs them (the screen's helper is this program too). Nobody signed in: they come
+    // when the screen is first shown.
+    public override void Prepare()
+    {
+        if (!Machine.IsRoot)
+        {
+            MacPermissions.Ask();
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Mac.ConsoleUser() <= 0)
+                {
+                    return;
+                }
+
+                var start = new ProcessStartInfo("/bin/launchctl") { UseShellExecute = false, RedirectStandardOutput = true };
+                foreach (var argument in new[] { "asuser", Mac.ConsoleUser().ToString(System.Globalization.CultureInfo.InvariantCulture), Environment.ProcessPath!, "mac-permissions" })
+                {
+                    start.ArgumentList.Add(argument);
+                }
+
+                using var process = Process.Start(start);
+                if (process is null)
+                {
+                    return;
+                }
+
+                var said = process.StandardOutput.ReadToEndAsync();
+                if (!process.WaitForExit(20000))
+                {
+                    process.Kill();
+                    return;
+                }
+
+                AgentLog.Write("Screen (macOS): " + said.Result.Trim());
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+            {
+                AgentLog.Write("Screen (macOS): could not ask for the permissions - " + exception.Message);
+            }
+        });
+    }
 
     public override bool IsCaptureFailure(Exception exception) => exception is InvalidOperationException or EntryPointNotFoundException or DllNotFoundException;
 
@@ -318,30 +384,41 @@ internal sealed class MacScreenPlatform : ScreenPlatform
     public override IEnumerable<string> Describe()
     {
         yield return "console:  user " + Mac.ConsoleUser() + ", agent runs as " + Environment.UserName;
-        yield return "allowed:  screen recording " + (Mac.CGPreflightScreenCaptureAccess() != 0 ? "yes" : "no") + ", accessibility " + (MacInput.Allowed ? "yes" : "no");
-    }
-
-    // A Mac's resolution is left as it is.
-    private sealed class FixedDisplay : IDisplayControl
-    {
-        public IReadOnlyList<(int Width, int Height)> Modes(MonitorInfo monitor) => [];
-
-        public (int Width, int Height) Saved(MonitorInfo monitor) => (monitor.Width, monitor.Height);
-
-        public bool Apply(MonitorInfo monitor, int width, int height) => false;
-
-        public void Restore(MonitorInfo monitor)
+        yield return "allowed:  " + MacPermissions.State();
+        foreach (var monitor in MacMonitors.List())
         {
+            yield return $"modes:    {monitor.Info.Index}: " + string.Join(", ", MacDisplay.Describe(monitor.Id));
+        }
+    }
+}
+
+// The two permissions the screen needs on a Mac, and the questions for them. "matgate-agent mac-permissions"
+// is what the service starts in the session of whoever is signed in, right after it started itself.
+internal static class MacPermissions
+{
+    public static string State() =>
+        "screen recording " + (Mac.CGPreflightScreenCaptureAccess() != 0 ? "yes" : "no") + ", accessibility " + (Mac.Trusted(ask: false) ? "yes" : "no");
+
+    // Asks for what is missing: macOS shows each question once and lists the program in System Settings, where
+    // a person switches it on.
+    public static void Ask()
+    {
+        if (Mac.CGPreflightScreenCaptureAccess() == 0)
+        {
+            Mac.CGRequestScreenCaptureAccess();
+        }
+
+        if (!Mac.Trusted(ask: false))
+        {
+            Mac.Trusted(ask: true);
         }
     }
 
-    // The list of windows is not offered on a Mac yet.
-    private sealed class NoWindows : IWindowList
+    public static int Run()
     {
-        public IReadOnlyList<WindowInfo> List() => [];
-
-        public WindowBounds? Bounds(long id) => null;
-
-        public bool Activate(long id) => false;
+        var before = State();
+        Ask();
+        Console.WriteLine(before == State() ? "permissions: " + before : "permissions: " + before + " -> " + State());
+        return 0;
     }
 }

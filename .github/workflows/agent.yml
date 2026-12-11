@@ -151,6 +151,28 @@ jobs:
           ./publish/matgate-agent-${{ matrix.rid }} snapshot windows
           ls windows | wc -l
 
+      # The installer with a window, optional beside the program: a disk image with the setup app and the app
+      # that removes the agent (agent/macos/make-app.sh). Not part of what Matgate updates - and a failure here
+      # leaves the program and its release as they are.
+      - name: Mac installer with a window
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        shell: bash
+        run: |
+          sh agent/macos/make-app.sh publish/matgate-agent-${{ matrix.rid }} "${{ steps.version.outputs.version }}" publish/matgate-agent-${{ matrix.rid }}.dmg
+          # The disk image opens, and the agent in its app is the program itself.
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/matgate-dmg publish/matgate-agent-${{ matrix.rid }}.dmg >/dev/null
+          ls -la "/tmp/matgate-dmg"
+          cmp publish/matgate-agent-${{ matrix.rid }} "/tmp/matgate-dmg/Matgate Agent.app/Contents/MacOS/matgate-agent"
+          codesign --verify --strict --verbose=2 "/tmp/matgate-dmg/Matgate Agent.app"
+          codesign --verify --strict --verbose=2 "/tmp/matgate-dmg/Matgate Agent entfernen.app"
+          if [ "${{ matrix.run }}" = "true" ]; then
+            "/tmp/matgate-dmg/Matgate Agent.app/Contents/MacOS/matgate-agent" --version
+          fi
+          # What Gatekeeper says of an app without Apple's notarisation: refused, until somebody opens it anyway.
+          spctl --assess --type execute -vv "/tmp/matgate-dmg/Matgate Agent.app" || true
+          hdiutil detach /tmp/matgate-dmg >/dev/null
+
       # The screen for real: an X server on the runner, and the agent's own probe finds it, captures a
       # picture and encodes it with the distribution's OpenH264.
       - name: Screen probe (Linux)
@@ -183,8 +205,13 @@ jobs:
         run: |
           agent="$PWD/publish/matgate-agent-${{ matrix.rid }}"
           note() { local text="$2"; text="${text//'%'/%25}"; text="${text//$'\r'/}"; text="${text//$'\n'/%0A}"; echo "::notice title=$1::$text"; }
-          limited() { perl -e 'alarm 60; exec @ARGV' "$@"; }
-          out="$(limited "$agent" screen-probe 2>&1; echo "exit $?")"; echo "$out"
+          limited() { perl -e 'alarm 90; exec @ARGV' "$@"; }
+          # Two windows to list and bring to the front, and a sound to hear while the probe listens.
+          open -a Calculator || true
+          osascript -e 'tell application "Finder" to make new Finder window' || true
+          sleep 3
+          (for i in 1 2 3 4 5 6 7 8; do afplay /System/Library/Sounds/Ping.aiff; done) >/dev/null 2>&1 &
+          out="$(limited "$agent" screen-probe --windows --display --audio 2>&1; echo "exit $?")"; echo "$out"
           note "screen-probe as $(whoami) on macOS $(sw_vers -productVersion)" "$out"
           user="$(id -u)"
           printf '%s\n' '#!/bin/sh' \
@@ -200,6 +227,59 @@ jobs:
           for i in $(seq 1 90); do [ -f /tmp/probe-done ] && break; sleep 2; done
           note "from a LaunchDaemon: launchctl asuser, as root" "$(cat /tmp/probe-root.txt 2>&1)"
           note "from a LaunchDaemon: launchctl asuser, as the user" "$(cat /tmp/probe-user.txt 2>&1)"
+
+      # The agent signs itself on each Mac with a certificate of its own (Unix/MacSigning.cs), so macOS keeps
+      # its permissions over an update. Installed for real, twice - the second time from another file, as an
+      # update would be: the signature names the same certificate both times, and the program still starts.
+      - name: Own signature (macOS)
+        if: matrix.run && runner.os == 'macOS'
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: bash
+        run: |
+          note() { local text="$2"; text="${text//'%'/%25}"; text="${text//$'\r'/}"; text="${text//$'\n'/%0A}"; echo "::notice title=$1::$text"; }
+          # Everything is said first (the notice), judged at the end.
+          set +e +o pipefail
+          installed=/usr/local/lib/matgate-agent/matgate-agent
+          first="$(sudo ./publish/matgate-agent-${{ matrix.rid }} setup --port 7610 --no-tunnel --no-tray --no-screen 2>&1)"; echo "$first"
+          one="$(codesign -d -r- "$installed" 2>&1 | grep designated)"; echo "$one"
+          cp ./publish/matgate-agent-${{ matrix.rid }} /tmp/matgate-agent-update
+          # The second time with the screen: then the agent for the sign-in window is set up too.
+          second="$(sudo /tmp/matgate-agent-update setup --port 7610 --no-tunnel --no-tray 2>&1)"; echo "$second"
+          two="$(codesign -d -r- "$installed" 2>&1 | grep designated)"; echo "$two"
+          lint="$(plutil -lint /Library/LaunchAgents/com.matgate.agent.loginwindow.plist 2>&1)"; echo "$lint"
+          verified="$(codesign --verify --strict --verbose=2 "$installed" 2>&1)"; echo "$verified"
+          version="$("$installed" --version 2>&1)"
+          note "own signature" "$(printf '%s\n' "$(printf '%s\n' "$first" "$second" | grep -i sign)" "$one" "$two" "$verified" "$lint" "version $version")"
+          sudo "$installed" uninstall
+          set -e
+          [ ! -e /Library/LaunchAgents/com.matgate.agent.loginwindow.plist ]
+          echo "$lint" | grep -q ": OK"
+          echo "$one" | grep -q 'certificate root = H"'
+          [ "$one" = "$two" ]
+
+      # The sign-in window itself cannot be reached on a runner (somebody is always signed in). What can be tried
+      # is the way there (Unix/Screen/MacLoginWindow.cs): "login-window" waiting as macOS starts it there, the
+      # service's request as root, the helper connecting back and ending when let go - and nobody else may ask.
+      - name: Sign-in window path (macOS)
+        if: matrix.run && runner.os == 'macOS'
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        run: |
+          note() { local text="$2"; text="${text//'%'/%25}"; text="${text//$'\r'/}"; text="${text//$'\n'/%0A}"; echo "::notice title=$1::$text"; }
+          set +e +o pipefail
+          agent="$PWD/publish/matgate-agent-${{ matrix.rid }}"
+          sudo "$agent" login-window > /tmp/login-window.txt 2>&1 &
+          sleep 3
+          asked="$(sudo perl -e 'alarm 60; exec @ARGV' "$agent" screen-probe --login-window 2>&1 | grep '^login:')"; echo "$asked"
+          refused="$(perl -e 'alarm 30; exec @ARGV' "$agent" screen-probe --login-window 2>&1 | grep '^login:')"; echo "$refused"
+          sudo pkill -f "$agent login-window" || true
+          note "sign-in window path" "$(printf '%s\n' "as root:" "$asked" "as $(whoami):" "$refused" "login-window said:" "$(cat /tmp/login-window.txt)")"
+          set -e
+          echo "$asked" | grep -q "connected"
+          echo "$asked" | grep -q "the helper ended"
+          echo "$refused" | grep -q "Nobody is signed in"
 
       - name: Upload the pictures of the windows
         if: matrix.run
@@ -244,9 +324,15 @@ jobs:
           for program in release/matgate-agent-linux-x64 release/matgate-agent-linux-arm64 release/matgate-agent-osx-arm64 release/matgate-agent-osx-x64; do
             gh release upload agent-latest "$program" --clobber
           done
+          # The Mac's disk images, where their step made them.
+          for image in release/matgate-agent-osx-arm64.dmg release/matgate-agent-osx-x64.dmg; do
+            if [ -f "$image" ]; then gh release upload agent-latest "$image" --clobber; else echo "not built: $image"; fi
+          done
           gh release upload agent-latest release/*.json --clobber
           gh release edit agent-latest --notes "Matgate agent ${version} (${GITHUB_SHA::7}).
 
           **Windows:** download matgate-agent.exe, double-click it and press Install. Uninstall: Settings > Apps > Installed apps > Matgate Agent.
 
-          **Linux and macOS** (files and terminals, as the system's service): download the program for the machine (matgate-agent-linux-x64, -linux-arm64, -osx-arm64, -osx-x64), then \`chmod +x matgate-agent-* && sudo ./matgate-agent-* setup\`. Uninstall: \`sudo matgate-agent uninstall\` (the program is in /opt/matgate-agent, on macOS in /usr/local/lib/matgate-agent)."
+          **macOS with a window** (optional): download matgate-agent-osx-arm64.dmg (Apple chip) or matgate-agent-osx-x64.dmg (Intel), open it and double-click Matgate Agent. The app is not notarised by Apple: the first time, macOS refuses it - System Settings > Privacy & Security > Open Anyway. Afterwards allow matgate-agent under Screen & System Audio Recording and Accessibility (macOS asks). Uninstall: Matgate Agent entfernen from the same disk image.
+
+          **Linux and macOS** (as the system's service): download the program for the machine (matgate-agent-linux-x64, -linux-arm64, -osx-arm64, -osx-x64), then \`chmod +x matgate-agent-* && sudo ./matgate-agent-* setup\`. Uninstall: \`sudo matgate-agent uninstall\` (the program is in /opt/matgate-agent, on macOS in /usr/local/lib/matgate-agent)."

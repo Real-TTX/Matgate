@@ -288,6 +288,15 @@ public static class AgentScreenPage
                 noticeAction2.onclick = onAction2 || null;
             };
             const hideNotice = () => notice.classList.add('hidden');
+            // What an agent says in English that this page can say in the viewer's language: the Mac's permissions.
+            const knownError = message => {
+                const said = typeof message === 'string' ? message : '';
+                return said.startsWith('macOS does not let the agent see the screen') || said.startsWith('macOS does not let the agent record the screen') ? text.macScreen
+                    : said.startsWith('Nobody is signed in at this Mac') ? text.macNobody
+                    : '';
+            };
+            let inputBlocked = false;
+            let inputNoticeShown = false;
 
             // ---- the agent's own icon: back to its overview in the shell -----------------------------------
             const homeButton = $('home');
@@ -355,6 +364,9 @@ public static class AgentScreenPage
 
             // ---- what is shown: the monitor's size (for input) and the video's size (for the canvas) ------
             const remote = { width: 0, height: 0 };
+            // Whether the machine takes the size of this window (RDP, most VNC servers). A Mac does not: Matgate makes
+            // its picture smaller instead, to what this window shows of it - told by viewSize below.
+            let resizable = true;
             let zoom = 1;
             let panX = 0;
             let panY = 0;
@@ -375,6 +387,30 @@ public static class AgentScreenPage
                 }
                 return rest.height && Math.abs(rest.width - box.width) < 1 ? rest.height : box.height + keyboardInset;
             };
+            // The device pixels the whole picture covers at this zoom. A machine that cannot take the size of this
+            // window gets its picture made that small in Matgate - every pixel more would be encoded, sent and thrown
+            // away here. Zoomed in, the picture comes larger, up to the machine's own size.
+            const viewSize = () => {
+                const box = stage.getBoundingClientRect();
+                const ratio = window.devicePixelRatio || 1;
+                const height = keepsSize() ? restHeight(box) : box.height;
+                return { viewWidth: Math.round(box.width * ratio * zoom), viewHeight: Math.round(height * ratio * zoom) };
+            };
+            let sentView = { viewWidth: 0, viewHeight: 0 };
+            let viewTimer = 0;
+            const viewChanged = () => {
+                if (kind !== 'display' || resizable) {
+                    return;
+                }
+                window.clearTimeout(viewTimer);
+                viewTimer = window.setTimeout(() => {
+                    const now = viewSize();
+                    if (session && (Math.abs(now.viewWidth - sentView.viewWidth) > 24 || Math.abs(now.viewHeight - sentView.viewHeight) > 24)) {
+                        sentView = now;
+                        send('screen.config', now);
+                    }
+                }, 400);
+            };
             const layout = () => {
                 const width = canvas.width;
                 const height = canvas.height;
@@ -394,6 +430,7 @@ public static class AgentScreenPage
                 panY = top;
                 frameBox.style.transform = `translate(${left}px, ${top}px) scale(${zoom})`;
                 placePointer();
+                viewChanged();
             };
             new ResizeObserver(layout).observe(stage);
 
@@ -456,6 +493,11 @@ public static class AgentScreenPage
                     if (!shown) {
                         shown = true;
                         hideNotice();
+                        // The picture is there: now (once) why mouse and keys do nothing on this Mac.
+                        if (inputBlocked && !inputNoticeShown) {
+                            inputNoticeShown = true;
+                            showNotice(text.noInput, text.gotIt, hideNotice);
+                        }
                     }
                 },
                 error: () => resetVideo(),
@@ -1075,6 +1117,7 @@ public static class AgentScreenPage
                 const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const maxWidth = Math.max(1280, Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)));
                 sentFit = fitSize();
+                sentView = viewSize();
                 const query = new URLSearchParams({
                     session,
                     quality: qualitySelect.value,
@@ -1082,6 +1125,7 @@ public static class AgentScreenPage
                     resolution,
                     fitWidth: String(sentFit.fitWidth),
                     fitHeight: String(sentFit.fitHeight),
+                    ...(kind === 'display' ? { viewWidth: String(sentView.viewWidth), viewHeight: String(sentView.viewHeight) } : {}),
                 });
                 // A monitor only when the person chose one; otherwise the machine shows its primary monitor.
                 const chosenMonitor = localStorage.getItem(monitorKey);
@@ -1317,6 +1361,8 @@ public static class AgentScreenPage
                             waitingFiles = null;
                             window.setTimeout(() => uploadFiles(files, 'files'), 300);
                         }
+                        // A Mac that drops what the agent sends: the picture comes, mouse and keys do not.
+                        inputBlocked = kind === 'agent' && data.input === 'blocked';
                         if (kind === 'agent') {
                             // Whether this agent knows its windows: it answers, or it does not.
                             send('screen.windows', {});
@@ -1327,7 +1373,7 @@ public static class AgentScreenPage
                             shown = false;
                             resetVideo();
                         }
-                        setStatus(text.connected);
+                        setStatus(inputBlocked ? text.noInput : text.connected, inputBlocked);
                         remote.width = data.width;
                         remote.height = data.height;
                         fillMonitors(data.monitors, data.monitor);
@@ -1355,6 +1401,8 @@ public static class AgentScreenPage
                         }
                         remote.width = data.width;
                         remote.height = data.height;
+                        resizable = data.resizable !== false;
+                        viewChanged();
                         // The monitor's entry shows its size as it is now - the whole list where the machine sends it.
                         // (While one window is the picture, width and height are that window's.)
                         if (data.monitors) {
@@ -1489,7 +1537,7 @@ public static class AgentScreenPage
                             setStatus(text.clipFailed, true);
                         }
                         else if (data.state === 'error') {
-                            setStatus(data.message || text.error, true);
+                            setStatus(knownError(data.message) || data.message || text.error, true);
                         }
                         break;
                     case 'screen.ended':
@@ -1516,15 +1564,17 @@ public static class AgentScreenPage
                         }
                         socket && socket.close();
                         break;
-                    case 'screen.error':
+                    case 'screen.error': {
                         ended = true;
                         sessionOver = true;
                         permanentBusy = false;
                         setInputPaused(false);
                         showPermanent();
-                        setStatus(data.message || text.error, true);
-                        showNotice(data.message || text.error, text.reconnect, connect);
+                        const why = knownError(data.message) || data.message || text.error;
+                        setStatus(why, true);
+                        showNotice(why, text.reconnect, connect);
                         break;
+                    }
                     case 'screen.debug':
                         window.__screen.debug.push(data.text);
                         break;
@@ -3657,7 +3707,7 @@ public static class AgentScreenPage
                         shown: shownFps,
                         width: canvas.width,
                         height: canvas.height,
-                        scale: resolution === 'auto' ? scale : null,
+                        scale: resolution === 'auto' && resizable ? scale : null,
                     }) : null,
                     resolution,
                     resolutionLabel: resolutionSelect.selectedOptions[0] ? resolutionSelect.selectedOptions[0].textContent : '',
@@ -3677,6 +3727,8 @@ public static class AgentScreenPage
                     keyBarOpen: keyBar.classList.contains('open'),
                     scale,
                     fit: fitSize(),
+                    // False where the machine keeps its own size (a Mac): no sizes to choose, the picture follows the window.
+                    resizable,
                     keyboardResize,
                     keyboardInset,
                     perf: perfOn,
@@ -3703,6 +3755,7 @@ public static class AgentScreenPage
                         keyboardResize: text.keyboardResize,
                         keyboardResizeHint: text.keyboardResizeHint,
                         fixedSizes: text.fixedSizes,
+                        notResizable: text.notResizable,
                         perf: text.perf,
                         perfHint: text.perfHint,
                         perfPosition: text.perfPosition,

@@ -42,13 +42,15 @@ machine offers, and Matgate shows exactly that.
 | | Windows | Linux | macOS |
 |---|:---:|:---:|:---:|
 | Files, terminals, tunnel, updates | ✅ | ✅ | ✅ |
-| Screen | ✅ | ✅ X11 (not Wayland yet) | 🧪 first version |
-| Sign-in and lock screen | ✅ as a system service | ✅ | – |
-| Sound from the machine | ✅ | – | – |
+| Screen | ✅ | ✅ X11 (not Wayland yet) | 🧪 not yet on a real Mac |
+| Resolution follows the window | ✅ | ✅ | 🧪 |
+| List of windows, one as the picture | ✅ | ✅ | 🧪 |
+| Sign-in and lock screen | ✅ as a system service | ✅ | 🧪 the sign-in window |
+| Sound from the machine | ✅ | – | 🧪 macOS 13 or later |
 | Microphone and game controllers from the browser | ✅ | – | – |
 | Clipboard | text, pictures, files | text out; text, pictures, files in | text |
 | CPU / RAM in the status bar | ✅ | ✅ | – |
-| Setup window and tray icon | ✅ | ✅ | ✅ |
+| Setup window and tray icon | ✅ | ✅ | ✅, also as an app on a disk image |
 
 macOS is built by the CI and has been tested on GitHub's macOS runner, not yet on a real Mac.
 
@@ -167,8 +169,15 @@ kept.
 
 The same agent, as the system's own service - the way it is a LocalSystem service on Windows: it starts
 with the machine, before and without anyone signing in. It offers the **shared folders**, **programs in a
-terminal** and the **screen** (see "The screen on Linux" and "The screen on a Mac" below - the Mac's is a
-first version that no Mac has been operated with yet).
+terminal** and the **screen** (see "The screen on Linux" and "The screen on a Mac" below - no Mac has been
+operated through the Mac's yet).
+
+**On a Mac with a window (optional):** `matgate-agent-osx-arm64.dmg` (Apple chip) or `matgate-agent-osx-x64.dmg`
+(Intel) from the same release - open it and double-click **Matgate Agent**: the setup window (install, change
+the settings, update). **Matgate Agent entfernen** on the same disk image removes it again. The app is not
+notarised by Apple (that needs a paid developer account): the first time, macOS refuses it - System Settings >
+Privacy & Security > **Open Anyway**. The agent in the app is the very program that is downloaded below; the
+setup copies it to the same place. Built by `agent/macos/make-app.sh` in the CI.
 
 ```sh
 curl -fsSL -o matgate-agent https://github.com/Real-TTX/Matgate/releases/download/agent-latest/matgate-agent-linux-x64
@@ -185,8 +194,8 @@ setup prints host, port, connection password and the certificate's fingerprint f
 | Service | systemd unit `matgate-agent.service`, as root | LaunchDaemon `com.matgate.agent`, as root |
 
 - `sudo matgate-agent setup [--port 7488] [--root Name=/path ...] [--user name] [--no-claude] [--shell]
-  [--no-auto-update] [--logo picture|--no-logo] [--dry-run]` - again any time to change something; token
-  and certificate stay.
+  [--no-auto-update] [--tunnel|--no-tunnel] [--matgate-url url] [--logo picture|--no-logo] [--dry-run]` -
+  again any time to change something; token and certificate stay.
 - `sudo matgate-agent uninstall [--keep-config]`, `sudo matgate-agent start|stop|restart`,
   `matgate-agent status`.
 - **Who programs run as:** the service is root, a program in a terminal is not - it runs as the user of
@@ -206,20 +215,40 @@ setup prints host, port, connection password and the certificate's fingerprint f
   session at the sign-in screen, or set `WaylandEnable=false` in GDM), the machine's sound, the browser's
   microphone and controllers. Copying from the machine brings text; pasting to it takes text, pictures and
   files. A machine without any X server (a server without a desktop) has no screen to show.
-- **The screen on a Mac** (a first version): the picture of the monitor (CoreGraphics), H.264 from the Mac's
-  own encoder (VideoToolbox), mouse and keys as the system's own events (Ctrl is Control, Alt is Option, the
-  Windows key is Command; pasting presses Command+V), text on the clipboard in both directions. The service
-  starts a helper in the session of whoever is signed in at the screen (`launchctl asuser`). **macOS asks a
-  person for two permissions**, and nothing works before: System Settings > Privacy & Security > **Screen
-  Recording** and > **Accessibility**, each for `/usr/local/lib/matgate-agent/matgate-agent` (the "+" there,
-  then Cmd+Shift+G to type the path). The program is signed without an identity, so macOS may ask again
-  after an update. `sudo matgate-agent screen-probe` says what the agent sees and what it is allowed.
-  **What is known:** on GitHub's macOS 26 runner the probe captured the screen, encoded it and, started
-  from a LaunchDaemon, saw the monitor of the signed-in user's session. **What is not:** a Mac operated
-  through Matgate from beginning to end, the permissions as a person grants them, a Retina display, more
-  than one monitor, an Intel Mac. **Not yet:** the sign-in window (nobody's session), the pointer's real
-  shape (an arrow is shown), the list of windows, sound, microphone, controllers, pictures and files on the
-  clipboard.
+- **The screen on a Mac:** the picture of the monitor (CoreGraphics), H.264 from the Mac's own encoder
+  (VideoToolbox), mouse and keys as the system's own events (Ctrl is Control, Alt is Option, the Windows key
+  is Command; pasting presses Command+V), text on the clipboard in both directions. Like on Windows:
+  - **the resolution follows the window** ("Fit to window"): the largest of the monitor's modes that fits,
+    Retina modes included - of the modes with the pixels asked for the one with the text size the monitor
+    had, so the desktop does not suddenly get huge or tiny. The mode belongs to the agent's helper: the
+    viewer leaving puts the system's setting back, and so does macOS when the helper ends.
+  - **the windows as a list** (as the Dock knows them; minimised ones too), brought to the front through the
+    accessibility API, and one of them as the whole picture.
+  - **the sound** of every program, from ScreenCaptureKit (macOS 13 or later), Opus or PCM as on Windows.
+  The service starts a helper in the session of whoever is signed in at the screen (`launchctl asuser`).
+  **The sign-in window** belongs to nobody's session: there a LaunchAgent macOS starts in that window's own
+  session (`LimitLoadToSessionType LoginWindow`, `matgate-agent login-window`) waits on a socket only root
+  may open and starts the helper when the service asks (`Unix/Screen/MacLoginWindow.cs`). macOS loads it the
+  next time it shows the sign-in window - right after installing, after the next restart or sign-out.
+  **macOS asks a person for two permissions**, for the program `/usr/local/lib/matgate-agent/matgate-agent`:
+  **Screen & System Audio Recording** (picture and sound; "Screen Recording" before macOS 15) and
+  **Accessibility** (mouse, keys, windows). The agent asks for both right after it starts, on the screen of
+  whoever is signed in - switch them on under System Settings > Privacy & Security. Without the first one
+  Matgate shows the way there instead of a picture; without the second the picture comes and Matgate says
+  that mouse and keys are blocked. **The permissions stay over updates:** macOS binds them to the program's
+  signature, and the agent signs itself on each Mac with a certificate of its own - made at the first
+  installation, kept in a keychain in the settings folder (root only), the key never leaves the Mac; the
+  setup and every update sign the new program with it (`Unix/MacSigning.cs`). Should that fail, the program
+  stays as it came and macOS asks again after that update. Recent macOS versions also ask every month
+  whether the recording may go on - Apple's rule for every program that records the screen.
+  `sudo matgate-agent screen-probe [--windows] [--display] [--audio] [--login-window]` says what the agent
+  sees and is allowed, and tries the list of windows, another mode, the sound and the way to the sign-in
+  window's helper. **What is known:** GitHub's macOS 26 runner captures, encodes, lists and switches in the
+  CI (the probe's notices). **What is not:** a Mac operated through Matgate from beginning to end, the
+  permissions as a person grants them and whether they survive an update, the sign-in window itself, a
+  Retina display, more than one monitor, an Intel Mac. **Not:** the pointer's real shape (an arrow is
+  shown), the browser's microphone (needs a virtual audio device on the Mac) and controllers (macOS allows
+  virtual controllers only with a permission from Apple), pictures and files on the clipboard.
 - **Terminals** are real pseudo terminals (window size, Ctrl+C, colours); a session keeps running without
   a browser, as on Windows. The default programs are Claude Code (`claude`) and, switched off, a login
   shell (`$SHELL -l`).

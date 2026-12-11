@@ -11,6 +11,9 @@ public static class Machine
     // Set by snapshot, before any window is made.
     public static bool Sample { get; set; }
 
+    // For a picture of what only a Mac shows (the permissions on the setup's first and last page).
+    public static bool SampleMac { get; set; }
+
     // Who the user at this machine's screen is - the program that is built on this one says how it finds out (the Matgate agent asks
     // its setup: the user signed in, not the administrator whose name UAC may have asked for). Environment.UserName until then.
     public static Func<string> InteractiveUser { get; set; } = () => Environment.UserName;

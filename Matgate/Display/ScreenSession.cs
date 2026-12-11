@@ -48,11 +48,23 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
     private int _fitHeight;
     private int _nativeWidth;
     private int _nativeHeight;
+    private int _viewWidth;
+    private int _viewHeight;
     private ScreenQuality _quality = ScreenQuality.Smooth;
 
     // The picture. Guarded by _state where the browser's messages and the backend's threads meet the video thread.
     private H264Encoder? _encoder;
     private I420Frame? _frame;
+
+    // The remote desktop is larger than the picture (see PictureSize): it is made smaller here before it is encoded.
+    private Downscaler? _scaler;
+
+    // The size of the remote desktop and of the picture made of it, as the video thread last saw them.
+    private int _sourceWidth;
+    private int _sourceHeight;
+    private int _pictureWidth;
+    private int _pictureHeight;
+    private bool _resizable;
     private bool _reopen;
     private bool _dirty;
     private int _dirtyLeft;
@@ -76,6 +88,11 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
     private long _statRttCount;
     private double _statEncodeMs;
 
+    // The same for the whole session, for the log when it ends.
+    private long _totalFrames;
+    private long _totalBytes;
+    private double _totalEncodeMs;
+
     public ScreenSession(ScreenTarget target, Func<ScreenTarget, IScreenHost, IScreenBackend> backend, ILogger logger, bool tiles = false)
     {
         _target = target;
@@ -84,6 +101,8 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
         _resolution = target.Resolution;
         _fitWidth = target.FitWidth;
         _fitHeight = target.FitHeight;
+        _viewWidth = target.ViewWidth;
+        _viewHeight = target.ViewHeight;
         _audio = new ScreenAudio((frame) => Emit("screen.audio", new JsonObject { ["codec"] = "pcm" }, frame));
         Quality(target.Quality);
         _backend = backend(target, this);
@@ -179,7 +198,7 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
             _logger.LogWarning(exception, "A remote screen ended with an error.");
         }
 
-        Log("ended" + (reason is null ? "" : ": " + reason));
+        Log("ended" + (reason is null ? "" : ": " + reason) + Summary());
         var data = new JsonObject();
         if (reason is not null)
         {
@@ -242,6 +261,12 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
 
                 _fitWidth = ScreenJson.Int(data, "fitWidth", _fitWidth);
                 _fitHeight = ScreenJson.Int(data, "fitHeight", _fitHeight);
+                if (ScreenJson.Has(data, "viewWidth"))
+                {
+                    _viewWidth = Math.Clamp(ScreenJson.Int(data, "viewWidth"), 0, 65536);
+                    _viewHeight = Math.Clamp(ScreenJson.Int(data, "viewHeight"), 0, 65536);
+                }
+
                 if (resolution || ScreenJson.Has(data, "fitWidth"))
                 {
                     var (width, height) = WantedSize();
@@ -251,6 +276,17 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
                     }
                 }
 
+                // A picture made smaller follows the window (and the zoom) here, not on the remote desktop: a new
+                // size is a new picture from the start.
+                lock (_state)
+                {
+                    if (_sourceWidth > 0 && PictureSize(_sourceWidth, _sourceHeight, _pictureWidth, _pictureHeight) != (_pictureWidth, _pictureHeight))
+                    {
+                        _keyRequested = true;
+                    }
+                }
+
+                _wake.Set();
                 break;
             case "screen.audio":
                 var on = ScreenJson.Flag(data, "on") && _backend.Sound;
@@ -546,6 +582,58 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
         return (Math.Clamp((int)Math.Round(width * scaled), MinWidth, MaxWidth) & ~1, Math.Clamp((int)Math.Round(height * scaled), MinHeight, MaxHeight) & ~1);
     }
 
+    // How large the picture of a remote desktop of this size is encoded (even sizes, as H.264 wants them). As large
+    // as the desktop - but never larger than a browser decodes (MaxWidth x MaxHeight; a Mac with a 5K display is
+    // larger), and where the desktop cannot take the window's size (a Mac, many VNC servers) no larger than what the
+    // window shows of it: its device pixels, zoom included. More would be encoded, sent and thrown away by the
+    // browser - on a large desktop that is most of the time a picture takes. "As on the machine" keeps every pixel.
+    // The size of the picture there is now is kept while the new one would differ by less than a few per cent: a
+    // window that is a little larger is no reason for a new picture.
+    public (int Width, int Height) PictureSize(int width, int height, int currentWidth = 0, int currentHeight = 0)
+    {
+        if (width < 2 || height < 2)
+        {
+            return (width & ~1, height & ~1);
+        }
+
+        var factor = Math.Min(1.0, Math.Min(MaxWidth / (double)width, MaxHeight / (double)height));
+        if (!_backend.CanResize && _resolution != "native" && _viewWidth > 0 && _viewHeight > 0)
+        {
+            var view = Math.Min(_viewWidth / (double)width, _viewHeight / (double)height);
+            var least = Math.Min(1.0, Math.Max(MinWidth / (double)width, MinHeight / (double)height));
+            factor = Math.Min(factor, Math.Max(view, least));
+        }
+
+        if (factor >= 1.0)
+        {
+            return (width & ~1, height & ~1);
+        }
+
+        var smaller = (Math.Max(2, (int)Math.Round(width * factor)) & ~1, Math.Max(2, (int)Math.Round(height * factor)) & ~1);
+        if (currentWidth > 0 && currentWidth <= (width & ~1) && currentHeight <= (height & ~1)
+            && Math.Abs(currentWidth - smaller.Item1) <= currentWidth * 0.04 && Math.Abs(currentHeight - smaller.Item2) <= currentHeight * 0.04)
+        {
+            return (currentWidth, currentHeight);
+        }
+
+        return smaller;
+    }
+
+    // The session in numbers, for the log when it ends: what the picture cost, and how large it was.
+    private string Summary()
+    {
+        lock (_state)
+        {
+            if (_totalFrames == 0)
+            {
+                return "";
+            }
+
+            var scaled = _scaler is null ? "" : $" from {_sourceWidth}x{_sourceHeight}";
+            return $" ({_totalFrames} pictures, {_totalEncodeMs / _totalFrames:0.0} ms each to make, {_totalBytes / 1048576.0:0.0} MB; last {_pictureWidth}x{_pictureHeight}{scaled})";
+        }
+    }
+
     public void Log(string message)
     {
         _logger.LogInformation("screen {Session} ({Protocol} {Host}): {Message}", _target.Session, _target.Protocol, _target.Host, message);
@@ -662,29 +750,54 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
         var started = Stopwatch.GetTimestamp();
         var opened = false;
         var failed = false;
-        var took = _backend.WithFrame((pixels, stride, width, height) =>
+        var took = _backend.WithFrame((pixels, stride, sourceWidth, sourceHeight) =>
         {
-            // H.264 wants even sizes; an odd last row or column is left out.
-            width &= ~1;
-            height &= ~1;
+            // The picture's size (see PictureSize) - in even numbers, as H.264 wants them. A VNC server that says only
+            // after its first picture that it takes the window's size gets a picture of its own size from then on.
+            var resizable = _backend.CanResize;
+            var sameSource = sourceWidth == _sourceWidth && sourceHeight == _sourceHeight && resizable == _resizable;
+            var (width, height) = sameSource
+                ? PictureSize(sourceWidth, sourceHeight, _pictureWidth, _pictureHeight)
+                : PictureSize(sourceWidth, sourceHeight);
             if (width < 2 || height < 2)
             {
                 failed = true;
                 return;
             }
 
-            if (_encoder is null || reopen || width != _encoder.Width || height != _encoder.Height)
+            if (_encoder is null || reopen || !sameSource || width != _encoder.Width || height != _encoder.Height)
             {
                 _encoder?.Dispose();
                 _frame?.Dispose();
                 // Sharp text where the screen stands still, a ceiling for the network where it moves.
                 _encoder = new H264Encoder(width, height, quality.FramesPerSecond, quality.KilobitsPerSecond(width, height), quality.EncoderOptions());
                 _frame = new I420Frame(width, height);
+                _scaler = width == (sourceWidth & ~1) && height == (sourceHeight & ~1) ? null : new Downscaler(sourceWidth, sourceHeight, width, height);
+                lock (_state)
+                {
+                    _resizable = resizable;
+                    _sourceWidth = sourceWidth;
+                    _sourceHeight = sourceHeight;
+                    _pictureWidth = width;
+                    _pictureHeight = height;
+                }
+
                 opened = true;
                 key = true;
             }
 
-            if (opened)
+            if (_scaler is { } scaler)
+            {
+                // Made smaller first - all of it, or only the part a change touched - and converted from there.
+                var (x, y, w, h) = opened
+                    ? scaler.Render(pixels, stride, 0, 0, sourceWidth, sourceHeight)
+                    : dirty ? scaler.Render(pixels, stride, left, top, right - left, bottom - top) : default;
+                if (w > 0 && h > 0)
+                {
+                    ColorConverter.BgrxToI420(scaler.Pixels, scaler.Width * 4, _frame!, x, y, w, h);
+                }
+            }
+            else if (opened)
             {
                 ColorConverter.BgrxToI420(pixels, stride, _frame!, 0, 0, width, height);
             }
@@ -717,16 +830,19 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
         var encoder = _encoder!;
         if (opened)
         {
+            // The desktop's size is where the pointer goes; the picture may be smaller (see PictureSize).
             Emit("screen.monitor", new JsonObject
             {
                 ["monitor"] = 0,
-                ["width"] = encoder.Width,
-                ["height"] = encoder.Height,
+                ["width"] = _scaler?.SourceWidth ?? encoder.Width,
+                ["height"] = _scaler?.SourceHeight ?? encoder.Height,
                 ["videoWidth"] = encoder.Width,
                 ["videoHeight"] = encoder.Height,
                 ["modes"] = new JsonArray(Modes.Select(mode => (JsonNode)mode).ToArray()),
                 ["saved"] = $"{_nativeWidth}x{_nativeHeight}",
                 ["resolution"] = _resolution,
+                // Whether the desktop takes the window's size; where it does not, the page offers no sizes.
+                ["resizable"] = _resizable,
             });
         }
 
@@ -744,9 +860,13 @@ public sealed class ScreenSession : IScreenHost, IAsyncDisposable
 
             sequence = ++_sent;
             _sentAt[sequence % _sentAt.Length] = now;
+            var spent = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             _statFrames++;
             _statBytes += encoded.Length;
-            _statEncodeMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            _statEncodeMs += spent;
+            _totalFrames++;
+            _totalBytes += encoded.Length;
+            _totalEncodeMs += spent;
         }
 
         // The encoder's buffer is its own; the page gets a copy.
