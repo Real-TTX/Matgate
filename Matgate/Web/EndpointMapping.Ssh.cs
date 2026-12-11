@@ -165,6 +165,16 @@ public static partial class EndpointMapping
             return;
         }
 
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        await ServeSshTerminalAsync(socket, user!, server!, id, context, store);
+    }
+
+    // The terminal on an accepted WebSocket - the browser's page and an app's (/app/api/ssh/{id}/terminal) alike:
+    // binary frames are the terminal's bytes both ways; text JSON from the client "resize" {cols, rows} and "kill",
+    // from Matgate "ready" {attached}, "error" {message} and "exit" {code}. The query: cols, rows and session (the id a
+    // client comes back with to get its shell again - kept as long as the user's "keep session" says).
+    private static async Task ServeSshTerminalAsync(WebSocket socket, MatgateUser user, ServerEndpoint server, Guid id, HttpContext context, JsonDataStore store)
+    {
         var cols = uint.TryParse(context.Request.Query["cols"], out var c) ? Math.Clamp(c, 10u, 1000u) : 120u;
         var rows = uint.TryParse(context.Request.Query["rows"], out var r) ? Math.Clamp(r, 5u, 500u) : 32u;
         var session = context.Request.Query["session"].ToString();
@@ -173,13 +183,12 @@ public static partial class EndpointMapping
             session = Guid.NewGuid().ToString("N");
         }
 
-        using var socket = await context.WebSockets.AcceptWebSocketAsync();
         // How long this user's sessions keep running without a browser (Account -> Session); zero: not at all.
-        var keep = SessionPreferences.KeepSessionTime(user!.Session);
+        var keep = SessionPreferences.KeepSessionTime(user.Session);
         var terminal = new SshTerminal(socket, cols, rows, context.RequestAborted)
         {
             // Read-only for this user: the terminal shows what happens, nothing typed reaches the shell.
-            WatchOnly = IsReadOnlyFor(user, server!),
+            WatchOnly = IsReadOnlyFor(user, server),
         };
 
         // A shell of this id that is still running - the page was reloaded, the network came back, another
@@ -203,7 +212,7 @@ public static partial class EndpointMapping
             EndSshShell(session, running);
         }
 
-        var shell = await terminal.OpenAsync(server!, user.Id);
+        var shell = await terminal.OpenAsync(server, user.Id);
         if (shell is null)
         {
             return;
