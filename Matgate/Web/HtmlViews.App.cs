@@ -58,9 +58,13 @@ public sealed partial class HtmlViews
     }
 
     // The device sign-in (/app/device): "Allow MatGate on Anna's iPhone?" with the code the app shows, so the person can check it is theirs.
-    public string AppDeviceAuthorize(HttpContext context, MatgateUser user, string userCode, string deviceName, string appName)
+    public string AppDeviceAuthorize(HttpContext context, MatgateUser user, AppDeviceStore.DeviceSignIn signIn, string appName)
     {
         var de = Language(context) == "de";
+        var userCode = signIn.UserCode;
+        var deviceName = signIn.DeviceName;
+        var asked = signIn.StartedAt.ToLocalTime().ToString(de ? "dd.MM.yyyy HH:mm:ss" : "d MMM yyyy HH:mm:ss", CultureInfo.InvariantCulture);
+        var from = string.IsNullOrEmpty(signIn.StartAddress) ? "" : (de ? $" von {signIn.StartAddress}" : $" from {signIn.StartAddress}");
         var who = string.IsNullOrWhiteSpace(user.DisplayName) ? user.UserName : user.DisplayName;
         var fields = Csrf(context) + $"""<input type="hidden" name="code" value="{A(userCode)}">""";
         var body = $$"""
@@ -74,6 +78,7 @@ public sealed partial class HtmlViews
                 <section class="panel server-form-section">
                     <p>{{E(de ? "Zeigt die App diesen Code?" : "Does the app show this code?")}}</p>
                     <p style="font-size:2rem;font-weight:700;letter-spacing:.12em;font-family:ui-monospace,monospace" data-app-device-code>{{E(userCode)}}</p>
+                    <p class="muted" data-app-device-asked>{{E(de ? $"Angefragt am {asked}{from}. Den Gerätenamen hat die App angegeben." : $"Asked on {asked}{from}. The app gave the device name.")}}</p>
                     <p class="muted">{{E(de
                         ? "Nur zulassen, wenn du die Anmeldung gerade selbst auf deinem Gerät gestartet hast. Wer dir einen Code schickt, will an deine Verbindungen."
                         : "Only allow it if you just started the sign-in on your own device yourself. Someone who sends you a code wants your connections.")}}</p>

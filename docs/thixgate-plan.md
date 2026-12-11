@@ -208,5 +208,6 @@ Code an (RFC 8628, MatKit `DeviceSignIn`), `EndpointMapping.AppDevice.cs`, `AppD
 | `POST /app/device` | Zulassen/Ablehnen (CSRF); danach „Fenster schließen und zur App zurückkehren“ |
 
 Der lange Code wird nur als SHA-256 gehalten (im Speicher, 10 Minuten), der kurze ist unter den offenen eindeutig. Ein Gerät, das sich unter
-demselben Namen wieder anmeldet, ersetzt seine frühere Anmeldung. Das Token ist ein normales Geräte-Token (`mgd_…`) mit den Rechten von ThixGate;
-in Einstellungen → Sicherheit → Geräte erscheint es als „MatGate“. Tests: `tests/unit/Access.Tests/AppDeviceSignInTests.cs`.
+demselben Namen wieder anmeldet, ersetzt seine frühere Anmeldung. Die Freigabeseite nennt Zeit und Adresse der Anfrage. Das Token ist ein normales
+Geräte-Token (`mgd_…`) mit den Rechten von ThixGate, aber ohne Durchleitung (`AppClients.MayRelay`): MatGate verbindet nur als Sitzung auf
+Matgate, die Zugangsdaten bleiben dort. `/app/authorize` lehnt `matgate-ios` ab (nur Code). In Einstellungen → Sicherheit → Geräte erscheint es als „MatGate“. Tests: `tests/unit/Access.Tests/AppDeviceSignInTests.cs`.

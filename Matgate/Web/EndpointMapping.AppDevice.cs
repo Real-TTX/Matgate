@@ -34,7 +34,7 @@ public static partial class EndpointMapping
         }
 
         var now = DateTimeOffset.UtcNow;
-        var start = devices.StartDeviceSignIn(client, request?.DeviceName ?? "", now);
+        var start = devices.StartDeviceSignIn(client, request?.DeviceName ?? "", now, ClientAddress(context));
         if (start is null)
         {
             return DeviceError(StatusCodes.Status503ServiceUnavailable, "busy", "Too many sign-ins at once. Please try again in a few minutes.", null);
@@ -102,7 +102,7 @@ public static partial class EndpointMapping
         }
 
         var appName = AppClients.Allowed.TryGetValue(signIn.App, out var name) ? name : signIn.App;
-        return Results.Content(views.AppDeviceAuthorize(context, user, signIn.UserCode, signIn.DeviceName, appName), "text/html");
+        return Results.Content(views.AppDeviceAuthorize(context, user, signIn, appName), "text/html");
     }
 
     private static async Task<IResult> AppDeviceAnswerAsync(HttpContext context, JsonDataStore store, AppDeviceStore devices, HtmlViews views)

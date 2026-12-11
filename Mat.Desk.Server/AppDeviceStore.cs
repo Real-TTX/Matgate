@@ -124,6 +124,11 @@ public sealed class AppDeviceStore
 
         public required DateTimeOffset Expires { get; init; }
 
+        // When and from which address the app asked - shown on the approval page, so a sign-in someone else started stands out.
+        public DateTimeOffset StartedAt { get; init; }
+
+        public string StartAddress { get; init; } = "";
+
         public DeviceSignInState State { get; set; }
 
         public Guid? UserId { get; set; }
@@ -141,7 +146,7 @@ public sealed class AppDeviceStore
     public sealed record DeviceSignInStart(string DeviceCode, string UserCode, DateTimeOffset Expires);
 
     // A new device sign-in; null when too many are under way (someone is asking far too often).
-    public DeviceSignInStart? StartDeviceSignIn(string app, string deviceName, DateTimeOffset now)
+    public DeviceSignInStart? StartDeviceSignIn(string app, string deviceName, DateTimeOffset now, string address = "")
     {
         SweepDeviceSignIns(now);
         if (_signIns.Count >= MaxDeviceSignIns)
@@ -165,6 +170,8 @@ public sealed class AppDeviceStore
                 App = app,
                 DeviceName = CleanName(deviceName),
                 Expires = now + DeviceSignInLifetime,
+                StartedAt = now,
+                StartAddress = address.Length > 64 ? address[..64] : address,
             };
             if (_signIns.TryAdd(signIn.DeviceCodeHash, signIn))
             {

@@ -27,6 +27,20 @@ public sealed class AppDeviceSignInTests : IDisposable
         Assert.DoesNotContain("thixgate", AppClients.DeviceSignIn);
         Assert.DoesNotContain("thixdesk", AppClients.DeviceSignIn);
         Assert.Equal("MatGate", AppClients.Allowed["matgate-ios"]);
+
+        // MatGate works through the session on Matgate only: its token opens no relay; ThixGate's still does.
+        Assert.False(AppClients.MayRelay("matgate-ios"));
+        Assert.True(AppClients.MayRelay("thixgate"));
+    }
+
+    [Fact]
+    public void The_approval_page_learns_when_and_from_where_the_app_asked()
+    {
+        var store = Store();
+        var start = store.StartDeviceSignIn("matgate-ios", "iPhone", Now, "203.0.113.9")!;
+        var signIn = store.FindDeviceSignIn(start.UserCode, Now.AddSeconds(3))!;
+        Assert.Equal(Now, signIn.StartedAt);
+        Assert.Equal("203.0.113.9", signIn.StartAddress);
     }
 
     [Fact]

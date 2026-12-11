@@ -113,6 +113,12 @@ public static partial class EndpointMapping
             return de ? "Diese App kennt Matgate nicht." : "Matgate does not know this app.";
         }
 
+        // An app with the device sign-in signs in only that way (/app/device).
+        if (AppClients.DeviceSignIn.Contains(request.Client))
+        {
+            return de ? "Diese App meldet sich mit einem Code an. Bitte starte die Anmeldung in der App." : "This app signs in with a code. Please start the sign-in in the app.";
+        }
+
         if (!AppDeviceStore.IsLoopbackRedirect(request.RedirectUri))
         {
             return de ? "Die App hat keine Rücksprungadresse auf diesem Gerät angegeben." : "The app gave no return address on this device.";
@@ -193,6 +199,13 @@ public static partial class EndpointMapping
             return;
         }
 
+        // MatGate (iPhone, iPad) works through the session on Matgate only - its credentials stay on Matgate - so its token opens no relay.
+        if (!AppClients.MayRelay(device.App))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
         if (!context.WebSockets.IsWebSocketRequest)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -256,6 +269,11 @@ public static partial class EndpointMapping
         if (user is null || device is null)
         {
             return Results.Unauthorized();
+        }
+
+        if (!AppClients.MayRelay(device.App))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
         var server = await store.FindServerByIdAsync(id, context.RequestAborted);
