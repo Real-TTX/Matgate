@@ -62,13 +62,19 @@ public static partial class EndpointMapping
               "src": "/icon-192.png",
               "sizes": "192x192",
               "type": "image/png",
-              "purpose": "any maskable"
+              "purpose": "any"
             },
             {
               "src": "/icon-512.png",
               "sizes": "512x512",
               "type": "image/png",
-              "purpose": "any maskable"
+              "purpose": "any"
+            },
+            {
+              "src": "/maskable-512.png",
+              "sizes": "512x512",
+              "type": "image/png",
+              "purpose": "maskable"
             }
           ]
         }
@@ -298,157 +304,20 @@ public static partial class EndpointMapping
         });
         """;
 
-    private static readonly uint[] PngCrcTable = CreatePngCrcTable();
-    private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
-    private static readonly byte[] PwaIcon180 = CreatePwaIconPng(180);
-    private static readonly byte[] PwaIcon192 = CreatePwaIconPng(192);
-    private static readonly byte[] PwaIcon512 = CreatePwaIconPng(512);
+    // The PWA icons are the app icon of the icon system (Matthix.Apps docs/ICONS.md), rendered by its tools/icon-system/render.mjs
+    // and embedded: icon-192/512 the tile (purpose any), maskable-512 and apple-touch-icon full bleed without alpha.
+    private static readonly byte[] PwaIcon192 = ReadIcon("icon-192.png");
+    private static readonly byte[] PwaIcon512 = ReadIcon("icon-512.png");
+    private static readonly byte[] PwaMaskable512 = ReadIcon("maskable-512.png");
+    private static readonly byte[] PwaAppleTouch180 = ReadIcon("apple-touch-icon.png");
 
-    private static byte[] CreatePwaIconPng(int size)
+    private static byte[] ReadIcon(string file)
     {
-        var pixels = new byte[size * size * 4];
-        for (var y = 0; y < size; y++)
-        {
-            var ny = size <= 1 ? 0d : (double)y / (size - 1);
-            for (var x = 0; x < size; x++)
-            {
-                var nx = size <= 1 ? 0d : (double)x / (size - 1);
-                var t = Math.Clamp((nx * 0.66) + (ny * 0.34), 0d, 1d);
-                var r = Lerp(0x17, 0x2b, t);
-                var g = Lerp(0x6b, 0x58, t);
-                var b = Lerp(0x5b, 0x76, t);
-                var dx = nx - 0.42;
-                var dy = ny - 0.30;
-                var glow = Math.Max(0d, 1d - Math.Sqrt((dx * dx) + (dy * dy)) * 1.85) * 18d;
-                SetPixel(pixels, size, x, y, ClampToByte(r + glow), ClampToByte(g + glow), ClampToByte(b + glow), 255);
-            }
-        }
-
-        // Geometric gate glyph (matches the app logo): top lintel + two pillars, open bottom.
-        FillRect(pixels, size, (int)(size * 0.266), (int)(size * 0.25), (int)(size * 0.734), (int)(size * 0.359), 246, 250, 248, 255);
-        FillRect(pixels, size, (int)(size * 0.266), (int)(size * 0.25), (int)(size * 0.375), (int)(size * 0.75), 246, 250, 248, 255);
-        FillRect(pixels, size, (int)(size * 0.625), (int)(size * 0.25), (int)(size * 0.734), (int)(size * 0.75), 246, 250, 248, 255);
-
-        return EncodePng(size, size, pixels);
-    }
-
-    private static byte[] EncodePng(int width, int height, byte[] rgba)
-    {
-        var stride = width * 4;
-        var raw = new byte[height * (stride + 1)];
-        for (var y = 0; y < height; y++)
-        {
-            raw[y * (stride + 1)] = 0;
-            Buffer.BlockCopy(rgba, y * stride, raw, (y * (stride + 1)) + 1, stride);
-        }
-
-        using var compressed = new MemoryStream();
-        using (var zlib = new ZLibStream(compressed, CompressionLevel.SmallestSize, leaveOpen: true))
-        {
-            zlib.Write(raw, 0, raw.Length);
-        }
-
-        using var png = new MemoryStream();
-        png.Write(PngSignature);
-
-        Span<byte> header = stackalloc byte[13];
-        BinaryPrimitives.WriteInt32BigEndian(header[..4], width);
-        BinaryPrimitives.WriteInt32BigEndian(header.Slice(4, 4), height);
-        header[8] = 8;
-        header[9] = 6;
-        header[10] = 0;
-        header[11] = 0;
-        header[12] = 0;
-        WritePngChunk(png, "IHDR", header);
-        WritePngChunk(png, "IDAT", compressed.ToArray());
-        WritePngChunk(png, "IEND", ReadOnlySpan<byte>.Empty);
-        return png.ToArray();
-    }
-
-    private static void WritePngChunk(Stream stream, string type, ReadOnlySpan<byte> data)
-    {
-        Span<byte> lengthBytes = stackalloc byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(lengthBytes, (uint)data.Length);
-        stream.Write(lengthBytes);
-
-        var typeBytes = Encoding.ASCII.GetBytes(type);
-        stream.Write(typeBytes);
-        if (!data.IsEmpty)
-        {
-            stream.Write(data);
-        }
-
-        var crc = ComputePngCrc(typeBytes, data);
-        BinaryPrimitives.WriteUInt32BigEndian(lengthBytes, crc);
-        stream.Write(lengthBytes);
-    }
-
-    private static uint ComputePngCrc(ReadOnlySpan<byte> typeBytes, ReadOnlySpan<byte> data)
-    {
-        var crc = 0xFFFFFFFFu;
-        foreach (var value in typeBytes)
-        {
-            crc = PngCrcTable[(int)((crc ^ value) & 0xFF)] ^ (crc >> 8);
-        }
-
-        foreach (var value in data)
-        {
-            crc = PngCrcTable[(int)((crc ^ value) & 0xFF)] ^ (crc >> 8);
-        }
-
-        return ~crc;
-    }
-
-    private static uint[] CreatePngCrcTable()
-    {
-        var table = new uint[256];
-        for (var index = 0; index < table.Length; index++)
-        {
-            var crc = (uint)index;
-            for (var bit = 0; bit < 8; bit++)
-            {
-                crc = (crc & 1) == 1 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
-            }
-
-            table[index] = crc;
-        }
-
-        return table;
-    }
-
-    private static void FillRect(byte[] pixels, int size, int left, int top, int right, int bottom, byte r, byte g, byte b, byte a)
-    {
-        var minX = Math.Clamp(left, 0, size);
-        var minY = Math.Clamp(top, 0, size);
-        var maxX = Math.Clamp(right, 0, size);
-        var maxY = Math.Clamp(bottom, 0, size);
-
-        for (var y = minY; y < maxY; y++)
-        {
-            for (var x = minX; x < maxX; x++)
-            {
-                SetPixel(pixels, size, x, y, r, g, b, a);
-            }
-        }
-    }
-
-    private static void SetPixel(byte[] pixels, int size, int x, int y, byte r, byte g, byte b, byte a)
-    {
-        var index = ((y * size) + x) * 4;
-        pixels[index] = r;
-        pixels[index + 1] = g;
-        pixels[index + 2] = b;
-        pixels[index + 3] = a;
-    }
-
-    private static byte ClampToByte(double value)
-    {
-        return (byte)Math.Clamp((int)Math.Round(value), 0, 255);
-    }
-
-    private static double Lerp(byte start, byte end, double t)
-    {
-        return start + ((end - start) * Math.Clamp(t, 0d, 1d));
+        using var stream = typeof(EndpointMapping).Assembly.GetManifestResourceStream("icons/" + file)
+            ?? throw new InvalidOperationException("Embedded icon missing: " + file);
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
     }
 
     public static void MapMatgateEndpoints(this WebApplication app)
@@ -473,10 +342,11 @@ public static partial class EndpointMapping
         app.MapMethods("/favicon.svg", new[] { "GET", "HEAD" }, () => Results.Text(FaviconSvg, "image/svg+xml"));
         app.MapMethods("/favicon.ico", new[] { "GET", "HEAD" }, () => Results.Text(FaviconSvg, "image/svg+xml"));
         app.MapMethods("/pwa-icon.svg", new[] { "GET", "HEAD" }, () => Results.Text(FaviconSvg, "image/svg+xml"));
-        app.MapMethods("/icon-180.png", new[] { "GET", "HEAD" }, () => Results.File(PwaIcon180, "image/png"));
+        app.MapMethods("/icon-180.png", new[] { "GET", "HEAD" }, () => Results.File(PwaAppleTouch180, "image/png"));
         app.MapMethods("/icon-192.png", new[] { "GET", "HEAD" }, () => Results.File(PwaIcon192, "image/png"));
         app.MapMethods("/icon-512.png", new[] { "GET", "HEAD" }, () => Results.File(PwaIcon512, "image/png"));
-        app.MapMethods("/apple-touch-icon.png", new[] { "GET", "HEAD" }, () => Results.File(PwaIcon180, "image/png"));
+        app.MapMethods("/maskable-512.png", new[] { "GET", "HEAD" }, () => Results.File(PwaMaskable512, "image/png"));
+        app.MapMethods("/apple-touch-icon.png", new[] { "GET", "HEAD" }, () => Results.File(PwaAppleTouch180, "image/png"));
         app.MapMethods("/manifest.webmanifest", new[] { "GET", "HEAD" }, (HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";

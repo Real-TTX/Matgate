@@ -14,6 +14,8 @@
     <EmbeddedResource Include="Web/Assets/xterm/*" LogicalName="xterm/%(Filename)%(Extension)" />
     <!-- CodeMirror 6 for the database browser's editor, one file built from npm (Web/Assets/codemirror/build). -->
     <EmbeddedResource Include="Web/Assets/codemirror/*" LogicalName="codemirror/%(Filename)%(Extension)" />
+    <!-- The PWA icons of the icon system (Matthix.Apps docs/ICONS.md), rendered by its render.mjs. -->
+    <EmbeddedResource Include="Web/Assets/icons/*" LogicalName="icons/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
