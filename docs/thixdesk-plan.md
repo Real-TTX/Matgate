@@ -1,6 +1,6 @@
 # ThixDesk, QuickDesk, MatDesk – Konzept und Plan
 
-Stand: 9.12.2026 (Schritte 1–11 live) · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
+Stand: 11.12.2026 (Schritte 1–12 live, Schritt 13 Entwurf) · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
 
 ## Kurz
 
@@ -877,6 +877,95 @@ Anlass: Der Besitzer hat seinen eigenen PC (ThixDesk „Diesen PC freigeben“, 
 
 **Offen / nur auf echter Hardware zu sehen:** Verhalten von `CDS_UPDATEREGISTRY|CDS_NORESET` beim Ändern eines von mehreren Monitoren (Lage bleibt? Skalierung?), `WDA_EXCLUDEFROMCAPTURE` mit DXGI-Duplikation, physische Platzierung bei gemischter DPI, Hotspot-Korrektur gegen einen echten I-Balken, Sitzungswahl mit leerer Konsole und einer RDP-Sitzung, gedrehte Monitore (Bild und Maus noch falsch: DXGI liefert das Bild ungedreht – nicht umgesetzt), ein gemeinsames Bild „Alle Bildschirme“ (nicht umgesetzt: bräuchte mehrere Duplikationen und einen zusammengesetzten Puffer, passt nicht sauber in diesen Schritt).
 
+### Schritt 13 – Anonym verbinden (15 Minuten), Hauptserver desk.matcloud.info, Weiterleitungs-Knoten – **Entwurf 11.12.2026**
+
+Anlass: echte Testrunde am 11.12.2026 auf pc-terminal (ThixDesk 0.4.56, QuickDesk gegen desk.thixapps.de). Wer nur schnell helfen will, kommt
+mit ID und Kennwort nicht weiter: ThixDesk sagt „Dieser Computer ist bei desk.thixapps.de nicht angemeldet“. Wünsche des Besitzers (wörtlich):
+„wie bei Teamviewer die Software auch Anonym nutzen können. Ist dann halt immer 15min begrenzt und es wird ANONYME VERBINDUNG bzw in Englisch
+eingeblendet beim Empfänger“, „Nach 15min muss man sich immer neu verbinden!“, „desk.matcloud.info (musst auch noch umziehen!) – Wichtig ist, dass
+die eigentliche Verbindung über ein Forward funktioniert, damit ich später mehrere Nodes einbauen kann. desk.matcloud.info sieht trotzdem alle
+Verbindungen z. B. server1.desk.matcloud.info“.
+
+#### 13 A – Anonyme Verbindung
+
+- **Wer:** ein Betrachter **ohne Anmeldung** (ThixDesk ohne Konto auf dem Server, später auch der Browser-Betrachter von MatDesk). Er kennt nur
+  Desk-ID und Kennwort.
+- **Wohin:** nur zu Hosts, die ein Kennwort zeigen: QuickDesk und „Diesen PC freigeben“ (beaufsichtigt). **Nie** zu Geräten des unbeaufsichtigten
+  Zugriffs (die brauchen ein Konto mit Recht) und **nie** mit einer Einladung (die gehört einem angemeldeten Supporter).
+- **Immer mit Kennwort und immer mit Nachfrage am PC.** Drei Fehlversuche sperren wie heute 30 s (der Host zählt).
+- **Höchstens 15 Minuten je Verbindung.** Danach trennt der Weiterleitungs-Knoten beide Seiten (und der Host selbst, falls der Server es nicht
+  tut – der Host ist die Seite, die der Kunde vor sich hat). Neu verbinden geht sofort, wieder mit Kennwort und Nachfrage. Die Zeit läuft ab
+  `desk.accepted`, nicht ab dem Öffnen.
+- **Beim Empfänger sichtbar:** in der Nachfrage („**ANONYME VERBINDUNG** – jemand ohne Konto möchte …“) und in der roten Leiste die ganze Zeit
+  („ANONYME VERBINDUNG · noch 12:41“), Englisch „ANONYMOUS CONNECTION · 12:41 left“, nach der Sprache des Programms (`MatText.IsGerman`). Der Name des
+  Betrachters ist bei anonymen Verbindungen immer „Anonym“ / „Anonymous“ – ein selbst gewählter Name wird nicht gezeigt (Betrug: „Microsoft Support“).
+- **Beim Betrachter:** ThixDesk verbindet ohne Anmeldung, wenn der Server `anonymous` in `features` nennt, zeigt in der Sitzungsleiste „Anonym · noch
+  12:41“ und am Ende „Die anonyme Verbindung endet nach 15 Minuten. Neu verbinden?“ mit dem Knopf „Neu verbinden“ (fragt das Kennwort wieder ab).
+  Angemeldet bleibt alles wie bisher (ohne Zeitgrenze).
+- **Server:** Einstellung „Anonyme Verbindungen“ (an/aus, Standard **an** auf desk.matcloud.info, **aus** bei einem neuen MatDesk/Matgate);
+  Dauer fest 15 Minuten (nicht einstellbar in v1). Bremse: 10 anonyme Verbindungsversuche je Minute und IP, 30 je Stunde und Desk-ID.
+  Protokoll: „anonym“, IP, Desk-ID, von–bis, Ergebnis der Nachfrage.
+
+Desk-API (zusätzlich, abwärtskompatibel):
+
+| Weg | Was |
+|---|---|
+| `GET /app/api/desk/info` | `features` + `"anonymous"` (wenn erlaubt) und `"relay"` (wenn der Server Knoten vergibt, 13 C) |
+| `POST /api/desk/anonymous` (anonym, gebremst) | `{ "deskId": "908764520", "mode": "control"\|"view" }` → `{ "session": "…", "relay": "wss://server1.desk.matcloud.info/r/…", "ticket": "…", "expires": "…" }`; 404 `unknown_id`, 403 `anonymous_off`, 403 `not_anonymous` (Gerät), 429 |
+| Bildschirm-Socket | `desk.hello { anonymous: true, limit: 900 }` an den Host; `desk.accepted { until }`; `screen.ended { reason: "time_limit" }` |
+
+#### 13 B – Hauptserver desk.matcloud.info
+
+- MatDesk auf server1 bekommt die Adresse **https://desk.matcloud.info** (Matcad-Route, Zertifikat; DNS zeigt schon auf server1, auch
+  `*.desk.matcloud.info`). **desk.thixapps.de bleibt** als zweite Adresse derselben Instanz (ältere QuickDesk-Dateien tragen sie im Namen, ältere
+  ThixDesk haben sie als Hauptserver). Keine Daten ziehen um.
+- ThixDesk/QuickDesk: `QuickDeskName.MasterUrl = https://desk.matcloud.info`; `DeskServers.IsMaster` erkennt beide Adressen; ein Konto mit der
+  alten Adresse wird beim Start auf die neue umgestellt (Anmeldung bleibt – derselbe Server). Der Name im Katalog/Store bleibt.
+
+#### 13 C – Weiterleitungs-Knoten (Forward)
+
+```
+ Host (QuickDesk)                     desk.matcloud.info (Vermittlung)                 Betrachter (ThixDesk)
+   │ attach (Steuerkanal, wie heute) ──►  IDs, Konten, Einladungen, Rechte,  ◄── /app/api/desk/… / anonymous
+   │                                      Protokoll, WAHL DES KNOTENS
+   │ ◄── „öffne Sitzung S auf Knoten K mit Ticket H“
+   │                                               │ Knoten meldet Beginn/Ende/Bytes
+   ▼                                               ▼
+ wss://server1.desk.matcloud.info/r/S  ◄──── Knoten (nur Weiterleitung) ────►  wss://server1.desk.matcloud.info/r/S
+                                        Ticket prüfen, beide Seiten koppeln,
+                                        Bytes durchreichen, 15-Minuten-Grenze
+```
+
+- **Steuerkanal bleibt bei der Vermittlung:** Anmelden, ID, Einladungen, „wer wartet“, Rechte, Protokoll und die Wahl des Knotens. Die
+  **Bildschirmdaten** (Handshake `desk.hello`…, Bild, Eingaben, Ton, Dateien) laufen über einen **Knoten**: ein kleiner Dienst ohne Datenbank
+  (`Mat.Desk.Relay`, dasselbe MatDesk-Image mit `MATDESK_ROLE=relay`), der nur zwei WebSockets mit demselben Sitzungsschlüssel koppelt und Bytes
+  durchreicht. Der Handshake bleibt Ende zu Ende zwischen Betrachter und Host – der Knoten sieht kein Kennwort im Klartext außer dem, was heute
+  auch die Vermittlung durchreicht (TLS bis zum Knoten).
+- **Tickets:** die Vermittlung stellt je Sitzung zwei Tickets aus (Host, Betrachter): Sitzung, Rolle, Desk-ID, Modus, `anonymous`, Ablauf
+  (60 s zum Verbinden), Grenze (900 s bei anonym), signiert mit **Ed25519** (privater Schlüssel nur bei der Vermittlung, Knoten kennen den
+  öffentlichen). Ein Knoten nimmt jedes Ticket nur einmal.
+- **Die Vermittlung sieht alle Verbindungen:** Knoten melden sich mit Schlüssel an (`POST /api/desk/nodes/heartbeat` alle 15 s: Name, Adresse,
+  Last, offene Sitzungen) und melden Beginn, Ende, Grund und Bytes jeder Sitzung. Die Admin-Seite von MatDesk zeigt Knoten und laufende
+  Sitzungen (auch „über server1“); „Beenden“ dort schickt dem Knoten `close S`.
+- **Knotenwahl v1:** der einzige gesunde Knoten (`server1.desk.matcloud.info`); später der mit der geringsten Last bzw. der nächste zur IP.
+  Ohne gesunden Knoten reicht die Vermittlung selbst weiter wie heute (`/app/api/desk/{id}/screen`) – der Weg bleibt für ältere Apps und für
+  Matgate, das keine Knoten hat.
+- **Ältere Apps:** ThixDesk ≤ 0.4 und der Browser-Betrachter nutzen weiter `/app/api/desk/{id}/screen`; die Vermittlung reicht dann selbst
+  weiter (oder ab 13 C.2 über den Knoten als Proxy). Ältere QuickDesk/Agenten ohne `relay` bekommen keinen Knotenauftrag.
+
+#### Reihenfolge
+
+1. **Kern (Matgate):** Desk-API-Typen in `Mat.Remote.Contracts/Desk` (anonymous, relay, Tickets), `Mat.Desk.Server`: Einstellung, `POST
+   /api/desk/anonymous`, Tickets, Knotenregister + Heartbeat, Weiterleitung über die Vermittlung als Rückfall; `Mat.Desk.Relay` (neu);
+   `Mat.Agent` `DeskHost`: Knotenauftrag, `anonymous` an die Nachfrage, 15-Minuten-Grenze am Host. Tests mit zwei Prozessen (Vermittlung + Knoten).
+2. **Clients (ThixDesk):** Verbinden ohne Anmeldung, Restzeit, „Neu verbinden“; Nachfrage und rote Leiste „ANONYME VERBINDUNG“
+   (`src/Shared/Share`, auch QuickDesk); `MasterUrl` → desk.matcloud.info mit Umstellung des alten Kontos.
+3. **MatDesk:** Submodul nachziehen, `MATDESK_ROLE=relay`, Admin-Seite „Knoten“, Browser-Betrachter anonym.
+4. **Live:** Route desk.matcloud.info + server1.desk.matcloud.info (Matcad per SSH/REST), zweiter Container `matdesk-relay` auf server1,
+   Einstellung „Anonyme Verbindungen: an“, ThixDesk/QuickDesk-Release, quickdesk-latest nach Real-TTX/Matgate.
+
+Erst den Kern fertig und gemergt, dann die Clients (Lehre aus Schritt 11).
+
 ---
 
 ## Entscheidungen (festgelegt am 7.12.2026)
@@ -895,6 +984,9 @@ Anlass: Der Besitzer hat seinen eigenen PC (ThixDesk „Diesen PC freigeben“, 
 | Dauerhafter Zugriff aus QuickDesk | **Nur auf Angebot des Supporters in einer laufenden, zugelassenen Sitzung und nur mit dem Ja des Kunden in einem eigenen Dialog (Standard „Ablehnen“)**; danach noch die Rückfrage nach Administratorrechten. QuickDesk bietet es nie von sich aus an. Einmalige Freigabe (10 Minuten, einmal, an Sitzung, PC-Schlüssel und Supporter gebunden); das Gerät gehört dem Supporter; sichtbar für den Kunden (Programmeintrag „Fernwartung durch …“, roter Rahmen). Standard der Server-Einstellung: an (Schritt 11 B). |
 | Geräte je Konto | Einstellung, Standard **25** (1–500), für Matgate und MatDesk gleich (Schritt 11 A). |
 | Favoriten erweitern | Neue Felder (Gruppe, Notiz, Modus, zuletzt verbunden) in **neuen Sammlungen** `computers` und `groups`, **nicht** im Element `favorites` – ältere ThixDesk-Versionen würden unbekannte Felder dort beim Schreiben verlieren (Schritt 11 C). |
+| Anonym verbinden (11.12.2026) | **Ja**, ohne Konto nur mit Desk-ID + Kennwort + Nachfrage, **höchstens 15 Minuten je Verbindung**, danach neu verbinden; beim Empfänger immer „ANONYME VERBINDUNG“ / „ANONYMOUS CONNECTION“; nie zu Geräten, nie mit Einladung (Schritt 13 A). |
+| Hauptserver (11.12.2026) | **desk.matcloud.info**; desk.thixapps.de bleibt als zweite Adresse derselben Instanz (Schritt 13 B). |
+| Weiterleitung (11.12.2026) | Bildschirmdaten über **Knoten** (`server1.desk.matcloud.info`, später mehrere), die Vermittlung desk.matcloud.info vergibt Tickets und sieht alle Verbindungen (Schritt 13 C). |
 
 ## Risiken
 
