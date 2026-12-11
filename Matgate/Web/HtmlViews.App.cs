@@ -57,6 +57,92 @@ public sealed partial class HtmlViews
         return Layout(context, user, de ? "App zulassen" : "Allow app", body);
     }
 
+    // The device sign-in (/app/device): "Allow MatGate on Anna's iPhone?" with the code the app shows, so the person can check it is theirs.
+    public string AppDeviceAuthorize(HttpContext context, MatgateUser user, AppDeviceStore.DeviceSignIn signIn, string appName)
+    {
+        var de = Language(context) == "de";
+        var userCode = signIn.UserCode;
+        var deviceName = signIn.DeviceName;
+        var asked = signIn.StartedAt.ToLocalTime().ToString(de ? "dd.MM.yyyy HH:mm:ss" : "d MMM yyyy HH:mm:ss", CultureInfo.InvariantCulture);
+        var from = string.IsNullOrEmpty(signIn.StartAddress) ? "" : (de ? $" von {signIn.StartAddress}" : $" from {signIn.StartAddress}");
+        var who = string.IsNullOrWhiteSpace(user.DisplayName) ? user.UserName : user.DisplayName;
+        var fields = Csrf(context) + $"""<input type="hidden" name="code" value="{A(userCode)}">""";
+        var body = $$"""
+            <div class="conn-page" data-app-device-authorize>
+                <section class="page-head">
+                    <div>
+                        <p class="eyebrow">{{E(de ? "App-Anmeldung" : "App sign-in")}}</p>
+                        <h1>{{E(de ? $"{appName} auf „{deviceName}“ zulassen?" : $"Allow {appName} on \"{deviceName}\"?")}}</h1>
+                    </div>
+                </section>
+                <section class="panel server-form-section">
+                    <p>{{E(de ? "Zeigt die App diesen Code?" : "Does the app show this code?")}}</p>
+                    <p style="font-size:2rem;font-weight:700;letter-spacing:.12em;font-family:ui-monospace,monospace" data-app-device-code>{{E(userCode)}}</p>
+                    <p class="muted" data-app-device-asked>{{E(de ? $"Angefragt am {asked}{from}. Den Gerätenamen hat die App angegeben." : $"Asked on {asked}{from}. The app gave the device name.")}}</p>
+                    <p class="muted">{{E(de
+                        ? "Nur zulassen, wenn du die Anmeldung gerade selbst auf deinem Gerät gestartet hast. Wer dir einen Code schickt, will an deine Verbindungen."
+                        : "Only allow it if you just started the sign-in on your own device yourself. Someone who sends you a code wants your connections.")}}</p>
+                    <p>{{E(de
+                        ? $"{appName} meldet sich auf diesem Gerät als {who} ({user.UserName}) bei Matgate an. Es darf dann:"
+                        : $"{appName} signs in to Matgate on this device as {who} ({user.UserName}). It may then:")}}</p>
+                    <ul>{{AppConnectionPermissions(de)}}</ul>
+                    <p class="muted">{{E(de
+                        ? "Unter Einstellungen → Sicherheit → Geräte meldest du das Gerät jederzeit wieder ab."
+                        : "Under Settings → Security → Devices you can sign the device out again at any time.")}}</p>
+                </section>
+                <section class="panel conn-actions">
+                    <form method="post" action="/app/device" class="form-actions">
+                        {{fields}}
+                        <button type="submit" name="decision" value="allow" class="primary" data-app-allow>{{Icon("check")}}{{E(de ? "Zulassen" : "Allow")}}</button>
+                        <button type="submit" name="decision" value="deny" data-app-deny>{{Icon("x")}}{{E(de ? "Ablehnen" : "Refuse")}}</button>
+                    </form>
+                </section>
+            </div>
+            """;
+        return Layout(context, user, de ? "App zulassen" : "Allow app", body);
+    }
+
+    // Without a code (or with one that is wrong, run out or answered already): a field to type the code the app shows.
+    public string AppDeviceCode(HttpContext context, MatgateUser user, bool wrong)
+    {
+        var de = Language(context) == "de";
+        var body = $$"""
+            <div class="conn-page" data-app-device-code-page>
+                <section class="page-head"><div><p class="eyebrow">{{E(de ? "App-Anmeldung" : "App sign-in")}}</p><h1>{{E(de ? "Code der App eingeben" : "Enter the app's code")}}</h1></div></section>
+                <section class="panel server-form-section">
+                    {{(wrong ? $"""<p class="form-error" data-app-device-wrong>{E(de ? "Diesen Code gibt es nicht (mehr). Starte die Anmeldung in der App neu, wenn er abgelaufen ist." : "There is no such code (any more). Start the sign-in in the app again if it ran out.")}</p>""" : "")}}
+                    <form method="get" action="/app/device" class="form-actions">
+                        <input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-1234" maxlength="12" required aria-label="{{A(de ? "Code" : "Code")}}">
+                        <button type="submit" class="primary">{{E(de ? "Weiter" : "Continue")}}</button>
+                    </form>
+                </section>
+            </div>
+            """;
+        return Layout(context, user, de ? "App-Anmeldung" : "App sign-in", body);
+    }
+
+    // After the answer: nothing to send the browser back to - the app notices by itself.
+    public string AppDeviceDone(HttpContext context, MatgateUser user, string appName, string deviceName, bool allowed)
+    {
+        var de = Language(context) == "de";
+        var title = allowed
+            ? (de ? $"{appName} auf „{deviceName}“ ist angemeldet" : $"{appName} on \"{deviceName}\" is signed in")
+            : (de ? "Anmeldung abgelehnt" : "Sign-in refused");
+        var text = allowed
+            ? (de ? "Du kannst dieses Fenster schließen und zur App zurückkehren." : "You can close this window and go back to the app.")
+            : (de ? "Die App wird nicht angemeldet." : "The app is not signed in.");
+        var body = $$"""
+            <div class="conn-page" data-app-device-done="{{(allowed ? "allowed" : "refused")}}">
+                <section class="page-head"><div><p class="eyebrow">{{E(de ? "App-Anmeldung" : "App sign-in")}}</p><h1>{{E(title)}}</h1></div></section>
+                <section class="panel"><p>{{E(text)}}</p></section>
+            </div>
+            """;
+        return Layout(context, user, de ? "App-Anmeldung" : "App sign-in", body);
+    }
+
+    private static string AppConnectionPermissions(bool de) =>
+        $$"""<li>{{E(de ? "die Remote-Desktops und Terminals (RDP, VNC, SSH) sehen, mit denen du arbeiten darfst – ohne Passwörter," : "see the remote desktops and terminals (RDP, VNC, SSH) you may work in – without passwords,")}}</li><li>{{E(de ? "sich über Matgate mit genau diesen Verbindungen verbinden." : "connect to exactly these connections through Matgate.")}}</li>""";
+
     // After the answer: the browser went back to the app; this page is what stays in the tab.
     public string AppAuthorizeProblem(HttpContext context, MatgateUser user, string message)
     {
@@ -98,14 +184,14 @@ public sealed partial class HtmlViews
             de ? "Gerät suchen..." : "Search devices...",
             headers,
             rows,
-            de ? "Noch kein Gerät. ThixGate erscheint hier, sobald du es zulässt." : "No device yet. ThixGate shows up here once you allow it.",
+            de ? "Noch kein Gerät. ThixGate oder MatGate erscheint hier, sobald du es zulässt." : "No device yet. ThixGate or MatGate shows up here once you allow it.",
             5);
         return SettingsCard(
             de ? "Geräte" : "Devices",
             table,
             de
-                ? "Apps wie ThixGate, die du zugelassen hast. Sie sehen deine Verbindungen (ohne Passwörter) und verbinden sich über Matgate."
-                : "Apps like ThixGate you allowed. They see your connections (without passwords) and connect through Matgate.",
+                ? "Apps wie ThixGate und MatGate, die du zugelassen hast. Sie sehen deine Verbindungen (ohne Passwörter) und verbinden sich über Matgate."
+                : "Apps like ThixGate and MatGate you allowed. They see your connections (without passwords) and connect through Matgate.",
             id: "set-devices",
             attributes: "data-app-devices");
     }

@@ -90,7 +90,195 @@ public sealed class AppDeviceStore
         return pending;
     }
 
-    public IssuedToken AddDevice(PendingCode pending, string address, DateTimeOffset now)
+    // A device sign-in (RFC 8628, the way the Mat apps on a phone sign in): the app asks for a pair of codes, shows the short one and opens the
+    // address of the approval page; the user signs in in the browser as always, sees the code there and allows the device; the app, asking every
+    // few seconds with the long code, then gets its token - once. Nothing is sent back to an address, so it works where an app cannot receive a
+    // redirect (iOS, a TV). Only the hash of the long code is kept; the short one only has to be unique while it lives.
+    public static readonly TimeSpan DeviceSignInLifetime = TimeSpan.FromMinutes(10);
+
+    public const int DeviceSignInInterval = 5;
+
+    public const int MaxDeviceSignIns = 1000;
+
+    private const string UserCodeLetters = "ABCDEFGHJKMNPQRSTUVWXYZ";
+
+    private readonly ConcurrentDictionary<string, DeviceSignIn> _signIns = new(StringComparer.Ordinal);
+
+    public enum DeviceSignInState
+    {
+        Pending,
+        Allowed,
+        Denied,
+    }
+
+    // A device sign-in under way: who asked (the app and the name of the device) and, once answered, the answer and who gave it.
+    public sealed class DeviceSignIn
+    {
+        public required string DeviceCodeHash { get; init; }
+
+        public required string UserCode { get; init; }
+
+        public required string App { get; init; }
+
+        public required string DeviceName { get; init; }
+
+        public required DateTimeOffset Expires { get; init; }
+
+        // When and from which address the app asked - shown on the approval page, so a sign-in someone else started stands out.
+        public DateTimeOffset StartedAt { get; init; }
+
+        public string StartAddress { get; init; } = "";
+
+        public DeviceSignInState State { get; set; }
+
+        public Guid? UserId { get; set; }
+    }
+
+    // What the app hears when it asks with its long code.
+    public enum DevicePollResult
+    {
+        Pending,
+        Denied,
+        Expired,
+        Allowed,
+    }
+
+    public sealed record DeviceSignInStart(string DeviceCode, string UserCode, DateTimeOffset Expires);
+
+    // A new device sign-in; null when too many are under way (someone is asking far too often).
+    public DeviceSignInStart? StartDeviceSignIn(string app, string deviceName, DateTimeOffset now, string address = "")
+    {
+        SweepDeviceSignIns(now);
+        if (_signIns.Count >= MaxDeviceSignIns)
+        {
+            return null;
+        }
+
+        var deviceCode = Base64Url(RandomNumberGenerator.GetBytes(32));
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var userCode = NewUserCode();
+            if (_signIns.Values.Any(signIn => signIn.UserCode == userCode))
+            {
+                continue;
+            }
+
+            var signIn = new DeviceSignIn
+            {
+                DeviceCodeHash = Hash(deviceCode),
+                UserCode = userCode,
+                App = app,
+                DeviceName = CleanName(deviceName),
+                Expires = now + DeviceSignInLifetime,
+                StartedAt = now,
+                StartAddress = address.Length > 64 ? address[..64] : address,
+            };
+            if (_signIns.TryAdd(signIn.DeviceCodeHash, signIn))
+            {
+                return new DeviceSignInStart(deviceCode, userCode, signIn.Expires);
+            }
+        }
+
+        return null;
+    }
+
+    // The sign-in of a short code as the user typed it (any case, with or without the dash), while it is still open; null for none.
+    public DeviceSignIn? FindDeviceSignIn(string? userCode, DateTimeOffset now)
+    {
+        var code = NormalizeUserCode(userCode);
+        if (code is null)
+        {
+            return null;
+        }
+
+        return _signIns.Values.FirstOrDefault(signIn => signIn.UserCode == code && signIn.Expires > now && signIn.State == DeviceSignInState.Pending);
+    }
+
+    // The user's answer to a short code. False: no such sign-in open (wrong, run out or answered already).
+    public bool AnswerDeviceSignIn(string? userCode, Guid userId, bool allow, DateTimeOffset now)
+    {
+        var signIn = FindDeviceSignIn(userCode, now);
+        if (signIn is null)
+        {
+            return false;
+        }
+
+        lock (signIn)
+        {
+            if (signIn.State != DeviceSignInState.Pending)
+            {
+                return false;
+            }
+
+            signIn.UserId = userId;
+            signIn.State = allow ? DeviceSignInState.Allowed : DeviceSignInState.Denied;
+        }
+
+        return true;
+    }
+
+    // The app asks with its long code. Allowed comes exactly once, with what AddDevice needs; after that the code is gone (Expired).
+    public (DevicePollResult Result, PendingCode? Pending) PollDeviceSignIn(string? deviceCode, DateTimeOffset now)
+    {
+        if (string.IsNullOrEmpty(deviceCode) || deviceCode.Length > 200 || !_signIns.TryGetValue(Hash(deviceCode), out var signIn))
+        {
+            return (DevicePollResult.Expired, null);
+        }
+
+        if (signIn.Expires <= now)
+        {
+            _signIns.TryRemove(signIn.DeviceCodeHash, out _);
+            return (DevicePollResult.Expired, null);
+        }
+
+        switch (signIn.State)
+        {
+            case DeviceSignInState.Pending:
+                return (DevicePollResult.Pending, null);
+            case DeviceSignInState.Denied:
+                _signIns.TryRemove(signIn.DeviceCodeHash, out _);
+                return (DevicePollResult.Denied, null);
+        }
+
+        // Allowed: whoever removes it gets it - two polls at once cannot both get a token.
+        if (!_signIns.TryRemove(new KeyValuePair<string, DeviceSignIn>(signIn.DeviceCodeHash, signIn)) || signIn.UserId is not { } userId)
+        {
+            return (DevicePollResult.Expired, null);
+        }
+
+        return (DevicePollResult.Allowed, new PendingCode(userId, signIn.App, signIn.DeviceName, "", "", signIn.Expires));
+    }
+
+    // "ABCD-1234" as the user may type it: "abcd1234", " abcd-1234 " - null when it cannot be one.
+    public static string? NormalizeUserCode(string? value)
+    {
+        var plain = new string((value ?? "").Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        if (plain.Length != 8 || !plain[..4].All(character => UserCodeLetters.Contains(character)) || !plain[4..].All(char.IsAsciiDigit))
+        {
+            return null;
+        }
+
+        return plain[..4] + "-" + plain[4..];
+    }
+
+    private static string NewUserCode()
+    {
+        var letters = new string(Enumerable.Range(0, 4).Select(_ => UserCodeLetters[RandomNumberGenerator.GetInt32(UserCodeLetters.Length)]).ToArray());
+        var digits = RandomNumberGenerator.GetInt32(10000).ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+        return letters + "-" + digits;
+    }
+
+    private void SweepDeviceSignIns(DateTimeOffset now)
+    {
+        foreach (var expired in _signIns.Where(pair => pair.Value.Expires <= now).Select(pair => pair.Key).ToList())
+        {
+            _signIns.TryRemove(expired, out _);
+        }
+    }
+
+    // replaceSameName: a device signing in again under the same name (the phone after a reinstall) takes the place of its earlier sign-in, so the
+    // list does not fill with tokens nobody holds any more.
+    public IssuedToken AddDevice(PendingCode pending, string address, DateTimeOffset now, bool replaceSameName = false)
     {
         var token = TokenPrefix + Base64Url(RandomNumberGenerator.GetBytes(32));
         var device = new AppDevice
@@ -105,6 +293,12 @@ public sealed class AppDeviceStore
         };
         lock (_gate)
         {
+            if (replaceSameName)
+            {
+                _devices.RemoveAll(earlier => earlier.UserId == pending.UserId && earlier.App == pending.App
+                    && string.Equals(earlier.Name, pending.DeviceName, StringComparison.Ordinal));
+            }
+
             _devices.Add(device);
             Save();
         }
