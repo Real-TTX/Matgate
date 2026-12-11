@@ -12,7 +12,11 @@ public static class AppClients
     {
         ["thixgate"] = "ThixGate",
         ["thixdesk"] = "ThixDesk",
+        ["matgate-ios"] = "MatGate",
     };
+
+    // The apps that sign in with a code instead of a redirect (/app/api/device/*): MatGate on iPhone and iPad, which cannot listen on 127.0.0.1.
+    public static readonly IReadOnlySet<string> DeviceSignIn = new HashSet<string>(StringComparer.Ordinal) { "matgate-ios" };
 }
 
 // Matgate's part of the desk side (the library Mat.Desk.Server): its data folder for what is kept (DeskJsonStore) and its users, rights and agent

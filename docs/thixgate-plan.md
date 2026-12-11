@@ -193,3 +193,20 @@ In `Mat.Remote` (`ScreenLocal.cs`), nur von ThixGate gesetzt – Matgates Server
 - RDP gegen echte Windows-Server: Matgates Engine ist bisher vor allem gegen xrdp geprüft.
 - macOS: Signierung, Notarisierung, Freigaben für das Abfangen von Tasten.
 - Terminal-Steuerelement für Avalonia.
+
+## MatGate für iPhone und iPad (MatMobile `Apps/MatGate`) – Geräte-Anmeldung (Matgate 0.74.0)
+
+Die iOS-App MatGate nutzt dieselbe App-Schnittstelle wie ThixGate (Bibliothek, Durchleitung, Sitzung auf Matgate). Nur die Anmeldung geht
+anders: iOS kann keine Rückkehr auf `http://127.0.0.1:<port>` empfangen, darum meldet sich MatGate wie jede Mat-App auf dem Telefon mit einem
+Code an (RFC 8628, MatKit `DeviceSignIn`), `EndpointMapping.AppDevice.cs`, `AppDeviceStore.StartDeviceSignIn`/`PollDeviceSignIn`:
+
+| Weg | Was |
+|---|---|
+| `POST /app/api/device/start` `{client:"matgate-ios", deviceName}` | `{deviceCode, userCode:"ABCD-1234", verificationUrl:"<öffentlich>/app/device?code=…", interval:5, expiresIn:600}`; nur Apps in `AppClients.DeviceSignIn`; 20 je Minute und Adresse, höchstens 1000 offene |
+| `POST /app/api/device/poll` `{deviceCode}` | 428 `authorization_pending` · 400 `access_denied` / `expired_token` (`{error, message, field}`) · 200 `{token:"mgd_…", accountName, deviceId, user}` genau einmal |
+| `GET /app/device?code=` | nach der normalen Anmeldung (Passwort, TOTP, MatIdentity, Entra): „MatGate auf „…“ zulassen?“ mit dem Code groß und der Warnung, nur selbst gestartete Anmeldungen zuzulassen; ohne/mit falschem Code ein Eingabefeld |
+| `POST /app/device` | Zulassen/Ablehnen (CSRF); danach „Fenster schließen und zur App zurückkehren“ |
+
+Der lange Code wird nur als SHA-256 gehalten (im Speicher, 10 Minuten), der kurze ist unter den offenen eindeutig. Ein Gerät, das sich unter
+demselben Namen wieder anmeldet, ersetzt seine frühere Anmeldung. Das Token ist ein normales Geräte-Token (`mgd_…`) mit den Rechten von ThixGate;
+in Einstellungen → Sicherheit → Geräte erscheint es als „MatGate“. Tests: `tests/unit/Access.Tests/AppDeviceSignInTests.cs`.
