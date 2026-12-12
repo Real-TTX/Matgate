@@ -16,8 +16,9 @@ namespace Mat.Desk.Server.Tests;
 // Step 13 (docs/thixdesk-plan.md): anonymous viewers and relay nodes. A coordinator (the library with a store and people in memory) and, where a test needs one, a relay node - two
 // real listeners in one process that talk only over HTTP and WebSockets. The host is played on the wire as an agent would (its hello with deskFeatures, its answers), the viewer as an
 // app without an account would (POST /api/desk/anonymous, then the socket it was told with its ticket).
-public sealed class DeskAnonymousTests : IAsyncLifetime
+public sealed partial class DeskAnonymousTests : IAsyncLifetime
 {
+    private const string NodeName = "server1";
     private const string NodeKey = "node-secret-of-server1";
     private const string Password = "Abc234";
     private static readonly string[] AllFeatures = [DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous, DeskApi.HostFeatureRelay];
@@ -49,7 +50,8 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
             // A test speaks for other senders with a header (the address throttle counts per sender).
             options.ClientAddress = context => context.Request.Headers["X-Test-Address"].ToString() is { Length: > 0 } address ? address : context.Connection.RemoteIpAddress?.ToString() ?? "";
             options.TicketPrivateKey = Base64Url.EncodeToString(_key);
-            options.NodeKeys = [NodeKey];
+            // A node key names its node.
+            options.NodeKeys = [NodeName + "=" + NodeKey];
             options.NodeHealthyFor = TimeSpan.FromSeconds(1.5);
             options.NodeReportGrace = TimeSpan.FromSeconds(1);
             options.SweepInterval = TimeSpan.FromMilliseconds(100);
@@ -97,7 +99,7 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
         builder.Logging.ClearProviders();
         builder.Services.AddDeskRelayNode(options =>
         {
-            options.Name = "server1";
+            options.Name = NodeName;
             options.Coordinator = _base;
             options.NodeKey = NodeKey;
             options.Version = () => "1.2.3";
@@ -654,18 +656,23 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
         var leg = await RelayLegAsync(attach, session.Session);
         using var viewer = await ViewerAsync(session);
         await HandshakeAsync(leg, viewer, session.Session);
+        // The host does with desk.bye what the real one does - from either socket: it ends the session itself ("closed") and closes its leg.
+        var byeOnAttach = EndOnByeAsync(attach, leg, session.Session);
 
         Assert.True(_app.Services.GetRequiredService<DeskService>().CloseSession(session.Session));
         Assert.False(_app.Services.GetRequiredService<DeskService>().CloseSession("a-session-nobody-has"));
 
-        // The host hears it at once on its attach socket; the node ends the session at its next heartbeat.
-        Assert.Equal(session.Session, (await ExpectAsync(attach, DeskOps.Bye)).Data!["session"]!.GetValue<string>());
+        // The node ends the session at its next heartbeat: the viewer is told "admin", the host's leg gets the end over the leg - and nothing comes over the attach socket that would
+        // let the host end it first.
         var ended = (await ExpectAsync(viewer, ScreenEnded.Op)).Data!;
         Assert.Equal(ScreenEnded.Admin, ended["reason"]!.GetValue<string>());
+        await ExpectAsync(leg, "screen.close");
+        await ExpectAsync(leg, DeskOps.Bye);
         await ClosedAsync(viewer);
         await Until(() => _memory.Log.Count == 1, "the report");
-        Assert.Equal((ScreenEnded.Admin, "server1"), (_memory.Log[0].EndReason, _memory.Log[0].Node));
+        Assert.Equal((ScreenEnded.Admin, NodeName), (_memory.Log[0].EndReason, _memory.Log[0].Node));
         await Until(() => !Registry.HasSession(deskId), "the host to be free");
+        Assert.False(byeOnAttach.IsCompleted, "The host was sent desk.bye over its attach socket.");
     }
 
     [Fact]
@@ -731,30 +738,56 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
         await ClosedAsync(viewer);
     }
 
+    private async Task<HttpStatusCode> PostAsNodeAsync<T>(string path, T body, string? key)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body, options: DeskApi.Json) };
+        if (key is not null)
+        {
+            request.Headers.Add("Authorization", "Bearer " + key);
+        }
+
+        return (await _http.SendAsync(request)).StatusCode;
+    }
+
     [Fact]
     public async Task The_heartbeat_and_the_report_need_a_node_key()
     {
-        var beat = new NodeHeartbeat("server9", "wss://server9.example.com", "1", []);
-        using var none = new HttpRequestMessage(HttpMethod.Post, DeskApi.NodeHeartbeatPath) { Content = JsonContent.Create(beat, options: DeskApi.Json) };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(none)).StatusCode);
-        using var wrong = new HttpRequestMessage(HttpMethod.Post, DeskApi.NodeReportPath) { Content = JsonContent.Create(beat, options: DeskApi.Json) };
-        wrong.Headers.Add("Authorization", "Bearer wrong");
-        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(wrong)).StatusCode);
-
-        using var bad = new HttpRequestMessage(HttpMethod.Post, DeskApi.NodeHeartbeatPath) { Content = JsonContent.Create(beat with { Address = "https://not-a-socket" }, options: DeskApi.Json) };
-        bad.Headers.Add("Authorization", "Bearer " + NodeKey);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.SendAsync(bad)).StatusCode);
+        var beat = new NodeHeartbeat(NodeName, "wss://server1.example.com", "1", []);
+        var report = new NodeSessionReport(NodeName, "a" + Guid.NewGuid().ToString("N"), "123456789", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "closed", "accepted", 0, true, DeskModes.Control, "");
+        Assert.Equal(HttpStatusCode.Unauthorized, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat, key: null));
+        Assert.Equal(HttpStatusCode.Unauthorized, await PostAsNodeAsync(DeskApi.NodeReportPath, report, "wrong"));
+        Assert.Equal(HttpStatusCode.BadRequest, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat with { Address = "https://not-a-socket" }, NodeKey));
 
         using var good = new HttpRequestMessage(HttpMethod.Post, DeskApi.NodeHeartbeatPath) { Content = JsonContent.Create(beat, options: DeskApi.Json) };
         good.Headers.Add("Authorization", "Bearer " + NodeKey);
         var answer = await _http.SendAsync(good);
         Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
         Assert.Equal(new DeskTicketSigner(_key).PublicKey, (await answer.Content.ReadFromJsonAsync<NodeHeartbeatAnswer>(DeskApi.Json))!.PublicKey);
+        Assert.Equal(HttpStatusCode.NoContent, await PostAsNodeAsync(DeskApi.NodeReportPath, report, NodeKey));
 
         // A server without node keys has no such ways.
         _options.NodeKeys = [];
-        using var off = new HttpRequestMessage(HttpMethod.Post, DeskApi.NodeHeartbeatPath) { Content = JsonContent.Create(beat, options: DeskApi.Json) };
-        off.Headers.Add("Authorization", "Bearer " + NodeKey);
-        Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(off)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat, NodeKey));
+    }
+
+    [Fact]
+    public async Task A_node_key_speaks_for_its_own_node_only_and_a_key_without_a_name_counts_for_nothing()
+    {
+        _options.NodeKeys = [NodeName + "=" + NodeKey, "server2=key-of-server2"];
+        var beat = new NodeHeartbeat("server2", "wss://attacker.example.com", "1", []);
+        var report = new NodeSessionReport("server2", "a" + Guid.NewGuid().ToString("N"), "123456789", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "closed", "accepted", 0, true, DeskModes.Control, "");
+
+        // server1's key cannot report as server2 (nor take its address, its sessions or its journal lines).
+        Assert.Equal(HttpStatusCode.Forbidden, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat, NodeKey));
+        Assert.Equal(HttpStatusCode.Forbidden, await PostAsNodeAsync(DeskApi.NodeReportPath, report, NodeKey));
+        Assert.Empty(Nodes.Nodes());
+        Assert.Equal(HttpStatusCode.OK, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat with { Address = "wss://server2.example.com" }, "key-of-server2"));
+        Assert.Equal(("server2", "wss://server2.example.com"), (Assert.Single(Nodes.Nodes()).Name, Nodes.Nodes()[0].Address));
+
+        // A key without a name (the old form) is no node key.
+        _options.NodeKeys = [NodeKey];
+        Assert.Equal(HttpStatusCode.Unauthorized, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat with { Name = NodeName }, NodeKey));
+        _options.NodeKeys = ["=" + NodeKey, "-=" + NodeKey];
+        Assert.Equal(HttpStatusCode.Unauthorized, await PostAsNodeAsync(DeskApi.NodeHeartbeatPath, beat with { Name = NodeName }, NodeKey));
     }
 }

@@ -37,12 +37,22 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         // 401.
         Wrong,
 
+        // 403: the key is right, but it is another node's (a node speaks for itself only).
+        Forbidden,
+
         // 400: what the node sent is not a heartbeat or a report.
         BadRequest,
     }
 
     // Whether this server hands out sessions to nodes at all.
     public bool Enabled => options.NodeKeys.Count > 0;
+
+    // The nodes this server knows: "name=key" (DeskServerOptions.NodeKeys). An entry without a name, or with a name that is not one, counts for nothing.
+    private IEnumerable<(string Name, string Key)> NodeKeys() =>
+        options.NodeKeys
+            .Select(entry => (entry ?? "").Split('=', 2))
+            .Where(parts => parts.Length == 2 && NodeName().IsMatch(parts[0].Trim()) && parts[0].Trim() != DeskTickets.CoordinatorNode && parts[1].Trim().Length > 0)
+            .Select(parts => (parts[0].Trim(), parts[1].Trim()));
 
     // At least one node is healthy (feature "relay").
     public bool AnyHealthy
@@ -71,7 +81,7 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
     public KeyCheck Heartbeat(string? authorization, NodeHeartbeat? beat, out NodeHeartbeatAnswer? answer)
     {
         answer = null;
-        var check = CheckKey(authorization);
+        var check = CheckKey(authorization, out var keyName);
         if (check != KeyCheck.Ok)
         {
             return check;
@@ -80,6 +90,12 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         if (beat is null || !NodeName().IsMatch(beat.Name ?? "") || beat.Name == DeskTickets.CoordinatorNode || !IsSocketAddress(beat.Address) || (beat.Sessions?.Count ?? 0) > 10_000)
         {
             return KeyCheck.BadRequest;
+        }
+
+        // A node speaks for itself only: its key names it.
+        if (beat.Name != keyName)
+        {
+            return KeyCheck.Forbidden;
         }
 
         var now = options.Clock();
@@ -139,7 +155,7 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
 
     public KeyCheck Report(string? authorization, NodeSessionReport? report)
     {
-        var check = CheckKey(authorization);
+        var check = CheckKey(authorization, out var keyName);
         if (check != KeyCheck.Ok)
         {
             return check;
@@ -150,12 +166,17 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
             return KeyCheck.BadRequest;
         }
 
+        if (report.Name != keyName)
+        {
+            return KeyCheck.Forbidden;
+        }
+
         string deskId;
         string hostName;
         string? address;
         lock (_gate)
         {
-            // Only a session the coordinator handed to this very node goes into the journal: a node cannot write lines about others.
+            // Only a session the coordinator handed to this very node goes into the journal: a node cannot write lines about others (its key names it).
             if (_reservations.TryGetValue(report.Session, out var reservation) && reservation.Node == report.Name)
             {
                 (deskId, hostName, address) = (reservation.DeskId, reservation.HostName, reservation.Address);
@@ -207,9 +228,9 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
     }
 
     // A session that was just handed out: the host is held for it (active: the registry's entry).
-    internal Reservation Hold(string session, string deskId, string hostName, string? node, DateTimeOffset expires, DeskActiveSession active, AgentLink link, string address)
+    internal Reservation Hold(string session, string deskId, string hostName, string? node, DateTimeOffset expires, DeskActiveSession active, QuickHost host, string address)
     {
-        var reservation = new Reservation(session, deskId, hostName, node, expires, active, link, address);
+        var reservation = new Reservation(session, deskId, hostName, node, expires, active, host, address);
         lock (_gate)
         {
             _reservations[session] = reservation;
@@ -233,11 +254,13 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         }
     }
 
-    // An administrator ends a session ("Beenden"): one on a node is closed at the node's next heartbeat (and the host is told at once over its attach socket), one on the coordinator
-    // at once. False for a session that is not one of these.
+    // An administrator ends a session ("Beenden"): one on the coordinator at once; one on a node with the node's next heartbeat answer (at most a heartbeat interval,
+    // DeskApi.NodeHeartbeatInterval): the node ends it with "admin" for the viewer and in its report, and closes the host's leg itself. The host is not told over its attach
+    // socket - it would end the session first, as "closed". False for a session that is not one of these.
     public bool Close(string session)
     {
         Reservation? reservation;
+        var known = false;
         lock (_gate)
         {
             if (!_reservations.TryGetValue(session, out reservation))
@@ -248,12 +271,14 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
             if (reservation.Node is { } name && _nodes.TryGetValue(name, out var node))
             {
                 node.PendingClose.Add(session);
+                known = true;
             }
         }
 
         if (reservation.Node is null)
         {
-            if (!reservation.Used)
+            // A running relay gives the host back at its end; anything else (the ticket not used yet, or used by a socket that never got its relay) is given back here.
+            if (!reservation.Serving)
             {
                 Release(session);
             }
@@ -262,7 +287,12 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
             return true;
         }
 
-        _ = ByeAsync(reservation.Link, session);
+        if (!known)
+        {
+            // A node the coordinator does not know (any more) cannot be told: the host is free.
+            Release(session);
+        }
+
         return true;
     }
 
@@ -298,11 +328,12 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         registry.EndSession(reservation.DeskId, reservation.Active);
         if (reservation.Listener is { } listener)
         {
-            reservation.Link.StopListeningScreen(session, listener);
+            reservation.Host.StopListeningAttach(session, listener);
         }
     }
 
-    // What has run out: held sessions whose tickets were never used (on a node: not listed by its heartbeat in time), sessions on a node that stopped reporting, old ends.
+    // What has run out: held sessions whose tickets were never used (on a node: not listed by its heartbeat in time), sessions on the coordinator whose ticket was used by a socket
+    // that never got its relay, sessions on a node that stopped reporting, old ends.
     public void Sweep()
     {
         var now = options.Clock();
@@ -311,6 +342,7 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         {
             due = [.. _reservations.Values.Where(reservation =>
                 (!reservation.Seen && !reservation.Used && now > reservation.Expires + (reservation.Node is null ? TimeSpan.Zero : options.NodeReportGrace))
+                || (reservation.Node is null && reservation.Used && !reservation.Serving && now > reservation.Expires)
                 || (reservation.Node is { } name && !(_nodes.TryGetValue(name, out var node) && IsHealthy(node, now))))
                 .Select(reservation => reservation.Session)];
             foreach (var old in _released.Where(pair => now - pair.Value.At > ReleasedMemory).Select(pair => pair.Key).ToList())
@@ -325,22 +357,10 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         }
     }
 
-    private static async Task ByeAsync(AgentLink link, string session)
+    // The bearer must be one of the node keys; name: the node it belongs to.
+    private KeyCheck CheckKey(string? authorization, out string name)
     {
-        try
-        {
-            if (link.IsOpen)
-            {
-                await link.SendEventAsync(DeskOps.Bye, new JsonObject { ["session"] = session });
-            }
-        }
-        catch (InvalidOperationException)
-        {
-        }
-    }
-
-    private KeyCheck CheckKey(string? authorization)
-    {
+        name = "";
         if (!Enabled)
         {
             return KeyCheck.NoNodes;
@@ -355,13 +375,17 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
 
         // Compared as hashes in fixed time: neither the length nor the first wrong character shows.
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(given));
-        var match = false;
-        foreach (var key in options.NodeKeys.Where(key => !string.IsNullOrWhiteSpace(key)))
+        string? match = null;
+        foreach (var (node, key) in NodeKeys())
         {
-            match |= CryptographicOperations.FixedTimeEquals(hash, SHA256.HashData(Encoding.UTF8.GetBytes(key.Trim())));
+            if (CryptographicOperations.FixedTimeEquals(hash, SHA256.HashData(Encoding.UTF8.GetBytes(key))))
+            {
+                match ??= node;
+            }
         }
 
-        return match ? KeyCheck.Ok : KeyCheck.Wrong;
+        name = match ?? "";
+        return match is null ? KeyCheck.Wrong : KeyCheck.Ok;
     }
 
     private bool IsHealthy(Node node, DateTimeOffset now) => now - node.LastSeen < options.NodeHealthyFor;
@@ -393,9 +417,9 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         public HashSet<string> PendingClose { get; } = new(StringComparer.Ordinal);
     }
 
-    // A session the coordinator handed out and holds the host for. Node: where it runs (null: the coordinator itself). Seen: a heartbeat of its node listed it; Used: its viewer
-    // is connected (on the coordinator) or its two sockets are paired (on a node).
-    internal sealed class Reservation(string session, string deskId, string hostName, string? node, DateTimeOffset expires, DeskActiveSession active, AgentLink link, string address)
+    // A session the coordinator handed out and holds the host for. Node: where it runs (null: the coordinator itself). Seen: a heartbeat of its node listed it; Used: its viewer's
+    // ticket was taken (on the coordinator) or its two sockets are paired (on a node).
+    internal sealed class Reservation(string session, string deskId, string hostName, string? node, DateTimeOffset expires, DeskActiveSession active, QuickHost host, string address)
     {
         public string Session { get; } = session;
 
@@ -409,7 +433,8 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
 
         public DeskActiveSession Active { get; } = active;
 
-        public AgentLink Link { get; } = link;
+        // The host it is held for (its attach socket - whichever it has now - hears desk.relayFailed).
+        public QuickHost Host { get; } = host;
 
         public string Address { get; } = address;
 
@@ -418,6 +443,9 @@ public sealed partial class DeskNodes(DeskRegistry registry, IDeskAudit audit, D
         public bool Seen { get; set; }
 
         public bool Used { get; set; }
+
+        // On the coordinator: its relay runs (DeskAnonymous.ServeViewerAsync) and gives the host back at its end.
+        public volatile bool Serving;
 
         // What hears the host's desk.relayFailed for this session on its attach socket.
         public IAgentScreenListener? Listener { get; set; }

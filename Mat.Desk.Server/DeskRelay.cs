@@ -38,7 +38,8 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
     public TimeSpan AnswerTimeout { get; init; } = TimeSpan.FromMinutes(3);
 
-    // After the server has closed its end, a viewer has this long to close its own before the socket is cut.
+    // After the server has closed its end, a viewer has this long to close its own before the socket is cut - and what is still queued for it this long to go out (a viewer that
+    // stopped reading is cut off then, so the time limit and an administrator's end always end a session).
     public TimeSpan CloseGrace { get; init; } = TimeSpan.FromSeconds(3);
 
     // The host's socket: the host becomes an AgentLink, holds its id while the socket lives, and the id runs out two minutes after.
@@ -97,7 +98,9 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             Address = terms.Anonymous && viewer.Address.Length > 0 ? viewer.Address : null,
         };
 
-        await using var queue = new ViewerQueue(socket);
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A viewer that is cut off (it fell too far behind, or did not take the end in time) stops the read loop as well.
+        await using var queue = new ViewerQueue(socket, CloseGrace, () => CancelQuietly(reading));
         var active = terms.Reservation ?? registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName, viewer.UserId, request.Session, terms.Anonymous, terms.Node);
         if (active is null)
         {
@@ -113,7 +116,6 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         var decision = new Decision(queue);
         var opened = 0;
         var greeted = 0;
-        using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var deadlines = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var listener = new HostListener(request.Session, queue, decision, state, permanent is null || terms.Anonymous ? null : frame => permanent.OnHostFrameAsync(request.Session, frame, link));
         link.ListenScreen(request.Session, listener);
@@ -306,6 +308,17 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             registry.EndSession(target.DeskId, active);
             decision.TryDecide("none", null);
             Finish(entry, terms);
+        }
+    }
+
+    private static void CancelQuietly(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -781,67 +794,138 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     }
 
     // The viewer's side of a screen: frames are queued and sent by one writer, so a slow viewer holds up neither the host's connection nor
-    // the host. If the queue grows, sound and pointer moves give way (as for the browser's screen).
+    // the host. If the queue grows, sound and pointer moves give way (as for the browser's screen); a viewer that falls further behind than
+    // MaxFrames or MaxBytes - one that stopped reading, while the host goes on sending - is cut off (aborted), and so is one that has not taken
+    // what is left within the grace time when the session ends: nothing a viewer does can hold a session, its memory or the host.
     private sealed class ViewerQueue : IAsyncDisposable
     {
+        // An honest host sends a few pictures ahead of the viewer's acknowledgements - far less than this.
+        private const int MaxFrames = 2000;
+
+        private const long MaxBytes = 32L * 1024 * 1024;
+
         private readonly WebSocket _socket;
-        private readonly Channel<AgentFrame> _queue = Channel.CreateUnbounded<AgentFrame>(new UnboundedChannelOptions { SingleReader = true });
+        private readonly TimeSpan _grace;
+        private readonly Action _aborted;
+        private readonly Channel<byte[]> _queue = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+        private readonly CancellationTokenSource _abort = new();
+        private readonly object _gate = new();
         private readonly Task _writer;
         private int _queued;
+        private long _bytes;
+        private volatile bool _closed;
+        private Task? _closing;
 
-        public ViewerQueue(WebSocket socket)
+        // grace: how long what is left may take to go out when the queue is closed. aborted: told once when the viewer is cut off.
+        public ViewerQueue(WebSocket socket, TimeSpan grace, Action aborted)
         {
             _socket = socket;
+            _grace = grace;
+            _aborted = aborted;
             _writer = Task.Run(WriteAsync);
         }
 
+        // The viewer was cut off.
+        public bool IsAborted => _abort.IsCancellationRequested;
+
         public void Post(AgentFrame frame)
         {
+            if (_closed || IsAborted)
+            {
+                return;
+            }
+
             if (Volatile.Read(ref _queued) > 400 && frame.Op is "screen.audio" or "screen.pointer")
             {
                 return;
             }
 
-            Interlocked.Increment(ref _queued);
-            _queue.Writer.TryWrite(frame);
+            var message = AgentWire.Encode(frame);
+            if (Interlocked.Increment(ref _queued) > MaxFrames | Interlocked.Add(ref _bytes, message.Length) > MaxBytes)
+            {
+                Abort();
+                return;
+            }
+
+            _queue.Writer.TryWrite(message);
         }
 
         private async Task WriteAsync()
         {
-            await foreach (var frame in _queue.Reader.ReadAllAsync())
+            await foreach (var message in _queue.Reader.ReadAllAsync())
             {
                 Interlocked.Decrement(ref _queued);
-                if (_socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
+                Interlocked.Add(ref _bytes, -message.Length);
+                if (IsAborted || _socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
                 {
                     continue;
                 }
 
                 try
                 {
-                    await _socket.SendAsync(AgentWire.Encode(frame), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
+                    await _socket.SendAsync(message, WebSocketMessageType.Binary, endOfMessage: true, _abort.Token);
                 }
-                catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException)
+                catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or OperationCanceledException)
                 {
                 }
             }
         }
 
-        // What is queued goes out, then the close frame. Does not wait for the viewer's answer to it (a viewer that never answers must not hold
-        // the session up).
-        public async Task CloseAsync()
+        // Cuts the viewer off: what is queued is dropped, a send that hangs is given up, the socket is aborted (its read ends too).
+        private void Abort()
         {
-            _queue.Writer.TryComplete();
-            await _writer;
+            lock (_gate)
+            {
+                if (_abort.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _abort.Cancel();
+            }
+
             try
             {
-                if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                _socket.Abort();
+            }
+            catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException)
+            {
+            }
+
+            _aborted();
+        }
+
+        // What is queued goes out - within the grace time, else the viewer is cut off - then the close frame. Does not wait for the viewer's answer
+        // to it (a viewer that never answers must not hold the session up). Once: every later call waits for the same.
+        public Task CloseAsync()
+        {
+            lock (_gate)
+            {
+                return _closing ??= CloseCoreAsync();
+            }
+        }
+
+        private async Task CloseCoreAsync()
+        {
+            _closed = true;
+            _queue.Writer.TryComplete();
+            if (await Task.WhenAny(_writer, Task.Delay(_grace)) != _writer)
+            {
+                Abort();
+                await _writer;
+            }
+
+            try
+            {
+                if (!IsAborted && _socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {
-                    using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    using var cancel = new CancellationTokenSource(_grace);
                     await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", cancel.Token);
                 }
             }
             catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or OperationCanceledException)
             {
+                Abort();
             }
         }
 

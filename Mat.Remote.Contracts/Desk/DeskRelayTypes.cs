@@ -65,7 +65,8 @@ public sealed record DeskTicket
 
     public required DateTimeOffset Expires { get; init; }
 
-    // The host's shown name and kind ("quick"), whether it knows the mode "view" (DeskApi.HostFeatureViewMode).
+    // The host's shown name (in the host's ticket only: an anonymous viewer learns nothing of the PC before its password) and kind ("quick"), whether it knows the mode "view"
+    // (DeskApi.HostFeatureViewMode).
     public string HostName { get; init; } = "";
 
     public string HostKind { get; init; } = "quick";
@@ -84,7 +85,7 @@ public sealed record DeskTicket
 
     public string Mode { get; init; } = DeskModes.Control;
 
-    // The viewer's address as the coordinator saw it (for the node's log).
+    // The viewer's address as the coordinator saw it (for the node's report and log) - in the viewer's ticket only: the host's ticket goes to the PC.
     public string Address { get; init; } = "";
 }
 

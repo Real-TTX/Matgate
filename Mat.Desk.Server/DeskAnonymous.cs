@@ -97,7 +97,6 @@ public sealed class DeskAnonymous(
             DeskId = id,
             Node = node?.Name ?? DeskTickets.CoordinatorNode,
             Expires = expires,
-            HostName = host.Name,
             HostKind = "quick",
             HostViewMode = host.SupportsViewMode,
             Viewer = DeskApi.AnonymousViewer,
@@ -105,10 +104,11 @@ public sealed class DeskAnonymous(
             Anonymous = true,
             Limit = limit,
             Mode = mode,
-            Address = address,
         };
-        var viewerTicket = tickets.Issue(ticket);
-        var hostTicket = node is null ? null : tickets.Issue(ticket with { Role = DeskTicketRoles.Host });
+        // The tickets can be read by whoever holds them (signed, not encrypted): the viewer's carries the viewer's address (for the node's report) but not the PC's name - an anonymous
+        // viewer learns nothing of the PC before its password - and the host's the PC's name but not the viewer's address. The coordinator keeps both for its journal.
+        var viewerTicket = tickets.Issue(ticket with { Address = address });
+        var hostTicket = node is null ? null : tickets.Issue(ticket with { Role = DeskTicketRoles.Host, HostName = host.Name });
         var active = registry.BeginSession(id, host.Name, DeskApi.AnonymousViewer, Guid.Empty, session, anonymous: true, node: node?.Name);
         if (active is null)
         {
@@ -116,11 +116,12 @@ public sealed class DeskAnonymous(
         }
 
         var socketAddress = node is { } chosen ? chosen.Address.TrimEnd('/') + DeskApi.RelayPath(session) : SocketBase(publicAddress) + DeskApi.RelayPath(session);
-        var reservation = nodes.Hold(session, id, host.Name, node?.Name, expires, active, link, address);
+        var reservation = nodes.Hold(session, id, host.Name, node?.Name, expires, active, host, address);
         if (node is not null)
         {
+            // desk.relayFailed is heard on whatever attach socket the host has when it comes (it may have reconnected while it tried the node).
             reservation.Listener = new RelayOrderListener(nodes, session);
-            link.ListenScreen(session, reservation.Listener);
+            host.ListenAttach(session, reservation.Listener);
             try
             {
                 await link.SendEventAsync(DeskOps.Relay, DeskJson.ToData(new DeskRelayOrder(session, socketAddress, hostTicket!, expires)));
@@ -145,7 +146,16 @@ public sealed class DeskAnonymous(
         return ticket is null ? null : nodes.Use(session);
     }
 
-    internal async Task ServeViewerAsync(WebSocket socket, DeskNodes.Reservation reservation, DeskTicket ticket, DeskScreenRequest request, CancellationToken cancellationToken)
+    // The socket of a taken ticket is done (or never became one): the host is free again unless its relay still runs (that gives it back at its end).
+    internal void Abandon(DeskNodes.Reservation reservation)
+    {
+        if (!reservation.Serving)
+        {
+            nodes.Release(reservation.Session);
+        }
+    }
+
+    internal async Task ServeViewerAsync(WebSocket socket, DeskNodes.Reservation reservation, DeskScreenRequest request, CancellationToken cancellationToken)
     {
         if (registry.Find(reservation.DeskId) is not { IsConnected: true, Link: { } link } host)
         {
@@ -156,16 +166,26 @@ public sealed class DeskAnonymous(
         }
 
         var target = new DeskTarget(host.DeskId, host.Name, "quick", link, host.InviteOwnerId, WatchOnly: false, SupportsViewMode: host.SupportsViewMode);
-        var viewer = new DeskViewer(Guid.Empty, DeskApi.AnonymousViewer, DeskApi.AnonymousViewer, ticket.Address);
-        await relay.ServeViewerAsync(socket, viewer, target, request, new DeskSessionTerms
+        var viewer = new DeskViewer(Guid.Empty, DeskApi.AnonymousViewer, DeskApi.AnonymousViewer, reservation.Address);
+        reservation.Serving = true;
+        try
         {
-            Anonymous = true,
-            Limit = options.AnonymousLimit,
-            Reservation = reservation.Active,
-            Stop = reservation.Stop,
-            Clock = options.Clock,
-            Finished = _ => nodes.Release(reservation.Session),
-        }, cancellationToken);
+            await relay.ServeViewerAsync(socket, viewer, target, request, new DeskSessionTerms
+            {
+                Anonymous = true,
+                Limit = options.AnonymousLimit,
+                Reservation = reservation.Active,
+                Stop = reservation.Stop,
+                Clock = options.Clock,
+                Finished = _ => nodes.Release(reservation.Session),
+            }, cancellationToken);
+        }
+        finally
+        {
+            // The relay's end gave the host back (Finished); should it not have come so far, nothing holds it either.
+            reservation.Serving = false;
+            nodes.Release(reservation.Session);
+        }
     }
 
     // The coordinator's own socket address: https -> wss, http -> ws (the path base stays).

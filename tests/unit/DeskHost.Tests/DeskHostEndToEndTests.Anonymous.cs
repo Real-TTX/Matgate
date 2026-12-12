@@ -43,7 +43,7 @@ public sealed partial class DeskHostEndToEndTests
     // A relay node next to Matgate: Matgate knows its key, the node learns the ticket key from Matgate's heartbeat answer. Healthy once this returns.
     private async Task<Uri> StartNodeAsync()
     {
-        DeskOptions.NodeKeys.Add(NodeKey);
+        DeskOptions.NodeKeys.Add(NodeName + "=" + NodeKey);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _folder, EnvironmentName = "Test" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -252,6 +252,30 @@ public sealed partial class DeskHostEndToEndTests
         await Until(() => _journal.Recent(5).Any(entry => entry.Anonymous));
         var line = _journal.Recent(5).Single(entry => entry.Anonymous);
         Assert.Equal(("accepted", ScreenEnded.TimeLimit, throughNode ? NodeName : null), (line.Outcome, line.EndReason, line.Node));
+    }
+
+    [Fact]
+    public async Task An_administrator_ends_an_anonymous_session_on_a_relay_node_and_the_viewer_and_the_journal_say_admin()
+    {
+        AllowAnonymous();
+        await StartNodeAsync();
+        var running = await StartHostAsync();
+        var host = running.Host;
+        var session = await AnonymousSessionAsync(host.DeskId!);
+        var viewer = await OpenAnonymousViewerAsync(session);
+        await LetInAsync(viewer, running);
+        await viewer.ExpectAsync("screen.ready");
+        await Until(() => _registry.ActiveSessions().Any(active => active.Session == session.Session && active.Node == NodeName && active.Mode is not null));
+
+        // "Beenden" on Matgate's page: the node ends the session with its next heartbeat - the real host does not end it first as "closed".
+        Assert.True(_app.Services.GetRequiredService<ServerDesk.DeskService>().CloseSession(session.Session));
+        Assert.Equal(ScreenEnded.Admin, await EndedAsync(viewer));
+        await ClosedAsync(viewer);
+        await WaitFreeAsync(host);
+        Assert.Equal(DeskState.Online, host.State);
+        await Until(() => _journal.Recent(5).Any(entry => entry.Node == NodeName));
+        var line = _journal.Recent(5).Single(entry => entry.Node == NodeName);
+        Assert.Equal(("accepted", ScreenEnded.Admin, true), (line.Outcome, line.EndReason, line.Anonymous));
     }
 
     [Fact]

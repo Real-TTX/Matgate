@@ -4,14 +4,29 @@ namespace Mat.Desk.Server;
 
 // POST /api/desk/quick is open to everybody, so it is slowed: ten a minute for a sender (the key is what the caller makes of the address: DeskService passes an IPv4 address or an IPv6 /64). A sliding window per address,
 // forgotten when it has gone quiet.
+// The keys are the callers' (step 13: any Desk-ID a stranger sends), so their number is bounded: the quiet ones are dropped now and then - at most every PruneEvery, or when there are
+// twice as many as after the last time (never a scan of all keys for every request) - and at MaxKeys a new key is refused until room is made (rather that than an unbounded table or
+// a key that is not counted).
 public sealed class DeskQuickLimiter
 {
     public const int PerMinute = 10;
+
+    // The most keys kept at once.
+    public const int MaxKeys = 50_000;
+
+    // Below this many keys nothing is dropped.
+    private const int PruneAbove = 1000;
+
+    private static readonly TimeSpan PruneEvery = TimeSpan.FromSeconds(10);
 
     private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _recent = new(StringComparer.Ordinal);
     private readonly Func<DateTimeOffset> _clock;
     private readonly int _perMinute;
     private readonly TimeSpan _window;
+    private readonly int _maxKeys;
+    private readonly object _pruning = new();
+    private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
+    private int _afterPrune;
 
     public DeskQuickLimiter()
         : this(null)
@@ -30,48 +45,113 @@ public sealed class DeskQuickLimiter
 
     // "count" in any "window" (step 13: thirty an hour for one Desk-ID).
     public DeskQuickLimiter(Func<DateTimeOffset>? clock, int count, TimeSpan window)
+        : this(clock, count, window, MaxKeys)
+    {
+    }
+
+    internal DeskQuickLimiter(Func<DateTimeOffset>? clock, int count, TimeSpan window, int maxKeys)
     {
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _perMinute = count;
         _window = window;
+        _maxKeys = maxKeys;
     }
+
+    // How many keys are kept, and how often the quiet ones were looked for (for the tests).
+    internal int Keys => _recent.Count;
+
+    internal int Prunes { get; private set; }
 
     // True: this one may go on (and counts).
     public bool TryAcquire(string address)
     {
         var now = _clock();
-        var queue = _recent.GetOrAdd(address, _ => new Queue<DateTimeOffset>());
-        lock (queue)
+        Prune(now);
+        while (true)
         {
-            while (queue.Count > 0 && now - queue.Peek() >= _window)
+            if (!_recent.TryGetValue(address, out var queue))
             {
-                queue.Dequeue();
+                if (_recent.Count >= _maxKeys)
+                {
+                    // Full of keys that are all still counting: a new one waits until some have gone quiet.
+                    Prune(now, force: true);
+                    if (_recent.Count >= _maxKeys)
+                    {
+                        return false;
+                    }
+                }
+
+                queue = _recent.GetOrAdd(address, _ => new Queue<DateTimeOffset>());
             }
 
-            if (queue.Count >= _perMinute)
+            lock (queue)
             {
-                return false;
-            }
+                if (!_recent.TryGetValue(address, out var current) || !ReferenceEquals(current, queue))
+                {
+                    // Dropped as quiet just now: counted in the table's queue, not in a lost one.
+                    continue;
+                }
 
-            queue.Enqueue(now);
+                while (queue.Count > 0 && now - queue.Peek() >= _window)
+                {
+                    queue.Dequeue();
+                }
+
+                if (queue.Count >= _perMinute)
+                {
+                    return false;
+                }
+
+                queue.Enqueue(now);
+                return true;
+            }
+        }
+    }
+
+    // Now and then forget the keys that went quiet (see the class). force: at once (the table is full), still not more often than once a second.
+    private void Prune(DateTimeOffset now, bool force = false)
+    {
+        var count = _recent.Count;
+        if (count <= PruneAbove)
+        {
+            return;
         }
 
-        // Now and then forget the addresses that went quiet.
-        if (_recent.Count > 1000)
+        if (!Monitor.TryEnter(_pruning))
         {
-            foreach (var pair in _recent.ToList())
+            // Somebody else is at it.
+            return;
+        }
+
+        try
+        {
+            var due = now - _lastPrune >= (force ? TimeSpan.FromSeconds(1) : PruneEvery) || count >= 2 * Math.Max(_afterPrune, PruneAbove);
+            if (!due)
+            {
+                return;
+            }
+
+            _lastPrune = now;
+            Prunes++;
+            foreach (var pair in _recent)
             {
                 lock (pair.Value)
                 {
-                    if (pair.Value.Count == 0 || now - pair.Value.Peek() >= _window)
+                    if (pair.Value.Count == 0 || now - pair.Value.Last() >= _window)
                     {
-                        _recent.TryRemove(pair.Key, out _);
+                        // Removed under its lock only if it is still this queue: a request that took it just now counts in it (or gets a new one).
+                        pair.Value.Clear();
+                        _recent.TryRemove(pair);
                     }
                 }
             }
-        }
 
-        return true;
+            _afterPrune = _recent.Count;
+        }
+        finally
+        {
+            Monitor.Exit(_pruning);
+        }
     }
 }
 

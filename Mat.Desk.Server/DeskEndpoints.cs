@@ -569,10 +569,11 @@ public static class DeskEndpoints
         };
     }
 
-    // Step 13: the anonymous viewer's socket of a session the coordinator serves itself. Whatever is wrong with the ticket, the answer is the same 401.
+    // Step 13: the anonymous viewer's socket of a session the coordinator serves itself. Whatever is wrong with the ticket, the answer is the same 401. What is wrong with the request
+    // itself (no WebSocket, a picture there is none of) is refused before the ticket is looked at: neither the ticket nor the host is used up by a request that cannot be served.
     private static async Task RelaySocketAsync(string session, HttpContext context, DeskAnonymous anonymous)
     {
-        if (!context.WebSockets.IsWebSocketRequest)
+        if (!context.WebSockets.IsWebSocketRequest || ScreenRequest(context.Request.Query, session) is null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -584,14 +585,17 @@ public static class DeskEndpoints
             return;
         }
 
-        if (ScreenRequest(context.Request.Query, session, ticket.Mode) is not { } request)
+        try
         {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            var request = ScreenRequest(context.Request.Query, session, ticket.Mode)!;
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            await anonymous.ServeViewerAsync(socket, reservation, request, context.RequestAborted);
         }
-
-        using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        await anonymous.ServeViewerAsync(socket, reservation, ticket, request, context.RequestAborted);
+        finally
+        {
+            // Whatever happened (the upgrade failed, the relay never started): the host is free again. After a relay this changes nothing - its end gave the host back.
+            anonymous.Abandon(reservation);
+        }
     }
 
     private static async Task<IResult> NodeHeartbeatAsync(HttpContext context, DeskNodes nodes)
@@ -618,6 +622,7 @@ public static class DeskEndpoints
     {
         DeskNodes.KeyCheck.NoNodes => Results.NotFound(),
         DeskNodes.KeyCheck.Wrong => Results.Unauthorized(),
+        DeskNodes.KeyCheck.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
         _ => Results.BadRequest(),
     };
 

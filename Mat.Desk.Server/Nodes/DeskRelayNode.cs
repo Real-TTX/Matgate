@@ -23,7 +23,7 @@ public sealed class DeskRelayNodeOptions
     // The base of its sockets as a viewer and a host reach it ("wss://server1.desk.matcloud.info"). Read at every heartbeat: no heartbeat goes out while it is empty.
     public string PublicAddress { get; set; } = "";
 
-    // The coordinator ("https://desk.matcloud.info") and the node's key there (DeskServerOptions.NodeKeys).
+    // The coordinator ("https://desk.matcloud.info") and the node's key there (DeskServerOptions.NodeKeys names it with this node's Name).
     public Uri? Coordinator { get; set; }
 
     public string NodeKey { get; set; } = "";
@@ -129,6 +129,8 @@ public sealed class DeskRelayNode
 
         if (ticket.Role == DeskTicketRoles.Host)
         {
+            // What the node knows of the PC (its name, whether it knows "view") is the host's ticket's; the viewer's carries none of it.
+            slot.HostTicket = ticket;
             await ServeHostAsync(context, slot);
         }
         else
@@ -147,7 +149,7 @@ public sealed class DeskRelayNode
 
         var modes = _registry.ActiveSessions().Where(active => active.Session is not null).GroupBy(active => active.Session!).ToDictionary(group => group.Key, group => group.First().Mode);
         var sessions = _slots.Values
-            .Select(slot => new NodeSession(slot.Session, slot.Ticket.DeskId, slot.Ticket.HostName, slot.Started, slot.Until, slot.Ticket.Anonymous, slot.Bytes, slot.State)
+            .Select(slot => new NodeSession(slot.Session, slot.Ticket.DeskId, slot.HostTicket?.HostName ?? "", slot.Started, slot.Until, slot.Ticket.Anonymous, slot.Bytes, slot.State)
             {
                 Mode = modes.GetValueOrDefault(slot.Session),
             })
@@ -209,18 +211,12 @@ public sealed class DeskRelayNode
         }
     }
 
-    // Ends a session (the coordinator's "Beenden"): a running one tells the viewer screen.ended with the reason; one that waits for its second socket lets the first go.
+    // Ends a session (the coordinator's "Beenden"): a running one tells the viewer screen.ended with the reason (and is cut off should its end not come within a few grace
+    // times); one that waits for its second socket lets the first go.
     public void Close(string session, string reason)
     {
-        if (_slots.TryGetValue(session, out var slot))
-        {
-            slot.Stop.Request(reason);
-            slot.Cancel();
-            return;
-        }
-
-        // Nobody has come for it yet (the host could not open its leg - desk.relayFailed - and the viewer is still on its way): the coordinator gave the session up, so a socket
-        // that comes for it later is let go at once instead of waiting until its ticket runs out. Kept no longer than a ticket could still count.
+        // The coordinator gave the session up: a socket that comes for it later (the host could not open its leg - desk.relayFailed - and the viewer is still on its way, or one side
+        // waited and was let go) is let go at once instead of waiting until its ticket runs out. Kept no longer than a ticket could still count.
         var now = _options.Clock();
         foreach (var old in _closed.Where(entry => now - entry.Value > ClosedKept))
         {
@@ -228,6 +224,11 @@ public sealed class DeskRelayNode
         }
 
         _closed[session] = now;
+        if (_slots.TryGetValue(session, out var slot))
+        {
+            slot.Stop.Request(reason);
+            slot.Cancel(_relay.CloseGrace * 4);
+        }
     }
 
     private void HeartbeatSoon()
@@ -311,8 +312,11 @@ public sealed class DeskRelayNode
         slot.ViewerCame.TrySetResult();
         slot.State = "open";
         HeartbeatSoon();
-        var target = new DeskTarget(ticket.DeskId, ticket.HostName, "quick", link, InviteOwnerId: null, WatchOnly: false, SupportsViewMode: ticket.HostViewMode);
+        var host = slot.HostTicket ?? ticket;
+        var target = new DeskTarget(ticket.DeskId, host.HostName, "quick", link, InviteOwnerId: null, WatchOnly: false, SupportsViewMode: host.HostViewMode);
         var viewer = new DeskViewer(Guid.Empty, ticket.Viewer, ticket.Viewer, ticket.Address);
+        // The coordinator's end (Close) ends the relay with its reason; should that not come to an end, the relay is cut off.
+        using var running = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, slot.Running);
         try
         {
             await _relay.ServeViewerAsync(socket, viewer, target, request, new DeskSessionTerms
@@ -337,7 +341,7 @@ public sealed class DeskRelayNode
                     ticket.Anonymous,
                     entry.Mode ?? "",
                     ticket.Address)),
-            }, context.RequestAborted);
+            }, running.Token);
         }
         finally
         {
@@ -390,6 +394,8 @@ public sealed class DeskRelayNode
     private sealed class Slot(string session, DeskTicket ticket, DateTimeOffset started)
     {
         private readonly CancellationTokenSource _cancel = new();
+        private readonly CancellationTokenSource _running = new();
+        private volatile DeskTicket? _hostTicket;
         private int _host;
         private int _viewer;
         private long _bytes;
@@ -397,7 +403,15 @@ public sealed class DeskRelayNode
 
         public string Session { get; } = session;
 
+        // The ticket that opened the slot (either side's).
         public DeskTicket Ticket { get; } = ticket;
+
+        // The host's ticket once the host came.
+        public DeskTicket? HostTicket
+        {
+            get => _hostTicket;
+            set => _hostTicket = value;
+        }
 
         public DateTimeOffset Started { get; } = started;
 
@@ -409,7 +423,11 @@ public sealed class DeskRelayNode
 
         public DeskSessionStop Stop { get; } = new();
 
+        // Cancelled when the coordinator ends the session: what waits for the other side gives up.
         public CancellationToken Cancelled => _cancel.Token;
+
+        // Cancelled a while after that: a relay that has not ended by then is cut off.
+        public CancellationToken Running => _running.Token;
 
         public volatile string State = "waiting";
 
@@ -431,6 +449,19 @@ public sealed class DeskRelayNode
             try
             {
                 _cancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        // Cancel, and the running relay after "grace".
+        public void Cancel(TimeSpan grace)
+        {
+            Cancel();
+            try
+            {
+                _running.CancelAfter(grace);
             }
             catch (ObjectDisposedException)
             {

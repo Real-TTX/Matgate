@@ -66,6 +66,44 @@ public sealed class QuickHost
 
     // The program says in its hello that it knows the modes (DeskApi.HostFeatureViewMode): it can be asked for "view".
     public bool SupportsViewMode => Link is { IsOpen: true } link && link.Hello.DeskFeatures.Contains(DeskApi.HostFeatureViewMode);
+
+    // Step 13: what listens on the host's attach socket for one session (the coordinator's desk.relayFailed of a session handed to a node) - on whatever attach socket the host has
+    // now: a socket that replaces the one the order went out on takes them over (DeskRegistry.Attach), so a host that reconnected in between is still heard.
+    private readonly Dictionary<string, IAgentScreenListener> _attachListeners = new(StringComparer.Ordinal);
+
+    internal void ListenAttach(string session, IAgentScreenListener listener)
+    {
+        lock (_attachListeners)
+        {
+            _attachListeners[session] = listener;
+            Link?.ListenScreen(session, listener);
+        }
+    }
+
+    internal void StopListeningAttach(string session, IAgentScreenListener listener)
+    {
+        lock (_attachListeners)
+        {
+            if (_attachListeners.TryGetValue(session, out var current) && ReferenceEquals(current, listener))
+            {
+                _attachListeners.Remove(session);
+            }
+
+            Link?.StopListeningScreen(session, listener);
+        }
+    }
+
+    // A new attach socket of this host: the listeners move over to it.
+    internal void ListenAttachOn(AgentLink link)
+    {
+        lock (_attachListeners)
+        {
+            foreach (var (session, listener) in _attachListeners)
+            {
+                link.ListenScreen(session, listener);
+            }
+        }
+    }
 }
 
 // The desk side of a server: the ids of hosts, the invitations, who may see what. In memory for hosts (they come and go), in the IDeskStore for what
@@ -374,6 +412,7 @@ public sealed class DeskRegistry
             Touch(host.DeskId, host.LastSeen);
         }
 
+        host.ListenAttachOn(link);
         if (before is not null && !ReferenceEquals(before, link))
         {
             before.Dispose();

@@ -56,7 +56,8 @@ public static class MatgateDesk
 
             options.QuickDeskCacheFolder = Path.Combine(
                 Environment.GetEnvironmentVariable("MATGATE_DATA_DIR") is { Length: > 0 } data ? data : Path.GetTempPath(), "quickdesk");
-            // Step 13: the keys of the relay nodes that may report here (MATGATE_DESK_NODE_KEYS, comma-separated - none: no nodes, every session runs on Matgate itself).
+            // Step 13: the relay nodes that may report here, each with its key (MATGATE_DESK_NODE_KEYS, comma-separated "name=key" pairs, e.g. "server1=secret1,server2=secret2" - a
+            // key speaks for its node only; none: no nodes, every session runs on Matgate itself).
             options.NodeKeys = (Environment.GetEnvironmentVariable("MATGATE_DESK_NODE_KEYS") ?? "")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToList();

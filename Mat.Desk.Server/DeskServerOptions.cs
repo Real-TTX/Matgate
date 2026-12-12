@@ -59,7 +59,8 @@ public sealed class DeskServerOptions
     // How long an anonymous session may run from desk.accepted (DeskApi.AnonymousLimit). Read for every session: tests make it short.
     public TimeSpan AnonymousLimit { get; set; } = DeskApi.AnonymousLimit;
 
-    // The keys relay nodes say who they are with ("Authorization: Bearer" of NodeHeartbeatPath / NodeReportPath). None: this server has no nodes (the two ways answer 404).
+    // The relay nodes and their keys, one "name=key" entry per node ("server1=secret"): a node says who it is with its key ("Authorization: Bearer" of NodeHeartbeatPath /
+    // NodeReportPath) and may speak for that name only (another name: 403). An entry without a name counts for nothing. None: this server has no nodes (the two ways answer 404).
     public IList<string> NodeKeys { get; set; } = [];
 
     // A node is healthy while its last heartbeat is younger than this (DeskApi.NodeHealthyFor); only a healthy node is given sessions.
