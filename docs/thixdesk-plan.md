@@ -1,6 +1,6 @@
 # ThixDesk, QuickDesk, MatDesk – Konzept und Plan
 
-Stand: 11.12.2026 (Schritte 1–12 live, Schritt 13 Entwurf) · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
+Stand: 12.12.2026 (Schritte 1–12 live, Schritt 13: Kern umgesetzt, Clients und Betrieb offen) · Entwurf zum Abarbeiten in kleinen Schritten (je Schritt eine Sitzung, ein Branch, ein PR)
 
 ## Kurz
 
@@ -55,7 +55,7 @@ Die Typen liegen in `Mat.Remote.Contracts` (Ordner `Desk/`), damit Server und Ap
 
 | Weg | Was |
 |---|---|
-| `GET /app/api/desk/info` (anonym) | `{ "api": 1, "kind": "matgate" \| "matdesk", "name": "…", "version": "…", "quickDesk": true, "features": ["screen","clipboard","audio","files","h264","viewmode","pcid"] }` – dazu `"unattended"`, wo der Server Geräte annimmt (`viewmode` und `pcid` sind Schritt 10) |
+| `GET /app/api/desk/info` (anonym) | `{ "api": 1, "kind": "matgate" \| "matdesk", "name": "…", "version": "…", "quickDesk": true, "features": ["screen","clipboard","audio","files","h264","viewmode","pcid"] }` – dazu `"unattended"`, wo der Server Geräte annimmt (`viewmode` und `pcid` sind Schritt 10), `"quickdesk-unattended"` (Schritt 11 B), `"anonymous"`, solange anonyme Verbindungen erlaubt sind, und `"relay"`, solange ein Weiterleitungs-Knoten gesund ist (Schritt 13) |
 
 ThixDesk ruft das beim Anlegen eines Kontos auf und lehnt Server ohne `api >= 1` mit klarer Meldung ab.
 
@@ -877,7 +877,7 @@ Anlass: Der Besitzer hat seinen eigenen PC (ThixDesk „Diesen PC freigeben“, 
 
 **Offen / nur auf echter Hardware zu sehen:** Verhalten von `CDS_UPDATEREGISTRY|CDS_NORESET` beim Ändern eines von mehreren Monitoren (Lage bleibt? Skalierung?), `WDA_EXCLUDEFROMCAPTURE` mit DXGI-Duplikation, physische Platzierung bei gemischter DPI, Hotspot-Korrektur gegen einen echten I-Balken, Sitzungswahl mit leerer Konsole und einer RDP-Sitzung, gedrehte Monitore (Bild und Maus noch falsch: DXGI liefert das Bild ungedreht – nicht umgesetzt), ein gemeinsames Bild „Alle Bildschirme“ (nicht umgesetzt: bräuchte mehrere Duplikationen und einen zusammengesetzten Puffer, passt nicht sauber in diesen Schritt).
 
-### Schritt 13 – Anonym verbinden (15 Minuten), Hauptserver desk.matcloud.info, Weiterleitungs-Knoten – **Entwurf 11.12.2026**
+### Schritt 13 – Anonym verbinden (15 Minuten), Hauptserver desk.matcloud.info, Weiterleitungs-Knoten – **Kern umgesetzt (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.8.0, Agent 0.22.0, 12.12.2026), Clients, MatDesk und Betrieb offen**
 
 Anlass: echte Testrunde am 11.12.2026 auf pc-terminal (ThixDesk 0.4.56, QuickDesk gegen desk.thixapps.de). Wer nur schnell helfen will, kommt
 mit ID und Kennwort nicht weiter: ThixDesk sagt „Dieser Computer ist bei desk.thixapps.de nicht angemeldet“. Wünsche des Besitzers (wörtlich):
@@ -891,7 +891,8 @@ Verbindungen z. B. server1.desk.matcloud.info“.
 - **Wer:** ein Betrachter **ohne Anmeldung** (ThixDesk ohne Konto auf dem Server, später auch der Browser-Betrachter von MatDesk). Er kennt nur
   Desk-ID und Kennwort.
 - **Wohin:** nur zu Hosts, die ein Kennwort zeigen: QuickDesk und „Diesen PC freigeben“ (beaufsichtigt). **Nie** zu Geräten des unbeaufsichtigten
-  Zugriffs (die brauchen ein Konto mit Recht) und **nie** mit einer Einladung (die gehört einem angemeldeten Supporter).
+  Zugriffs (die brauchen ein Konto mit Recht). *Umgesetzt (siehe „Kern“ unten):* auch zu einem Host, der mit einer Einladung gestartet ist – die
+  Einladung gehört einem angemeldeten Supporter und zählt für den anonymen Betrachter nicht, er wird also immer nach dem Kennwort gefragt.
 - **Immer mit Kennwort und immer mit Nachfrage am PC.** Drei Fehlversuche sperren wie heute 30 s (der Host zählt).
 - **Höchstens 15 Minuten je Verbindung.** Danach trennt der Weiterleitungs-Knoten beide Seiten (und der Host selbst, falls der Server es nicht
   tut – der Host ist die Seite, die der Kunde vor sich hat). Neu verbinden geht sofort, wieder mit Kennwort und Nachfrage. Die Zeit läuft ab
@@ -902,7 +903,7 @@ Verbindungen z. B. server1.desk.matcloud.info“.
 - **Beim Betrachter:** ThixDesk verbindet ohne Anmeldung, wenn der Server `anonymous` in `features` nennt, zeigt in der Sitzungsleiste „Anonym · noch
   12:41“ und am Ende „Die anonyme Verbindung endet nach 15 Minuten. Neu verbinden?“ mit dem Knopf „Neu verbinden“ (fragt das Kennwort wieder ab).
   Angemeldet bleibt alles wie bisher (ohne Zeitgrenze).
-- **Server:** Einstellung „Anonyme Verbindungen“ (an/aus, Standard **an** auf desk.matcloud.info, **aus** bei einem neuen MatDesk/Matgate);
+- **Server:** Einstellung „Anonyme Verbindungen“ (an/aus, im Code überall Standard **aus**; auf desk.matcloud.info beim Live-Gang anschalten);
   Dauer fest 15 Minuten (nicht einstellbar in v1). Bremse: 10 anonyme Verbindungsversuche je Minute und IP, 30 je Stunde und Desk-ID.
   Protokoll: „anonym“, IP, Desk-ID, von–bis, Ergebnis der Nachfrage.
 
@@ -911,8 +912,10 @@ Desk-API (zusätzlich, abwärtskompatibel):
 | Weg | Was |
 |---|---|
 | `GET /app/api/desk/info` | `features` + `"anonymous"` (wenn erlaubt) und `"relay"` (wenn der Server Knoten vergibt, 13 C) |
-| `POST /api/desk/anonymous` (anonym, gebremst) | `{ "deskId": "908764520", "mode": "control"\|"view" }` → `{ "session": "…", "relay": "wss://server1.desk.matcloud.info/r/…", "ticket": "…", "expires": "…" }`; 404 `unknown_id`, 403 `anonymous_off`, 403 `not_anonymous` (Gerät), 429 |
+| `POST /api/desk/anonymous` (anonym, gebremst) | `{ "deskId": "908764520", "mode": "control"\|"view" }` → `{ "session": "…", "relay": "wss://server1.desk.matcloud.info/r/…", "ticket": "…", "expires": "…", "limit": 900 }`; 404 `unknown_id`, 403 `anonymous_off`, 403 `not_anonymous` (Gerät), 403 `host_too_old`, 409 `busy`, 429 `too_many_requests` |
 | Bildschirm-Socket | `desk.hello { anonymous: true, limit: 900 }` an den Host; `desk.accepted { until }`; `screen.ended { reason: "time_limit" }` |
+
+So gebaut, wie unten unter „Kern – so umgesetzt“ beschrieben.
 
 #### 13 B – Hauptserver desk.matcloud.info
 
@@ -938,8 +941,9 @@ Desk-API (zusätzlich, abwärtskompatibel):
 
 - **Steuerkanal bleibt bei der Vermittlung:** Anmelden, ID, Einladungen, „wer wartet“, Rechte, Protokoll und die Wahl des Knotens. Die
   **Bildschirmdaten** (Handshake `desk.hello`…, Bild, Eingaben, Ton, Dateien) laufen über einen **Knoten**: ein kleiner Dienst ohne Datenbank
-  (`Mat.Desk.Relay`, dasselbe MatDesk-Image mit `MATDESK_ROLE=relay`), der nur zwei WebSockets mit demselben Sitzungsschlüssel koppelt und Bytes
-  durchreicht. Der Handshake bleibt Ende zu Ende zwischen Betrachter und Host – der Knoten sieht kein Kennwort im Klartext außer dem, was heute
+  (*umgesetzt:* kein eigenes Projekt `Mat.Desk.Relay`, sondern `Mat.Desk.Server/Nodes/` – jede Web-App wird mit `AddDeskRelayNode`/`MapDeskRelayNode`
+  zum Knoten, für MatDesk z. B. dasselbe Image mit `MATDESK_ROLE=relay`), der zwei WebSockets mit demselben Sitzungsschlüssel koppelt und die
+  Sitzung mit demselben Relay-Code wie die Vermittlung führt (Handshake, Modus-Filter, Grenze). Der Handshake bleibt Ende zu Ende zwischen Betrachter und Host – der Knoten sieht kein Kennwort im Klartext außer dem, was heute
   auch die Vermittlung durchreicht (TLS bis zum Knoten).
 - **Tickets:** die Vermittlung stellt je Sitzung zwei Tickets aus (Host, Betrachter): Sitzung, Rolle, Desk-ID, Modus, `anonymous`, Ablauf
   (60 s zum Verbinden), Grenze (900 s bei anonym), signiert mit **Ed25519** (privater Schlüssel nur bei der Vermittlung, Knoten kennen den
@@ -955,9 +959,10 @@ Desk-API (zusätzlich, abwärtskompatibel):
 
 #### Reihenfolge
 
-1. **Kern (Matgate):** Desk-API-Typen in `Mat.Remote.Contracts/Desk` (anonymous, relay, Tickets), `Mat.Desk.Server`: Einstellung, `POST
-   /api/desk/anonymous`, Tickets, Knotenregister + Heartbeat, Weiterleitung über die Vermittlung als Rückfall; `Mat.Desk.Relay` (neu);
-   `Mat.Agent` `DeskHost`: Knotenauftrag, `anonymous` an die Nachfrage, 15-Minuten-Grenze am Host. Tests mit zwei Prozessen (Vermittlung + Knoten).
+1. **Kern (Matgate)** – **erledigt 12.12.2026**, siehe „Kern – so umgesetzt“: Desk-API-Typen in `Mat.Remote.Contracts/Desk` (anonymous, relay, Tickets),
+   `Mat.Desk.Server`: Einstellung, `POST /api/desk/anonymous`, Tickets, Knotenregister + Heartbeat, Weiterleitung über die Vermittlung als Rückfall,
+   der Knoten in `Mat.Desk.Server/Nodes/`; `Mat.Agent` `DeskHost`: Knotenauftrag, `anonymous` an die Nachfrage, 15-Minuten-Grenze am Host.
+   Tests mit Vermittlung und Knoten als zwei Listener in einem Prozess.
 2. **Clients (ThixDesk):** Verbinden ohne Anmeldung, Restzeit, „Neu verbinden“; Nachfrage und rote Leiste „ANONYME VERBINDUNG“
    (`src/Shared/Share`, auch QuickDesk); `MasterUrl` → desk.matcloud.info mit Umstellung des alten Kontos.
 3. **MatDesk:** Submodul nachziehen, `MATDESK_ROLE=relay`, Admin-Seite „Knoten“, Browser-Betrachter anonym.
@@ -965,6 +970,102 @@ Desk-API (zusätzlich, abwärtskompatibel):
    Einstellung „Anonyme Verbindungen: an“, ThixDesk/QuickDesk-Release, quickdesk-latest nach Real-TTX/Matgate.
 
 Erst den Kern fertig und gemergt, dann die Clients (Lehre aus Schritt 11).
+
+#### Kern – so umgesetzt (12.12.2026; verbindlich für ThixDesk, QuickDesk und MatDesk)
+
+Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.8.0, Agent 0.22.0). Typen: `Mat.Remote.Contracts/Desk/DeskApi.cs`
+(Block „step 13“), `DeskTypes.cs` (`DeskHello.Anonymous/Limit`, `DeskAccepted.Until`, `DeskOps.Relay/RelayFailed`), `DeskRelayTypes.cs` (alles Übrige).
+
+**Entschieden beim Bau:**
+- **Anonym zu jedem QuickDesk-Host** (Art `quick`: QuickDesk und „Diesen PC freigeben“), auch zu einem, der mit einer Einladung gestartet ist. Die
+  Einladung zählt für den anonymen Betrachter nicht: **immer Kennwort** (`inviteOwner` ist immer `false`, der Host übergeht es bei `anonymous` ohnehin)
+  und **immer die Nachfrage**. Nie zu Geräten (403 `not_anonymous`). Der Name zum Host ist immer `DeskApi.AnonymousViewer` („Anonym“), was der
+  Betrachter auch in sein `desk.hello` schreibt.
+- **Der Knoten ist kein eigenes Projekt**, sondern `Mat.Desk.Server/Nodes/` (`DeskTickets`, `DeskNodes`, `DeskRelayNode`): jede Web-App wird mit
+  `AddDeskRelayNode(options)` + `MapDeskRelayNode()` (+ `UseWebSockets()`) zum Knoten und führt die Sitzung mit demselben `DeskRelay.ServeViewerAsync`
+  wie die Vermittlung, mit dem, was das Ticket sagt, statt einer Datenbank.
+- **Angemeldete Betrachter bleiben in v1 auf der Vermittlung** (`/app/api/desk/{id}/screen`, unverändert); über Knoten laufen nur anonyme
+  Sitzungen. Angemeldete Sitzungen über Knoten sind **13 C.2 (später)**.
+- Ein Host ohne Host-Feature `relay` – oder kein gesunder Knoten – bekommt die anonyme Sitzung über seinen Attach-Socket: die Vermittlung bedient
+  dann `/r/{session}` selbst (gleiche Adressform, gleiches Ticket, Knotenname im Ticket `-`). Ein Host ohne Host-Feature `anonymous` bekommt
+  keinen anonymen Betrachter (403 `host_too_old`).
+- Eine anonyme Sitzung „beweist“ keine PC-ID (sonst könnte jemand mit einem selbst angemeldeten Host gefälschte PC-ID-Einträge vor dem Verfall schützen).
+- `desk.offerPermanent` eines anonymen Betrachters: `desk.permanent { state: "refused", reason: "not_allowed" }`, nicht protokolliert; der Host
+  verwirft es für eine anonyme Sitzung ebenfalls (niemand wird gefragt).
+
+**Wege:**
+
+| Weg | Was |
+|---|---|
+| `GET /app/api/desk/info` | `features` + `anonymous` (Einstellung an **und** QuickDesk nicht aus), + `relay` (solange ein Knoten gesund ist: letzter Heartbeat jünger als 45 s) |
+| `POST /api/desk/anonymous` (anonym) | `AnonymousRequest { deskId, mode? }` → `AnonymousResponse { session, relay, ticket, expires, limit }`. `session` = `a` + 32 Hex; `relay` = `<Knotenadresse>/r/<session>` oder die eigene Adresse der Vermittlung (`https`→`wss`, `http`→`ws`) + `/r/<session>`; `limit` = 900. Prüfreihenfolge: **Bremse** (10/min je Adressgruppe – IPv4-Adresse bzw. IPv6-/64 –, 30/h je Desk-ID; jeder Versuch zählt) → 429 `too_many_requests`; **Einstellung** → 403 `anonymous_off`; **ID** (verbundener QuickDesk-Host; ein Gerät → 403 `not_anonymous`; sonst 404 `unknown_id`); **Host-Programm** → 403 `host_too_old`; **frei** → 409 `busy`. Abgelehntes wird nicht protokolliert. Ab dem Ticket ist der Host für diesen einen Betrachter reserviert; ein ungenutztes Ticket gibt ihn nach Ablauf wieder frei. |
+| `GET /r/{session}` (WebSocket) | auf dem Knoten und auf der Vermittlung: Ticket als `Authorization: Bearer` oder Query `ticket` (der Browser kann keine Kopfzeilen setzen), dazu die Query des Bildschirms (`picture`, `quality`, `resolution`, `monitor`, `maxWidth`, `fitWidth`, `fitHeight`, `mode`, `selfMark`). Jedes ungültige Ticket: 401 ohne Grund. Auf dem Knoten kommen Host (Rolle `host`) und Betrachter (Rolle `viewer`) an dieselbe Adresse; wer zuerst da ist, wartet bis zum Ablauf des Tickets auf den anderen (sonst `desk.denied { reason: "gone" }` an den Betrachter). |
+| `POST /api/desk/nodes/heartbeat` | Bearer = ein Knotenschlüssel. `NodeHeartbeat { name, address, version, sessions[] }` → `NodeHeartbeatAnswer { close[], publicKey }`; 404 ohne Knotenschlüssel auf dem Server, 401 falscher Schlüssel, 400 kaputter Body; der Name `-` ist gesperrt. Eine Sitzung, die ein Heartbeat nicht mehr nennt, gibt den Host frei. |
+| `POST /api/desk/nodes/report` | `NodeSessionReport` → 204; nur für eine Sitzung, die diesem Knoten gegeben wurde; wird protokolliert und gibt den Host frei. |
+| Matgate `POST /admin/desk/close` | Formularfeld `session`: „Beenden“ einer anonymen Sitzung oder einer Sitzung auf einem Knoten (`DeskService.CloseSession`). |
+
+**Rahmen:**
+- **Host-Features** im Agent-`hello` (`deskFeatures`): `anonymous` (liest `desk.hello.anonymous/limit`, zeigt „ANONYME VERBINDUNG“, beendet selbst nach der
+  Grenze) und `relay` (öffnet auf `desk.relay` ein Relay-Bein). Mat.Agent 0.8.0 nennt `viewmode`, `anonymous`, `relay`, `permanent`.
+- **`desk.hello`** (Server/Knoten → Host): `viewer: "Anonym"`, `inviteOwner: false`, `anonymous: true`, `limit: 900`. Der Host nimmt die Grenze als
+  1–900 s (fehlt, 0, negativ oder keine Zahl = 900); ohne `anonymous` übergeht er `limit` (unbegrenzt wie bisher).
+- **`desk.accepted { until }`**: der Host setzt `until` = Zeitpunkt seines Ja + Grenze und beendet die Sitzung selbst, wenn seine Uhr so weit ist
+  (Wartezeit höchstens 30 s am Stück, danach Uhr neu gelesen – ein PC im Ruhezustand verlängert nichts). Der Relay reicht `until` weiter, nie später als
+  seine eigene Grenze (Annahme + 900 s); ein Host ohne `until` bekommt die des Relays.
+- **`screen.ended { session, reason }`**: `time_limit` vom Host (sein Bildschirm-Plugin) **und** vom Relay; war der Host zuerst, sagt es der Relay nicht
+  noch einmal und protokolliert trotzdem `time_limit`. `admin` nach „Beenden“. Danach schließt der Relay den Betrachter-Socket und schickt dem Host
+  `screen.close` + `desk.bye`.
+- **`desk.relay`** (Vermittlung → Host, auf dem Attach-Socket): `DeskRelayOrder { session, relay, ticket, expires }`. Der Host prüft die Adresse (`wss`,
+  `ws` nur auf loopback/`localhost`, keine Benutzerinfo, kein Fragment, Pfad endet auf `/r/<session>`), öffnet binnen 15 s einen zweiten Socket – das
+  **Relay-Bein** – mit `Authorization: Bearer <ticket>`, sagt dort **zuerst sein Agent-`hello`** wie auf `/api/desk/attach` (der Knoten nimmt den
+  Socket als `AgentLink`) und bedient dort genau diese eine Sitzung (alle `desk.*`/`screen.*` der Sitzung gehen über das Bein, nichts über den
+  Attach-Socket). Das Bein schließt mit dem Ende der Sitzung, oder wenn binnen Ticketdauer + 30 s kein `desk.hello` kam. Fällt der Attach-Socket weg,
+  läuft die Sitzung auf dem Bein weiter; fällt das Bein weg, endet nur seine Sitzung. `desk.bye` gilt von beiden Sockets (so beendet die Vermittlung
+  eine Sitzung auf einem Knoten).
+- **`desk.relayFailed { session, reason }`** (Host → Vermittlung): `bad_order` (Auftrag nicht zu befolgen), `unreachable`, `refused` (401/403 des Knotens).
+  Die Vermittlung gibt den Host frei und schickt dem Knoten mit der nächsten Heartbeat-Antwort `close`; ein wartender Betrachter bekommt
+  `desk.denied { reason: "gone" }` (spätestens nach einem Heartbeat-Abstand, 15 s), einer, der erst danach kommt, sofort.
+
+**Tickets:** Ed25519 (`BouncyCastle.Cryptography` 2.7.0). Text = base64url(JSON des `DeskTicket`) + `.` + base64url(Signatur), höchstens 4096 Zeichen
+(`DeskTicketText`). Felder: `v`, `id`, `session`, `role` (`host`/`viewer`), `deskId`, `node` (Name des Knotens, `-` = die Vermittlung selbst), `expires`
+(60 s), `hostName`, `hostKind`, `hostViewMode`, `viewer`, `server`, `anonymous`, `limit`, `mode`, `address`. Geprüft: Signatur, Knoten, Sitzung = Pfad,
+Ablauf, Rolle, **einmal** (gesehene IDs bis zum Ablauf). Je Sitzung ein Betrachter-Ticket und – nur für einen Knoten – ein Host-Ticket. Schlüssel der
+Vermittlung: `DeskServerOptions.TicketPrivateKey` (base64url, 32 Byte roh) oder `TicketKeyFile` (beim ersten Gebrauch erzeugt; unter Unix mit Modus 600);
+ohne beides ein neuer Schlüssel je Start. **Matgate** hält ihn als `desk-ticket.key` im Datenordner. Der Knoten nimmt den öffentlichen Schlüssel aus
+`DeskRelayNodeOptions.PublicKey` oder aus der Heartbeat-Antwort.
+
+**Einstellungen und Optionen:**
+- `DeskSettings.AnonymousConnections` (Standard aus; in `desk-settings.json` als `anonymousConnections` nur, wenn an). Matgate: Verwaltung →
+  Fernwartung „Anonyme Verbindungen“ / „Anonymous connections“.
+- `DeskServerOptions`: `TicketPrivateKey`, `TicketKeyFile`, `TicketLifetime` (60 s), `AnonymousLimit` (15 min), `NodeKeys` (keine = keine Knoten, beide
+  Knotenwege 404), `NodeHealthyFor` (45 s), `NodeReportGrace` (30 s), `SweepInterval` (5 s), `Clock`.
+- **Matgate:** `MATGATE_DESK_NODE_KEYS` (durch Kommas getrennt) → `NodeKeys`.
+- **Knoten** (`DeskRelayNodeOptions`): `Name`, `PublicAddress` (wss-Basis; ohne sie kein Heartbeat), `Coordinator` (https-Basis der Vermittlung),
+  `NodeKey`, `PublicKey` (optional), `Version`, `HeartbeatInterval` (15 s, dazu sofort bei Beginn und Ende einer Sitzung), `ReportTries` (4),
+  `ReportPause` (2 s), `Clock`. Gezählt werden die Bytes beider Richtungen.
+
+**Übersicht und Protokoll:** `DeskActiveSession` + `Session`, `Anonymous`, `Until`, `Node` (Knotensitzungen aus dem Heartbeat, mit Modus);
+`DeskLogEntry` + `Anonymous`, `EndReason` (`closed`, `time_limit`, `admin`, `gone`, …), `Node`, bei anonymen Sitzungen die Adresse. Sitzungen auf der
+Vermittlung protokolliert die Vermittlung, die eines Knotens sein Bericht. Matgate zeigt unter „Laufende Sitzungen“ anonym, „bis HH:mm“, „über
+<Knoten>“ und „Beenden“, im Protokoll anonym mit Adresse und Knoten und ein Ende durch Zeitgrenze oder Administrator in Worten.
+
+**Tests:** `tests/unit/DeskServer.Tests/DeskAnonymousTests.cs` (18: Vermittlung und Knoten als zwei Kestrel-Listener in einem Prozess, der Host roh auf
+dem Draht – Features, alle Ablehnungen, Bremse, Tickets auf Vermittlung und Knoten, ganze Sitzung auf beiden Wegen, Zeitgrenze, Host zuerst bei der
+Zeitgrenze, Beenden, kranker Knoten, Host ohne `relay`, `desk.relayFailed` mit wartendem und später kommendem Betrachter, Knotenschlüssel),
+`tests/unit/Desk.Tests/DeskEndpointTests.Anonymous.cs` (2: Matgates Einstellung, `desk-ticket.key`), `tests/unit/DeskHost.Tests/DeskHandshakeTests.cs`
+(+16) und `DeskHostRelayTests.cs` (5, gegen einen nachgebauten Knoten) und **Ende zu Ende** `DeskHostEndToEndTests.Anonymous.cs` (5): ein echter
+`DeskHost` gegen Matgates echte Vermittlung (`AddMatgateDesk`) und einen echten Knoten (zweiter Listener mit `AddDeskRelayNode`/`MapDeskRelayNode`) –
+anonym über die Vermittlung (Frage mit `Anonymous`, „Anonym“ trotz anderem Namen, 900 s, `until`, Kacheln, Protokoll), über den Knoten (Relay-Bein,
+Heartbeat, laufende Sitzung, Bericht im Protokoll, Host bleibt online), die Zeitgrenze auf beiden Wegen (`screen.ended time_limit`, Host wieder frei) und
+ein Host mit Einladung, der trotzdem nach dem Kennwort fragt.
+
+**Offen nach dem Kern:** ThixDesk/QuickDesk (ANONYME VERBINDUNG und Restzeit aus `DeskRequest.Anonymous/Limit` bzw. `DeskHost.ViewerAnonymous/SessionUntil`,
+Verbinden ohne Anmeldung, „Neu verbinden“, `MasterUrl`); MatDesk (Spalte `AnonymousConnections`, `TicketKeyFile`, `NodeKeys`, Knotenrolle mit
+`AddDeskRelayNode`, Admin-Seite „Knoten“ – `DeskService.Nodes()` gibt es –, Submodul); Matgate hat keine Liste der Knoten selbst (nur deren Sitzungen)
+und keinen automatischen Test des Formulars und von `/admin/desk/close`; ein Knotenschlüssel ist nicht an einen Namen gebunden; stürzt ein Knoten vor
+seinem Bericht ab, wird der Host frei, die Sitzung aber nicht protokolliert; die Schlüsseldatei hat unter Windows die Standardrechte; das `screen.ended`
+mit Grund aus dem Bildschirm-Helfer (Dienst) ist nur gebaut, nicht getestet (der Testmodus führt den Bildschirm im Prozess); angemeldete Sitzungen
+können von Administratoren weiterhin nicht beendet werden.
 
 ---
 
@@ -984,7 +1085,7 @@ Erst den Kern fertig und gemergt, dann die Clients (Lehre aus Schritt 11).
 | Dauerhafter Zugriff aus QuickDesk | **Nur auf Angebot des Supporters in einer laufenden, zugelassenen Sitzung und nur mit dem Ja des Kunden in einem eigenen Dialog (Standard „Ablehnen“)**; danach noch die Rückfrage nach Administratorrechten. QuickDesk bietet es nie von sich aus an. Einmalige Freigabe (10 Minuten, einmal, an Sitzung, PC-Schlüssel und Supporter gebunden); das Gerät gehört dem Supporter; sichtbar für den Kunden (Programmeintrag „Fernwartung durch …“, roter Rahmen). Standard der Server-Einstellung: an (Schritt 11 B). |
 | Geräte je Konto | Einstellung, Standard **25** (1–500), für Matgate und MatDesk gleich (Schritt 11 A). |
 | Favoriten erweitern | Neue Felder (Gruppe, Notiz, Modus, zuletzt verbunden) in **neuen Sammlungen** `computers` und `groups`, **nicht** im Element `favorites` – ältere ThixDesk-Versionen würden unbekannte Felder dort beim Schreiben verlieren (Schritt 11 C). |
-| Anonym verbinden (11.12.2026) | **Ja**, ohne Konto nur mit Desk-ID + Kennwort + Nachfrage, **höchstens 15 Minuten je Verbindung**, danach neu verbinden; beim Empfänger immer „ANONYME VERBINDUNG“ / „ANONYMOUS CONNECTION“; nie zu Geräten, nie mit Einladung (Schritt 13 A). |
+| Anonym verbinden (11.12.2026) | **Ja**, ohne Konto nur mit Desk-ID + Kennwort + Nachfrage, **höchstens 15 Minuten je Verbindung**, danach neu verbinden; beim Empfänger immer „ANONYME VERBINDUNG“ / „ANONYMOUS CONNECTION“; nie zu Geräten; zu jedem QuickDesk-Host, auch einem mit Einladung, aber immer mit Kennwort (12.12.2026, Schritt 13 A und „Kern“). |
 | Hauptserver (11.12.2026) | **desk.matcloud.info**; desk.thixapps.de bleibt als zweite Adresse derselben Instanz (Schritt 13 B). |
 | Weiterleitung (11.12.2026) | Bildschirmdaten über **Knoten** (`server1.desk.matcloud.info`, später mehrere), die Vermittlung desk.matcloud.info vergibt Tickets und sieht alle Verbindungen (Schritt 13 C). |
 

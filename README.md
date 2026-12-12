@@ -292,6 +292,8 @@ needed). [→ Agent documentation](agent/README.md)
 
   **Permanent access from QuickDesk, devices per account, the administrator's overview** (step 11 of the plan): in a running, accepted QuickDesk session the supporter can *offer permanent access*; the person at the machine decides in a dialog of its own (default *Decline*, nothing happens without their yes), the server then issues a one-time permit (10 minutes, once, bound to the session, the PC's key and the supporter), and the installer - started with administrator rights, so the question of Windows or macOS is the second yes - trades it for a device of the **supporter's** account (origin *quickdesk*, the PC's fixed ID) and installs the agent as a service; the Programs list then says "Matgate Agent - Fernwartung durch <supporter> (<server>)", and a PC that is shared without anybody being asked shows a red frame and a bar while somebody looks. A device that is taken away on the server makes its agent remove itself. *Administration → Remote maintenance* has the setting *Permanent access from QuickDesk* (default on), *Devices per account* (default 25; it was ten) and a list of all devices with their origin and supporter. The features `unattended` and `quickdesk-unattended` of `GET /app/api/desk/info` say what a server does; the library `Mat.Desk.Server` does all of it for Matgate and MatDesk alike (the host program only answers where a device lives and whose it is).
 
+  **Anonymous connections and relay nodes** (step 13 of the plan): when an administrator switches on *Anonymous connections* under *Administration → Remote maintenance* (default off), a viewer without an account reaches a QuickDesk host - QuickDesk or "share this PC", also one that started with an invitation - with its ID and password: `POST /api/desk/anonymous` (ten tries a minute per address, thirty an hour per ID) answers the session, the address of its socket (`…/r/{session}`) and a signed one-time ticket (Ed25519, 60 seconds). Never a device of the unattended access (`403 not_anonymous`), always the password and the question at the machine, which names the viewer "Anonym" and shows ANONYME VERBINDUNG / ANONYMOUS CONNECTION, and at most **15 minutes per connection** from the yes: the host and the server both end the session then (`screen.ended` with `time_limit`); connecting again asks the password and the question again. *Remote maintenance* lists running anonymous sessions with their end and can end them (*Beenden*); the journal names them with the address they came from. The screen of such a session runs on a **relay node** when one is healthy and the host can open a second socket there (a node is a web application with `AddDeskRelayNode`/`MapDeskRelayNode` from `Mat.Desk.Server` that reports to Matgate with one of the keys in `MATGATE_DESK_NODE_KEYS`), otherwise on Matgate itself over the host's attach socket. Signed-in viewers stay on Matgate. `GET /app/api/desk/info` lists `anonymous` while it is allowed and `relay` while a node is healthy.
+
 ### 🔐 Users & operation
 
 - Local users with username, email and password, plus a **first-run setup wizard**. **Single sign-on** with MatIdentity and Microsoft Entra ID, with their groups mapped onto Matgate groups.
@@ -399,6 +401,7 @@ the old RDP encryption or the CredSSP scheme from before 2018.
 | `MAT_FRAME_ANCESTORS` | – | The origins that may show Matgate in a frame (MatOS's window), separated by spaces |
 | `MATGATE_TERMINAL_HOST` | – | The machine of the **Terminal** app, reached over SSH (MatOS sets `host.docker.internal`); without it there is no Terminal |
 | `MATGATE_TERMINAL_PORT` | `22` | Its SSH port |
+| `MATGATE_DESK_NODE_KEYS` | – | The keys of the desk relay nodes that may report to this server, separated by commas; without it every desk session runs on Matgate itself |
 
 ### 🧩 On MatOS
 
@@ -551,7 +554,8 @@ Everything Matgate keeps lives under the data directory (`./data`, mounted at `/
 ├─ app-devices.json         devices of the desktop apps (ThixGate, ThixDesk): only the hash of each token
 ├─ desk-invites.json        invitations for QuickDesk (seven days), who made them
 ├─ desk-devices.json        the fixed Desk ID of each installed agent
-├─ desk-settings.json       QuickDesk on / off / only with an invitation, the name apps show
+├─ desk-settings.json       QuickDesk on / off / only with an invitation, the name apps show, anonymous connections
+├─ desk-ticket.key          the key the tickets of anonymous desk sessions are signed with (made when first needed)
 ├─ quickdesk/               the QuickDesk programs of the release, checked and kept (one per system)
 ├─ desk-log.json            the last 500 desk sessions (who, which machine, when, the answer at the machine)
 ├─ guacamole.properties     generated Guacamole config
@@ -643,7 +647,7 @@ connection, on a **folder** or on **all connections**.
 | SSH | in-process with SSH.NET, shown in xterm.js |
 | Guacamole | Matgate mints short-lived, encrypted auth tokens per launch |
 | Files | in-process **SFTP** (SSH.NET), **FTP** (FluentFTP), **SMB** (SMBLibrary) |
-| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Mat.Desk.Server (the server side as a library for Matgate and MatDesk: DeskRegistry ids and invitations, DeskService, DeskRelay the handshake between viewer and host, AppDeviceStore the tokens of apps, QuickDeskFiles the QuickDesk program renamed, the throttles, AgentLink the connection of a host, `MapDeskApi` the ways), Services/DeskJsonStore + MatgateDesk (Matgate's files, users and rights for it), Web/EndpointMapping.Desk.cs (Matgate's pages and settings form) |
+| Desk-API | Mat.Remote.Contracts/Desk (the shared types), Mat.Desk.Server (the server side as a library for Matgate and MatDesk: DeskRegistry ids and invitations, DeskService, DeskRelay the handshake between viewer and host, AppDeviceStore the tokens of apps, QuickDeskFiles the QuickDesk program renamed, the throttles, AgentLink the connection of a host, DeskAnonymous the anonymous viewers, Nodes/ the tickets, the coordinator's node registry and the relay node, `MapDeskApi` the ways), Services/DeskJsonStore + MatgateDesk (Matgate's files, users and rights for it), Web/EndpointMapping.Desk.cs (Matgate's pages and settings form) |
 | Agent | one Avalonia program for Windows, Linux and macOS ([details](agent/README.md)) |
 | Browser farm | a small Python control API over a pool of `Xvfb + x11vnc + browser` slots, no Docker socket |
 | Storage | JSON files; passwords encrypted with AES-GCM |
