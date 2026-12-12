@@ -989,6 +989,11 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
 - Ein Host ohne Host-Feature `relay` – oder kein gesunder Knoten – bekommt die anonyme Sitzung über seinen Attach-Socket: die Vermittlung bedient
   dann `/r/{session}` selbst (gleiche Adressform, gleiches Ticket, Knotenname im Ticket `-`). Ein Host ohne Host-Feature `anonymous` bekommt
   keinen anonymen Betrachter (403 `host_too_old`).
+- **Anonym nur, wo das Programm es zeigt:** Mat.Agent nennt das Host-Feature `anonymous` erst, wenn das Programm `DeskHostOptions.AllowAnonymous`
+  setzt (Standard **aus**) – und das tut es erst, wenn sein Fenster `DeskRequest.Anonymous` („ANONYME VERBINDUNG“), `DeskHost.ViewerAnonymous` und den
+  Countdown zu `DeskHost.SessionUntil` zeigt. Ein QuickDesk, das nur das Submodul nachzieht, bekommt so keine anonymen Betrachter ohne Kennzeichnung.
+  Kommt trotzdem ein `desk.hello { anonymous: true }` an einen solchen Host (ein Server oder Knoten, der sich nicht daran hält), lehnt er ab
+  (`desk.denied { reason: "declined" }`) und fragt niemanden. `matgate-agent desk` (die Konsole) setzt es (sie schreibt „ANONYMOUS CONNECTION“).
 - Eine anonyme Sitzung „beweist“ keine PC-ID (sonst könnte jemand mit einem selbst angemeldeten Host gefälschte PC-ID-Einträge vor dem Verfall schützen).
 - `desk.offerPermanent` eines anonymen Betrachters: `desk.permanent { state: "refused", reason: "not_allowed" }`, nicht protokolliert; der Host
   verwirft es für eine anonyme Sitzung ebenfalls (niemand wird gefragt).
@@ -1006,7 +1011,8 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
 
 **Rahmen:**
 - **Host-Features** im Agent-`hello` (`deskFeatures`): `anonymous` (liest `desk.hello.anonymous/limit`, zeigt „ANONYME VERBINDUNG“, beendet selbst nach der
-  Grenze) und `relay` (öffnet auf `desk.relay` ein Relay-Bein). Mat.Agent 0.8.0 nennt `viewmode`, `anonymous`, `relay`, `permanent`.
+  Grenze) und `relay` (öffnet auf `desk.relay` ein Relay-Bein). Mat.Agent 0.8.0 nennt immer `viewmode` und `relay`, `anonymous` nur mit
+  `DeskHostOptions.AllowAnonymous` (siehe oben), `permanent` nur mit beiden Rückrufen von Schritt 11 B.
 - **`desk.hello`** (Server/Knoten → Host): `viewer: "Anonym"`, `inviteOwner: false`, `anonymous: true`, `limit: 900`. Der Host nimmt die Grenze als
   1–900 s (fehlt, 0, negativ oder keine Zahl = 900); ohne `anonymous` übergeht er `limit` (unbegrenzt wie bisher).
 - **`desk.accepted { until }`**: der Host setzt `until` = Zeitpunkt seines Ja + Grenze und beendet die Sitzung selbst, wenn seine Uhr so weit ist
@@ -1025,7 +1031,9 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
   nächsten Heartbeat-Antwort `close` (höchstens ein Heartbeat-Abstand, 15 s), der Knoten beendet mit `screen.ended { reason: "admin" }`, schickt dem Host
   über das Bein `screen.close` + `desk.bye` und meldet `admin`.
 - **`desk.relayFailed { session, reason }`** (Host → Vermittlung): `bad_order` (Auftrag nicht zu befolgen), `unreachable`, `refused` (401/403 des Knotens).
-  Die Vermittlung hört es auf jedem Attach-Socket des Hosts (auch auf einem, der den des Auftrags inzwischen ersetzt hat), gibt den Host frei und schickt dem Knoten mit der nächsten Heartbeat-Antwort `close`; ein wartender Betrachter bekommt
+  Der Host schickt es auf dem Attach-Socket, den er **in dem Moment** hat – nicht auf dem des Auftrags, der während der bis zu 15 s zum Knoten
+  abgebrochen sein kann (wackelt das Netz, ist das oft auch der Grund, warum der Knoten nicht erreichbar war); zwischen zwei Attach-Sockets wartet er
+  bis zu 15 s auf den nächsten. Die Vermittlung hört es auf jedem Attach-Socket des Hosts (auch auf einem, der den des Auftrags inzwischen ersetzt hat), gibt den Host frei und schickt dem Knoten mit der nächsten Heartbeat-Antwort `close`; ein wartender Betrachter bekommt
   `desk.denied { reason: "gone" }` (spätestens nach einem Heartbeat-Abstand, 15 s), einer, der erst danach kommt, sofort.
 
 **Tickets:** Ed25519 (`BouncyCastle.Cryptography` 2.7.0). Text = base64url(JSON des `DeskTicket`) + `.` + base64url(Signatur), höchstens 4096 Zeichen
@@ -1063,14 +1071,18 @@ Vermittlung protokolliert die Vermittlung, die eines Knotens sein Bericht. Matga
 dem Draht – Features, alle Ablehnungen, Bremse, Tickets auf Vermittlung und Knoten, ganze Sitzung auf beiden Wegen, Zeitgrenze, Host zuerst bei der
 Zeitgrenze, Beenden mit einem Host, der auf `desk.bye` wie der echte endet, kranker Knoten, Host ohne `relay`, `desk.relayFailed` mit wartendem und später kommendem Betrachter, Knotenschlüssel an Namen gebunden) und `DeskAnonymousTests.Ends.cs` (falsche Query und kein WebSocket auf `/r/{session}`, genommenes Ticket ohne Relay, ein Betrachter, der nicht mehr liest – Zeitgrenze, Beenden, zu weit zurück, auf Vermittlung und Knoten –, was die Tickets verraten, `close` mit wartender Seite, `desk.relayFailed` nach neuem Attach-Socket, Bremse),
 `tests/unit/Desk.Tests/DeskEndpointTests.Anonymous.cs` (2: Matgates Einstellung, `desk-ticket.key`), `tests/unit/DeskHost.Tests/DeskHandshakeTests.cs`
-(+16) und `DeskHostRelayTests.cs` (5, gegen einen nachgebauten Knoten) und **Ende zu Ende** `DeskHostEndToEndTests.Anonymous.cs` (6): ein echter
+(+17, darunter ein Host ohne `AllowAnonymous`: kein Feature, `declined` ohne Frage) und `DeskHostRelayTests.cs` (7, gegen einen nachgebauten Knoten,
+darunter `desk.relayFailed` auf dem neuen Attach-Socket, wenn dieser während des Verbindens zum Knoten neu aufgebaut wurde, und ein Host ohne
+`AllowAnonymous` auf Attach-Socket und Bein) und **Ende zu Ende** `DeskHostEndToEndTests.Anonymous.cs` (8): ein echter
 `DeskHost` gegen Matgates echte Vermittlung (`AddMatgateDesk`) und einen echten Knoten (zweiter Listener mit `AddDeskRelayNode`/`MapDeskRelayNode`) –
 anonym über die Vermittlung (Frage mit `Anonymous`, „Anonym“ trotz anderem Namen, 900 s, `until`, Kacheln, Protokoll), über den Knoten (Relay-Bein,
 Heartbeat, laufende Sitzung, Bericht im Protokoll, Host bleibt online), die Zeitgrenze auf beiden Wegen (`screen.ended time_limit`, Host wieder frei) und
-ein Host mit Einladung, der trotzdem nach dem Kennwort fragt, und „Beenden“ einer Sitzung auf dem Knoten mit dem echten Host (`admin` beim Betrachter und im Protokoll).
+ein Host mit Einladung, der trotzdem nach dem Kennwort fragt, „Beenden“ einer Sitzung auf dem Knoten mit dem echten Host (`admin` beim Betrachter und im Protokoll),
+ein Host ohne `AllowAnonymous` (403 `host_too_old`, Host bleibt frei) und ein Host, dessen Attach-Socket abbricht, während er einen stummen Knoten
+versucht: Matgate hört `desk.relayFailed` auf dem neuen Socket, der Host ist sofort wieder frei.
 
 **Offen nach dem Kern:** ThixDesk/QuickDesk (ANONYME VERBINDUNG und Restzeit aus `DeskRequest.Anonymous/Limit` bzw. `DeskHost.ViewerAnonymous/SessionUntil`,
-Verbinden ohne Anmeldung, „Neu verbinden“, `MasterUrl`); MatDesk (Spalte `AnonymousConnections`, `TicketKeyFile`, `NodeKeys`, Knotenrolle mit
+erst dann `DeskHostOptions.AllowAnonymous = true`; Verbinden ohne Anmeldung, „Neu verbinden“, `MasterUrl`); MatDesk (Spalte `AnonymousConnections`, `TicketKeyFile`, `NodeKeys`, Knotenrolle mit
 `AddDeskRelayNode`, Admin-Seite „Knoten“ – `DeskService.Nodes()` gibt es –, Submodul); Matgate hat keine Liste der Knoten selbst (nur deren Sitzungen)
 und keinen automatischen Test des Formulars und von `/admin/desk/close`; stürzt ein Knoten vor
 seinem Bericht ab, wird der Host frei, die Sitzung aber nicht protokolliert; die Schlüsseldatei hat unter Windows die Standardrechte; das `screen.ended`
