@@ -43,4 +43,34 @@ public sealed class DeskServerOptions
 
     // Step 11 B: how long the person at a PC has to answer the question "permanent access?" before it closes (DeskApi.PermanentAnswerTime). Tests make it short.
     public TimeSpan PermanentAnswerTime { get; set; } = DeskApi.PermanentAnswerTime;
+
+    // ---- step 13: anonymous viewers and relay nodes (docs/thixdesk-plan.md) ----
+
+    // The key the tickets of sessions are signed with (Ed25519, the raw 32 bytes in base64url). Unset: the one in TicketKeyFile, which is made the first time it is needed.
+    public string? TicketPrivateKey { get; set; }
+
+    // Where the key is kept when TicketPrivateKey is not set (Matgate: desk-ticket.key in its data folder). Unset as well: a new key for every start (the tickets live a minute,
+    // and a node takes the public key from its heartbeat - nothing is lost but the sessions that are being opened at that moment).
+    public string? TicketKeyFile { get; set; }
+
+    // How long a ticket may wait to be used (DeskApi.TicketLifetime).
+    public TimeSpan TicketLifetime { get; set; } = DeskApi.TicketLifetime;
+
+    // How long an anonymous session may run from desk.accepted (DeskApi.AnonymousLimit). Read for every session: tests make it short.
+    public TimeSpan AnonymousLimit { get; set; } = DeskApi.AnonymousLimit;
+
+    // The keys relay nodes say who they are with ("Authorization: Bearer" of NodeHeartbeatPath / NodeReportPath). None: this server has no nodes (the two ways answer 404).
+    public IList<string> NodeKeys { get; set; } = [];
+
+    // A node is healthy while its last heartbeat is younger than this (DeskApi.NodeHealthyFor); only a healthy node is given sessions.
+    public TimeSpan NodeHealthyFor { get; set; } = DeskApi.NodeHealthyFor;
+
+    // How long after its tickets ran out a session handed to a node is held for the host before it counts as never opened (the node lists a session at its next heartbeat).
+    public TimeSpan NodeReportGrace { get; set; } = DeskApi.NodeHeartbeatInterval * 2;
+
+    // How often the held sessions are looked through (DeskNodeSweep).
+    public TimeSpan SweepInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    // The clock of tickets, nodes and held sessions. Tests set it.
+    public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
 }

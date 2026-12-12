@@ -36,6 +36,10 @@ public sealed class DeskSettings
     // Step 11 B: "Dauerhafter Zugriff aus QuickDesk" - a supporter may offer it in a running QuickDesk session (feature "quickdesk-unattended"). A file from before says nothing: on.
     public bool QuickDeskUnattended { get; set; } = true;
 
+    // Step 13: "Anonyme Verbindungen" - a viewer without an account may connect to a QuickDesk host with its id and password (feature "anonymous", at most DeskApi.AnonymousLimit a connection).
+    // Off unless the administrator switches it on; a file from before says nothing: off.
+    public bool AnonymousConnections { get; set; }
+
     public static int NormalizeMaxDevices(int value) => value < 1 ? DeskApi.DefaultMaxDevicesPerAccount : Math.Min(value, DeskApi.MaxDevicesPerAccountLimit);
 
     public static string NormalizeMode(string? mode) =>
@@ -87,6 +91,18 @@ public sealed class DeskLogEntry
     // Step 11: more about a line of a device or of permanent access - the device's origin ("thixdesk", "quickdesk") for "Desk device ..." lines. Not written when empty.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; set; }
+
+    // Step 13: the viewer had no account (UserName is then DeskApi.AnonymousViewer and Address is set). Not written when false.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Anonymous { get; set; }
+
+    // Step 13: how the session ended ("closed", "time_limit", "admin", "gone", ...) - written for anonymous sessions and those of a relay node, else not at all.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndReason { get; set; }
+
+    // Step 13: the relay node the session ran on (its name); null for a session on this server.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Node { get; set; }
 }
 
 // The fixed Desk-ID of a PC (step 10), as the server keeps it: only the hash of the PC's key (PcKey.Hash), never the key. "LastUsed": the last time a host of this PC registered or
@@ -139,9 +155,23 @@ public sealed class DeskActiveSession
 
     // Control was granted during a session that began in "view".
     public bool ControlGranted { get; internal set; }
+
+    // Step 13: the session's id (an administrator ends a session by it: DeskNodes.Close); null for one begun without it.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Session { get; internal set; }
+
+    // Step 13: the viewer has no account; the session ends at Until (null: no limit, or not accepted yet); Node: the relay node it runs on (null: this server).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Anonymous { get; internal set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? Until { get; internal set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Node { get; internal set; }
 }
 
-// The JSON form of DeskSettings (see there): quickDesk and displayName always, maxDevicesPerAccount and quickDeskUnattended when they differ from the defaults. Unknown names are skipped.
+// The JSON form of DeskSettings (see there): quickDesk and displayName always, maxDevicesPerAccount, quickDeskUnattended and anonymousConnections (step 13) when they differ from the defaults. Unknown names are skipped.
 internal sealed class DeskSettingsJson : System.Text.Json.Serialization.JsonConverter<DeskSettings>
 {
     public override DeskSettings Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
@@ -170,6 +200,9 @@ internal sealed class DeskSettingsJson : System.Text.Json.Serialization.JsonConv
                 case "quickdeskunattended" when reader.TokenType is System.Text.Json.JsonTokenType.True or System.Text.Json.JsonTokenType.False:
                     settings.QuickDeskUnattended = reader.GetBoolean();
                     break;
+                case "anonymousconnections" when reader.TokenType is System.Text.Json.JsonTokenType.True or System.Text.Json.JsonTokenType.False:
+                    settings.AnonymousConnections = reader.GetBoolean();
+                    break;
                 default:
                     reader.Skip();
                     break;
@@ -192,6 +225,11 @@ internal sealed class DeskSettingsJson : System.Text.Json.Serialization.JsonConv
         if (!value.QuickDeskUnattended)
         {
             writer.WriteBoolean("quickDeskUnattended", false);
+        }
+
+        if (value.AnonymousConnections)
+        {
+            writer.WriteBoolean("anonymousConnections", true);
         }
 
         writer.WriteEndObject();
