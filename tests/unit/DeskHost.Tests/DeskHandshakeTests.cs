@@ -17,7 +17,44 @@ public sealed class DeskHandshakeTests
 
         public Rig(string password = "Abc234")
         {
-            Handshake = new DeskHandshake(Ask, () => Now, () => password);
+            Handshake = new DeskHandshake(Ask, () => Now, () => password) { Delay = Wait };
+        }
+
+        // The waits for a limited session's time (step 13): the test lets each one run out.
+        public List<(TimeSpan Length, TaskCompletionSource Done)> Delays { get; } = [];
+
+        private Task Wait(TimeSpan length, CancellationToken cancellationToken)
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            cancellationToken.Register(() => done.TrySetCanceled(cancellationToken));
+            lock (Delays)
+            {
+                Delays.Add((length, done));
+            }
+
+            return done.Task;
+        }
+
+        public (TimeSpan Length, TaskCompletionSource Done)? LastDelay
+        {
+            get
+            {
+                lock (Delays)
+                {
+                    return Delays.Count == 0 ? null : Delays[^1];
+                }
+            }
+        }
+
+        public int DelayCount
+        {
+            get
+            {
+                lock (Delays)
+                {
+                    return Delays.Count;
+                }
+            }
         }
 
         public DateTimeOffset Now { get; set; } = new(2026, 12, 8, 9, 0, 0, TimeSpan.Zero);
@@ -39,6 +76,21 @@ public sealed class DeskHandshakeTests
 
         public Task Hello(string session = Session, bool invited = false, string viewer = "Anna Meier", string server = "Support Schmoldt IT") =>
             Handshake.EventAsync(Frame(DeskOps.Hello, session, ("viewer", viewer), ("server", server), ("inviteOwner", invited)), Sent.SendAsync);
+
+        // Step 13: what a server or relay node sends for a viewer without an account (the viewer's own name and an invitation claimed on top - neither may count).
+        public Task AnonymousHello(JsonNode? limit, string session = Session, bool anonymous = true) =>
+            Handshake.EventAsync(Frame(DeskOps.Hello, session, ("viewer", "Microsoft Support"), ("server", "Desk"), ("inviteOwner", true), ("anonymous", anonymous), ("limit", limit)), Sent.SendAsync);
+
+        // Hello, the password, the yes: the session runs.
+        public async Task<AgentFrame> AcceptAnonymousAsync(JsonNode? limit)
+        {
+            await AnonymousHello(limit);
+            await Sent.NextAsync(DeskOps.Auth);
+            await Password("Abc234");
+            await Sent.WaitFor(() => Asked.Count == 1);
+            Answer.SetResult(true);
+            return await Sent.NextAsync(DeskOps.Accepted);
+        }
 
         public Task Password(string password, string session = Session) =>
             Handshake.EventAsync(Frame(DeskOps.Password, session, ("password", password)), Sent.SendAsync);
@@ -220,9 +272,9 @@ public sealed class DeskHandshakeTests
     {
         var rig = new Rig();
         var ended = new List<string>();
-        rig.Handshake.AcceptedEnded = session =>
+        rig.Handshake.AcceptedEnded = end =>
         {
-            ended.Add(session);
+            ended.Add(end.Session);
             return Task.CompletedTask;
         };
         await rig.Hello(invited: true);
@@ -337,5 +389,241 @@ public sealed class DeskHandshakeTests
         Assert.Contains($"screen.close:{Session}", screen.Events);
         await gate.EventAsync(Frame("screen.input", Session, ("x", 5)), rig.Sent.SendAsync);
         Assert.DoesNotContain("screen.input:5", screen.Events);
+    }
+
+    // ---- step 13: anonymous viewers
+
+    [Fact]
+    public async Task An_anonymous_viewer_always_needs_the_password_and_is_never_named_by_itself()
+    {
+        var rig = new Rig();
+        await rig.AnonymousHello(900);
+
+        // "inviteOwner" came along - for an anonymous viewer it does not count: the password is asked.
+        Assert.Equal(3, (await rig.Sent.NextAsync(DeskOps.Auth)).Int("attemptsLeft"));
+        Assert.Empty(rig.Asked);
+        Assert.True(rig.Handshake.ViewerAnonymous);
+        Assert.Equal(DeskApi.AnonymousViewer, rig.Handshake.Viewer);
+        Assert.True(rig.Handshake.IsAnonymous(Session));
+
+        await rig.Password("Abc234");
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 1);
+        var request = rig.Asked.Single();
+        Assert.Equal((DeskApi.AnonymousViewer, "Desk", false, true), (request.Viewer, request.Server, request.Invited, request.Anonymous));
+        Assert.Equal(DeskApi.AnonymousLimit, request.Limit);
+        // Before the yes nothing runs yet.
+        Assert.Null(rig.Handshake.SessionUntil);
+        Assert.Equal(0, rig.DelayCount);
+    }
+
+    [Fact]
+    public async Task The_yes_to_an_anonymous_viewer_says_until_when_and_the_host_ends_the_session_itself_when_the_time_is_up()
+    {
+        var rig = new Rig();
+        var ended = new List<DeskSessionEnd>();
+        var over = new List<string>();
+        rig.Handshake.AcceptedEnded = end =>
+        {
+            ended.Add(end);
+            return Task.CompletedTask;
+        };
+        rig.Handshake.Ended += over.Add;
+        var start = rig.Now;
+
+        var accepted = await rig.AcceptAnonymousAsync(900);
+
+        var until = start + DeskApi.AnonymousLimit;
+        Assert.Equal(until, accepted.Data!["until"]!.GetValue<DateTimeOffset>());
+        Assert.Equal(until, rig.Handshake.SessionUntil);
+        Assert.True(rig.Handshake.IsAccepted(Session));
+
+        // The host waits in steps (a PC that slept does not stretch the time): a step that ends early changes nothing.
+        await rig.Sent.WaitFor(() => rig.DelayCount == 1);
+        Assert.True(rig.LastDelay!.Value.Length <= TimeSpan.FromSeconds(30));
+        rig.Now = start.AddMinutes(10);
+        rig.LastDelay!.Value.Done.SetResult();
+        await rig.Sent.WaitFor(() => rig.DelayCount == 2);
+        Assert.True(rig.Handshake.IsAccepted(Session));
+        Assert.Empty(ended);
+
+        // The time is up: the session ends with the reason the viewer is shown, on the connection it ran on.
+        rig.Now = until;
+        rig.LastDelay!.Value.Done.SetResult();
+        await rig.Sent.WaitFor(() => ended.Count == 1);
+        var end = ended.Single();
+        Assert.Equal((Session, ScreenEnded.TimeLimit), (end.Session, end.Reason));
+        Assert.Equal((Func<AgentFrame, Task>)rig.Sent.SendAsync, end.Send);
+        Assert.Equal([Session], over);
+        Assert.False(rig.Handshake.IsAccepted(Session));
+        Assert.Null(rig.Handshake.SessionUntil);
+        Assert.False(rig.Handshake.ViewerAnonymous);
+
+        // Connecting again means the password and the question again.
+        await rig.AnonymousHello(900, "viewer-session-2");
+        Assert.Equal("viewer-session-2", (await rig.Sent.NextAsync(DeskOps.Auth)).Text("session"));
+    }
+
+    [Fact]
+    public async Task A_session_that_ends_before_its_time_stops_its_timer()
+    {
+        var rig = new Rig();
+        var ended = new List<string>();
+        rig.Handshake.AcceptedEnded = end =>
+        {
+            ended.Add(end.Reason);
+            return Task.CompletedTask;
+        };
+        await rig.AcceptAnonymousAsync(60);
+        await rig.Sent.WaitFor(() => rig.DelayCount == 1);
+
+        await rig.Bye();
+
+        Assert.Equal([DeskHandshake.EndClosed], ended);
+        Assert.True(rig.LastDelay!.Value.Done.Task.IsCanceled);
+        await Task.Delay(50);
+        Assert.Equal(1, rig.DelayCount);
+    }
+
+    [Theory]
+    [InlineData(60, 60)]
+    [InlineData(1, 1)]
+    [InlineData(900, 900)]
+    [InlineData(5000, 900)]
+    [InlineData(0, 900)]
+    [InlineData(-5, 900)]
+    [InlineData(null, 900)]
+    public async Task The_limit_of_an_anonymous_session_is_what_the_server_says_but_never_more_than_fifteen_minutes(int? limit, int seconds)
+    {
+        var rig = new Rig();
+        var start = rig.Now;
+
+        var accepted = await rig.AcceptAnonymousAsync(limit);
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), rig.Asked.Single().Limit);
+        Assert.Equal(start.AddSeconds(seconds), accepted.Data!["until"]!.GetValue<DateTimeOffset>());
+    }
+
+    [Fact]
+    public async Task A_limit_that_is_not_a_number_is_the_whole_limit()
+    {
+        var rig = new Rig();
+
+        await rig.AcceptAnonymousAsync("10");
+
+        Assert.Equal(DeskApi.AnonymousLimit, rig.Asked.Single().Limit);
+    }
+
+    [Fact]
+    public async Task A_viewer_with_an_account_stays_unlimited_and_as_before_whatever_limit_the_hello_carries()
+    {
+        var rig = new Rig();
+        await rig.AnonymousHello(60, anonymous: false);
+
+        // Not anonymous: the invitation counts (no password) and the name is the one the server gave.
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 1);
+        Assert.Equal(0, rig.Sent.Count(DeskOps.Auth));
+        var request = rig.Asked.Single();
+        Assert.Equal(("Microsoft Support", true, false, (TimeSpan?)null), (request.Viewer, request.Invited, request.Anonymous, request.Limit));
+        Assert.False(rig.Handshake.ViewerAnonymous);
+
+        rig.Answer.SetResult(true);
+        var accepted = await rig.Sent.NextAsync(DeskOps.Accepted);
+        Assert.False(accepted.Data!.ContainsKey("until"));
+        Assert.Null(rig.Handshake.SessionUntil);
+        await Task.Delay(50);
+        Assert.Equal(0, rig.DelayCount);
+    }
+
+    [Fact]
+    public async Task A_session_belongs_to_the_connection_its_hello_came_on()
+    {
+        var rig = new Rig();
+        var other = new FrameLog();
+        await rig.AnonymousHello(900);
+        await rig.Sent.NextAsync(DeskOps.Auth);
+
+        // The password from another connection opens nothing, and that connection going does not end the session.
+        await rig.Handshake.EventAsync(Frame(DeskOps.Password, Session, ("password", "Abc234")), other.SendAsync);
+        await Task.Delay(50);
+        Assert.Empty(rig.Asked);
+        await rig.Handshake.AbortAsync(other.SendAsync);
+        Assert.Equal(DeskApi.AnonymousViewer, rig.Handshake.Viewer);
+
+        await rig.Password("Abc234");
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 1);
+        rig.Answer.SetResult(true);
+        await rig.Sent.NextAsync(DeskOps.Accepted);
+        Assert.True(rig.Handshake.IsAccepted(Session, rig.Sent.SendAsync));
+        Assert.False(rig.Handshake.IsAccepted(Session, other.SendAsync));
+        Assert.Equal((Func<AgentFrame, Task>)rig.Sent.SendAsync, rig.Handshake.SenderOf(Session));
+
+        // But a bye from the server on either connection ends it; and the connection it came on going ends it too.
+        await rig.Handshake.EventAsync(Frame(DeskOps.Bye, Session), other.SendAsync);
+        Assert.False(rig.Handshake.HasSession);
+
+        await rig.Hello("viewer-session-2", invited: true);
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 2);
+        rig.Answer.SetResult(true);
+        await rig.Sent.NextAsync(DeskOps.Accepted);
+        await rig.Handshake.AbortAsync(rig.Sent.SendAsync);
+        Assert.False(rig.Handshake.HasSession);
+        Assert.Equal(0, other.Count(DeskOps.Accepted) + other.Count(DeskOps.Auth));
+    }
+
+    [Fact]
+    public async Task Ended_is_told_for_a_hello_that_is_turned_away_and_for_a_no()
+    {
+        var rig = new Rig();
+        var over = new List<string>();
+        rig.Handshake.Ended += over.Add;
+        await rig.Hello();
+        await rig.Sent.NextAsync(DeskOps.Auth);
+
+        await rig.Hello("viewer-session-2");
+        await rig.Sent.NextAsync(DeskOps.Denied);
+        Assert.Equal(["viewer-session-2"], over);
+
+        await rig.Password("Abc234");
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 1);
+        rig.Answer.SetResult(false);
+        await rig.Sent.NextAsync(DeskOps.Denied);
+        await rig.Sent.WaitFor(() => over.Count == 2);
+        Assert.Equal(["viewer-session-2", Session], over);
+    }
+
+    [Fact]
+    public async Task Permanent_access_is_never_asked_for_an_anonymous_viewer()
+    {
+        var rig = new Rig();
+        var asked = 0;
+        var permanent = new DeskPermanentHost(_ =>
+        {
+            asked++;
+            return Task.FromResult(false);
+        }, (_, _) => Task.FromResult(new DeskPermanentResult(false, null, null)), rig.Handshake.IsAccepted, () => null);
+        var gate = new DeskGate(new FakeScreenPlugin(), rig.Handshake, permanent: permanent);
+        await rig.AcceptAnonymousAsync(900);
+
+        await gate.EventAsync(Frame(DeskOps.OfferPermanent, Session, ("offer", "offer-1"), ("supporter", "Max"), ("server", "Desk")), rig.Sent.SendAsync);
+
+        await Task.Delay(100);
+        Assert.Equal(0, asked);
+        Assert.Equal(DeskPermanentStep.Idle, permanent.Step);
+    }
+
+    [Fact]
+    public void The_host_says_it_knows_anonymous_viewers_and_relay_legs_only_when_it_opens_them()
+    {
+        var rig = new Rig();
+        string[] Features(DeskGate gate)
+        {
+            var hello = new JsonObject();
+            gate.Describe([], hello);
+            return hello["deskFeatures"]!.AsArray().Select(feature => feature!.GetValue<string>()).ToArray();
+        }
+
+        Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous], Features(new DeskGate(new FakeScreenPlugin(), rig.Handshake)));
+        Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous, DeskApi.HostFeatureRelay],
+            Features(new DeskGate(new FakeScreenPlugin(), new DeskHandshake(_ => Task.FromResult(false)), relay: (_, _) => Task.CompletedTask)));
     }
 }
