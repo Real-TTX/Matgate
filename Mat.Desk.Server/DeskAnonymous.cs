@@ -52,7 +52,8 @@ public sealed class DeskAnonymous(
     public async Task<Result> RequestAsync(AnonymousRequest? request, string address, Uri publicAddress)
     {
         var id = DeskApi.ParseId(request?.DeskId);
-        if (!limiter.TryAcquire(DeskRegistry.AddressGroup(address), id))
+        // The id of a host that is online always finds room in the id throttle (made-up ids can fill it, but must not lock out the real ones); it counts all the same.
+        if (!limiter.TryAcquire(DeskRegistry.AddressGroup(address), id, online: known => registry.Find(known) is { IsConnected: true }))
         {
             return new Result(Outcome.TooMany);
         }

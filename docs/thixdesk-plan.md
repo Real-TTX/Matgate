@@ -1060,7 +1060,8 @@ ohne beides ein neuer Schlüssel je Start. **Matgate** hält ihn als `desk-ticke
   `CloseGrace` (3 s), danach wird der Socket abgebrochen – ein Betrachter, der nicht mehr liest, hält weder die Sitzung noch den Host. Auf dem Knoten bricht
   `close` einen laufenden Relay nach vier `CloseGrace` ab, falls sein Ende bis dahin nicht kam; eine Sitzung, die der Knoten beendet hat, während eine
   Seite wartete, merkt er sich, sodass die später kommende Seite sofort geht. Die Bremse hält höchstens 50 000 Schlüssel (ein neuer wird bei voller
-  Tabelle abgelehnt) und sucht ruhige Schlüssel höchstens alle 10 s oder wenn sich ihre Zahl verdoppelt hat.
+  Tabelle abgelehnt – nur nicht die Desk-ID eines Hosts, der online ist: erfundene IDs füllen die Tabelle, sperren aber keinen echten Host aus; sie zählt
+  trotzdem) und sucht ruhige Schlüssel höchstens alle 10 s oder wenn sich ihre Zahl verdoppelt hat.
 
 **Übersicht und Protokoll:** `DeskActiveSession` + `Session`, `Anonymous`, `Until`, `Node` (Knotensitzungen aus dem Heartbeat, mit Modus);
 `DeskLogEntry` + `Anonymous`, `EndReason` (`closed`, `time_limit`, `admin`, `gone`, …), `Node`, bei anonymen Sitzungen die Adresse. Sitzungen auf der

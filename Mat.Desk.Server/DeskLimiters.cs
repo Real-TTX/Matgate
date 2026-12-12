@@ -6,7 +6,8 @@ namespace Mat.Desk.Server;
 // forgotten when it has gone quiet.
 // The keys are the callers' (step 13: any Desk-ID a stranger sends), so their number is bounded: the quiet ones are dropped now and then - at most every PruneEvery, or when there are
 // twice as many as after the last time (never a scan of all keys for every request) - and at MaxKeys a new key is refused until room is made (rather that than an unbounded table or
-// a key that is not counted).
+// a key that is not counted). A key the caller vouches for (alwaysRoom: the Desk-ID of a host that is online) is never refused for want of room: strangers who fill the table with
+// made-up keys must not lock out the real ones (their number is bounded by the hosts there are).
 public sealed class DeskQuickLimiter
 {
     public const int PerMinute = 10;
@@ -63,7 +64,10 @@ public sealed class DeskQuickLimiter
     internal int Prunes { get; private set; }
 
     // True: this one may go on (and counts).
-    public bool TryAcquire(string address)
+    public bool TryAcquire(string address) => TryAcquire(address, alwaysRoom: false);
+
+    // alwaysRoom: a new key is taken even when the table is full (see the class).
+    public bool TryAcquire(string address, bool alwaysRoom)
     {
         var now = _clock();
         Prune(now);
@@ -71,7 +75,7 @@ public sealed class DeskQuickLimiter
         {
             if (!_recent.TryGetValue(address, out var queue))
             {
-                if (_recent.Count >= _maxKeys)
+                if (_recent.Count >= _maxKeys && !alwaysRoom)
                 {
                     // Full of keys that are all still counting: a new one waits until some have gone quiet.
                     Prune(now, force: true);
@@ -200,14 +204,16 @@ public sealed class DeskAnonymousLimiter
         _byId = new DeskQuickLimiter(clock, PerIdHour, TimeSpan.FromHours(1));
     }
 
-    // True: this one may go on (and counts for the sender; for the id too when there is one).
-    public bool TryAcquire(string addressGroup, string? deskId)
+    // True: this one may go on (and counts for the sender; for the id too when there is one). online: whether the id is that of a host that is online (asked only once the sender
+    // may go on) - such an id always finds room among the ids: a stranger can send made-up ids at the rate of all his addresses, an hour long; they fill the table, but must not
+    // lock out the hosts there are. It counts as any id.
+    public bool TryAcquire(string addressGroup, string? deskId, Func<string, bool>? online = null)
     {
         if (!_byAddress.TryAcquire(addressGroup))
         {
             return false;
         }
 
-        return deskId is null || _byId.TryAcquire(deskId);
+        return deskId is null || _byId.TryAcquire(deskId, alwaysRoom: online?.Invoke(deskId) == true);
     }
 }

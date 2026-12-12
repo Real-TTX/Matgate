@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
 using Matgate.Agent;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Mat.Desk.Server.Tests;
@@ -346,5 +347,35 @@ public sealed partial class DeskAnonymousTests
         now = now.AddMinutes(2);
         Assert.True(limiter.TryAcquire("one-more"));
         Assert.Equal(1, limiter.Keys);
+    }
+    [Fact]
+    public void A_key_the_caller_vouches_for_finds_room_in_a_full_throttle_and_still_counts()
+    {
+        var now = DateTimeOffset.Parse("2026-12-12T10:00:00Z");
+        var limiter = new DeskQuickLimiter(() => now, 2, TimeSpan.FromHours(1), maxKeys: 1500);
+        for (var count = 0; count < 1500; count++)
+        {
+            Assert.True(limiter.TryAcquire("made-up" + count));
+        }
+
+        Assert.False(limiter.TryAcquire("another-made-up"));
+        Assert.True(limiter.TryAcquire("real", alwaysRoom: true));
+        Assert.True(limiter.TryAcquire("real", alwaysRoom: true));
+        Assert.False(limiter.TryAcquire("real", alwaysRoom: true));
+    }
+
+    [Fact]
+    public async Task Made_up_ids_that_fill_the_id_throttle_do_not_lock_out_a_host_that_is_online()
+    {
+        var (deskId, _) = await HostAsync();
+        // A stranger sends made-up ids from many addresses (ten a minute each) until the id throttle is full: its ids all still count for the hour.
+        var limiter = _app.Services.GetRequiredService<DeskAnonymousLimiter>();
+        for (var count = 0; count < DeskQuickLimiter.MaxKeys; count++)
+        {
+            Assert.True(limiter.TryAcquire("fill-" + (count / DeskAnonymousLimiter.PerMinute), (100_000_000 + count).ToString()));
+        }
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await AskAsync("987654321", "10.7.0.1")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await AskAsync(deskId, "10.7.0.2")).StatusCode);
     }
 }
