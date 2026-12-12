@@ -999,9 +999,9 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
 |---|---|
 | `GET /app/api/desk/info` | `features` + `anonymous` (Einstellung an **und** QuickDesk nicht aus), + `relay` (solange ein Knoten gesund ist: letzter Heartbeat jünger als 45 s) |
 | `POST /api/desk/anonymous` (anonym) | `AnonymousRequest { deskId, mode? }` → `AnonymousResponse { session, relay, ticket, expires, limit }`. `session` = `a` + 32 Hex; `relay` = `<Knotenadresse>/r/<session>` oder die eigene Adresse der Vermittlung (`https`→`wss`, `http`→`ws`) + `/r/<session>`; `limit` = 900. Prüfreihenfolge: **Bremse** (10/min je Adressgruppe – IPv4-Adresse bzw. IPv6-/64 –, 30/h je Desk-ID; jeder Versuch zählt) → 429 `too_many_requests`; **Einstellung** → 403 `anonymous_off`; **ID** (verbundener QuickDesk-Host; ein Gerät → 403 `not_anonymous`; sonst 404 `unknown_id`); **Host-Programm** → 403 `host_too_old`; **frei** → 409 `busy`. Abgelehntes wird nicht protokolliert. Ab dem Ticket ist der Host für diesen einen Betrachter reserviert; ein ungenutztes Ticket gibt ihn nach Ablauf wieder frei. |
-| `GET /r/{session}` (WebSocket) | auf dem Knoten und auf der Vermittlung: Ticket als `Authorization: Bearer` oder Query `ticket` (der Browser kann keine Kopfzeilen setzen), dazu die Query des Bildschirms (`picture`, `quality`, `resolution`, `monitor`, `maxWidth`, `fitWidth`, `fitHeight`, `mode`, `selfMark`). Jedes ungültige Ticket: 401 ohne Grund. Auf dem Knoten kommen Host (Rolle `host`) und Betrachter (Rolle `viewer`) an dieselbe Adresse; wer zuerst da ist, wartet bis zum Ablauf des Tickets auf den anderen (sonst `desk.denied { reason: "gone" }` an den Betrachter). |
-| `POST /api/desk/nodes/heartbeat` | Bearer = ein Knotenschlüssel. `NodeHeartbeat { name, address, version, sessions[] }` → `NodeHeartbeatAnswer { close[], publicKey }`; 404 ohne Knotenschlüssel auf dem Server, 401 falscher Schlüssel, 400 kaputter Body; der Name `-` ist gesperrt. Eine Sitzung, die ein Heartbeat nicht mehr nennt, gibt den Host frei. |
-| `POST /api/desk/nodes/report` | `NodeSessionReport` → 204; nur für eine Sitzung, die diesem Knoten gegeben wurde; wird protokolliert und gibt den Host frei. |
+| `GET /r/{session}` (WebSocket) | auf dem Knoten und auf der Vermittlung: Ticket als `Authorization: Bearer` oder Query `ticket` (der Browser kann keine Kopfzeilen setzen), dazu die Query des Bildschirms (`picture`, `quality`, `resolution`, `monitor`, `maxWidth`, `fitWidth`, `fitHeight`, `mode`, `selfMark`). Jedes ungültige Ticket: 401 ohne Grund. Was an der Anfrage selbst nicht stimmt (kein WebSocket, ein unbekanntes `picture`), wird vorher mit 400 abgelehnt – das Ticket bleibt dann ungenutzt; auf der Vermittlung gibt ein Socket, der sein Ticket genommen, aber keinen Relay bekommen hat (Upgrade gescheitert), den Host sofort wieder frei (spätestens beim Ablauf des Tickets). Auf dem Knoten kommen Host (Rolle `host`) und Betrachter (Rolle `viewer`) an dieselbe Adresse; wer zuerst da ist, wartet bis zum Ablauf des Tickets auf den anderen (sonst `desk.denied { reason: "gone" }` an den Betrachter). |
+| `POST /api/desk/nodes/heartbeat` | Bearer = der Schlüssel des Knotens. `NodeHeartbeat { name, address, version, sessions[] }` → `NodeHeartbeatAnswer { close[], publicKey }`; 404 ohne Knotenschlüssel auf dem Server, 401 falscher Schlüssel, 400 kaputter Body, 403 ein `name`, der nicht der des Schlüssels ist; der Name `-` ist gesperrt. Eine Sitzung, die ein Heartbeat nicht mehr nennt, gibt den Host frei. |
+| `POST /api/desk/nodes/report` | `NodeSessionReport` → 204; 403 für einen `name`, der nicht der des Schlüssels ist; nur für eine Sitzung, die diesem Knoten gegeben wurde; wird protokolliert und gibt den Host frei. |
 | Matgate `POST /admin/desk/close` | Formularfeld `session`: „Beenden“ einer anonymen Sitzung oder einer Sitzung auf einem Knoten (`DeskService.CloseSession`). |
 
 **Rahmen:**
@@ -1020,15 +1020,17 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
   **Relay-Bein** – mit `Authorization: Bearer <ticket>`, sagt dort **zuerst sein Agent-`hello`** wie auf `/api/desk/attach` (der Knoten nimmt den
   Socket als `AgentLink`) und bedient dort genau diese eine Sitzung (alle `desk.*`/`screen.*` der Sitzung gehen über das Bein, nichts über den
   Attach-Socket). Das Bein schließt mit dem Ende der Sitzung, oder wenn binnen Ticketdauer + 30 s kein `desk.hello` kam. Fällt der Attach-Socket weg,
-  läuft die Sitzung auf dem Bein weiter; fällt das Bein weg, endet nur seine Sitzung. `desk.bye` gilt von beiden Sockets (so beendet die Vermittlung
-  eine Sitzung auf einem Knoten).
+  läuft die Sitzung auf dem Bein weiter; fällt das Bein weg, endet nur seine Sitzung. `desk.bye` gilt von beiden Sockets. „Beenden“ einer Sitzung auf
+  einem Knoten schickt dem Host **kein** `desk.bye` über den Attach-Socket (er beendete sonst selbst mit „closed“): die Vermittlung gibt dem Knoten mit der
+  nächsten Heartbeat-Antwort `close` (höchstens ein Heartbeat-Abstand, 15 s), der Knoten beendet mit `screen.ended { reason: "admin" }`, schickt dem Host
+  über das Bein `screen.close` + `desk.bye` und meldet `admin`.
 - **`desk.relayFailed { session, reason }`** (Host → Vermittlung): `bad_order` (Auftrag nicht zu befolgen), `unreachable`, `refused` (401/403 des Knotens).
-  Die Vermittlung gibt den Host frei und schickt dem Knoten mit der nächsten Heartbeat-Antwort `close`; ein wartender Betrachter bekommt
+  Die Vermittlung hört es auf jedem Attach-Socket des Hosts (auch auf einem, der den des Auftrags inzwischen ersetzt hat), gibt den Host frei und schickt dem Knoten mit der nächsten Heartbeat-Antwort `close`; ein wartender Betrachter bekommt
   `desk.denied { reason: "gone" }` (spätestens nach einem Heartbeat-Abstand, 15 s), einer, der erst danach kommt, sofort.
 
 **Tickets:** Ed25519 (`BouncyCastle.Cryptography` 2.7.0). Text = base64url(JSON des `DeskTicket`) + `.` + base64url(Signatur), höchstens 4096 Zeichen
 (`DeskTicketText`). Felder: `v`, `id`, `session`, `role` (`host`/`viewer`), `deskId`, `node` (Name des Knotens, `-` = die Vermittlung selbst), `expires`
-(60 s), `hostName`, `hostKind`, `hostViewMode`, `viewer`, `server`, `anonymous`, `limit`, `mode`, `address`. Geprüft: Signatur, Knoten, Sitzung = Pfad,
+(60 s), `hostName` (nur im Host-Ticket: ein anonymer Betrachter erfährt vor dem Kennwort nichts vom PC), `hostKind`, `hostViewMode`, `viewer`, `server`, `anonymous`, `limit`, `mode`, `address` (nur im Betrachter-Ticket: das Host-Ticket geht an den PC; der Knoten nimmt den Namen aus dem einen, die Adresse aus dem anderen, die Vermittlung hält beides für ihr Protokoll). Geprüft: Signatur, Knoten, Sitzung = Pfad,
 Ablauf, Rolle, **einmal** (gesehene IDs bis zum Ablauf). Je Sitzung ein Betrachter-Ticket und – nur für einen Knoten – ein Host-Ticket. Schlüssel der
 Vermittlung: `DeskServerOptions.TicketPrivateKey` (base64url, 32 Byte roh) oder `TicketKeyFile` (beim ersten Gebrauch erzeugt; unter Unix mit Modus 600);
 ohne beides ein neuer Schlüssel je Start. **Matgate** hält ihn als `desk-ticket.key` im Datenordner. Der Knoten nimmt den öffentlichen Schlüssel aus
@@ -1039,30 +1041,38 @@ ohne beides ein neuer Schlüssel je Start. **Matgate** hält ihn als `desk-ticke
   Fernwartung „Anonyme Verbindungen“ / „Anonymous connections“.
 - `DeskServerOptions`: `TicketPrivateKey`, `TicketKeyFile`, `TicketLifetime` (60 s), `AnonymousLimit` (15 min), `NodeKeys` (keine = keine Knoten, beide
   Knotenwege 404), `NodeHealthyFor` (45 s), `NodeReportGrace` (30 s), `SweepInterval` (5 s), `Clock`.
-- **Matgate:** `MATGATE_DESK_NODE_KEYS` (durch Kommas getrennt) → `NodeKeys`.
+- `NodeKeys` sind Paare `name=schlüssel` (`server1=geheim1`): ein Schlüssel spricht nur für seinen Knoten (Heartbeat und Bericht mit einem anderen Namen: 403);
+  ein Eintrag ohne Namen gilt nicht.
+- **Matgate:** `MATGATE_DESK_NODE_KEYS` (Paare `name=schlüssel`, durch Kommas getrennt) → `NodeKeys`.
 - **Knoten** (`DeskRelayNodeOptions`): `Name`, `PublicAddress` (wss-Basis; ohne sie kein Heartbeat), `Coordinator` (https-Basis der Vermittlung),
   `NodeKey`, `PublicKey` (optional), `Version`, `HeartbeatInterval` (15 s, dazu sofort bei Beginn und Ende einer Sitzung), `ReportTries` (4),
   `ReportPause` (2 s), `Clock`. Gezählt werden die Bytes beider Richtungen.
+- **Was keine Sitzung festhalten kann:** die Warteschlange zum Betrachter ist begrenzt (2000 Nachrichten bzw. 32 MB – ein Betrachter, der so weit zurückfällt,
+  wird getrennt; Ton und Mauszeiger weichen wie bisher ab 400); am Ende einer Sitzung (Zeitgrenze, „Beenden“, Host weg) hat das noch Wartende
+  `CloseGrace` (3 s), danach wird der Socket abgebrochen – ein Betrachter, der nicht mehr liest, hält weder die Sitzung noch den Host. Auf dem Knoten bricht
+  `close` einen laufenden Relay nach vier `CloseGrace` ab, falls sein Ende bis dahin nicht kam; eine Sitzung, die der Knoten beendet hat, während eine
+  Seite wartete, merkt er sich, sodass die später kommende Seite sofort geht. Die Bremse hält höchstens 50 000 Schlüssel (ein neuer wird bei voller
+  Tabelle abgelehnt) und sucht ruhige Schlüssel höchstens alle 10 s oder wenn sich ihre Zahl verdoppelt hat.
 
 **Übersicht und Protokoll:** `DeskActiveSession` + `Session`, `Anonymous`, `Until`, `Node` (Knotensitzungen aus dem Heartbeat, mit Modus);
 `DeskLogEntry` + `Anonymous`, `EndReason` (`closed`, `time_limit`, `admin`, `gone`, …), `Node`, bei anonymen Sitzungen die Adresse. Sitzungen auf der
 Vermittlung protokolliert die Vermittlung, die eines Knotens sein Bericht. Matgate zeigt unter „Laufende Sitzungen“ anonym, „bis HH:mm“, „über
 <Knoten>“ und „Beenden“, im Protokoll anonym mit Adresse und Knoten und ein Ende durch Zeitgrenze oder Administrator in Worten.
 
-**Tests:** `tests/unit/DeskServer.Tests/DeskAnonymousTests.cs` (18: Vermittlung und Knoten als zwei Kestrel-Listener in einem Prozess, der Host roh auf
+**Tests:** `tests/unit/DeskServer.Tests/DeskAnonymousTests.cs` (19: Vermittlung und Knoten als zwei Kestrel-Listener in einem Prozess, der Host roh auf
 dem Draht – Features, alle Ablehnungen, Bremse, Tickets auf Vermittlung und Knoten, ganze Sitzung auf beiden Wegen, Zeitgrenze, Host zuerst bei der
-Zeitgrenze, Beenden, kranker Knoten, Host ohne `relay`, `desk.relayFailed` mit wartendem und später kommendem Betrachter, Knotenschlüssel),
+Zeitgrenze, Beenden mit einem Host, der auf `desk.bye` wie der echte endet, kranker Knoten, Host ohne `relay`, `desk.relayFailed` mit wartendem und später kommendem Betrachter, Knotenschlüssel an Namen gebunden) und `DeskAnonymousTests.Ends.cs` (falsche Query und kein WebSocket auf `/r/{session}`, genommenes Ticket ohne Relay, ein Betrachter, der nicht mehr liest – Zeitgrenze, Beenden, zu weit zurück, auf Vermittlung und Knoten –, was die Tickets verraten, `close` mit wartender Seite, `desk.relayFailed` nach neuem Attach-Socket, Bremse),
 `tests/unit/Desk.Tests/DeskEndpointTests.Anonymous.cs` (2: Matgates Einstellung, `desk-ticket.key`), `tests/unit/DeskHost.Tests/DeskHandshakeTests.cs`
-(+16) und `DeskHostRelayTests.cs` (5, gegen einen nachgebauten Knoten) und **Ende zu Ende** `DeskHostEndToEndTests.Anonymous.cs` (5): ein echter
+(+16) und `DeskHostRelayTests.cs` (5, gegen einen nachgebauten Knoten) und **Ende zu Ende** `DeskHostEndToEndTests.Anonymous.cs` (6): ein echter
 `DeskHost` gegen Matgates echte Vermittlung (`AddMatgateDesk`) und einen echten Knoten (zweiter Listener mit `AddDeskRelayNode`/`MapDeskRelayNode`) –
 anonym über die Vermittlung (Frage mit `Anonymous`, „Anonym“ trotz anderem Namen, 900 s, `until`, Kacheln, Protokoll), über den Knoten (Relay-Bein,
 Heartbeat, laufende Sitzung, Bericht im Protokoll, Host bleibt online), die Zeitgrenze auf beiden Wegen (`screen.ended time_limit`, Host wieder frei) und
-ein Host mit Einladung, der trotzdem nach dem Kennwort fragt.
+ein Host mit Einladung, der trotzdem nach dem Kennwort fragt, und „Beenden“ einer Sitzung auf dem Knoten mit dem echten Host (`admin` beim Betrachter und im Protokoll).
 
 **Offen nach dem Kern:** ThixDesk/QuickDesk (ANONYME VERBINDUNG und Restzeit aus `DeskRequest.Anonymous/Limit` bzw. `DeskHost.ViewerAnonymous/SessionUntil`,
 Verbinden ohne Anmeldung, „Neu verbinden“, `MasterUrl`); MatDesk (Spalte `AnonymousConnections`, `TicketKeyFile`, `NodeKeys`, Knotenrolle mit
 `AddDeskRelayNode`, Admin-Seite „Knoten“ – `DeskService.Nodes()` gibt es –, Submodul); Matgate hat keine Liste der Knoten selbst (nur deren Sitzungen)
-und keinen automatischen Test des Formulars und von `/admin/desk/close`; ein Knotenschlüssel ist nicht an einen Namen gebunden; stürzt ein Knoten vor
+und keinen automatischen Test des Formulars und von `/admin/desk/close`; stürzt ein Knoten vor
 seinem Bericht ab, wird der Host frei, die Sitzung aber nicht protokolliert; die Schlüsseldatei hat unter Windows die Standardrechte; das `screen.ended`
 mit Grund aus dem Bildschirm-Helfer (Dienst) ist nur gebaut, nicht getestet (der Testmodus führt den Bildschirm im Prozess); angemeldete Sitzungen
 können von Administratoren weiterhin nicht beendet werden.
