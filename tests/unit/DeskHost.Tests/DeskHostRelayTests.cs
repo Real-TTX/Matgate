@@ -28,6 +28,9 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
     private readonly List<CancellationTokenSource> _stops = [];
     private readonly Channel<Peer> _attaches = Channel.CreateUnbounded<Peer>();
     private readonly Channel<Peer> _legs = Channel.CreateUnbounded<Peer>();
+    // A node that takes the connection and never answers (the host's RelayConnectTimeout runs out); told when the host knocks.
+    private readonly Channel<string?> _hung = Channel.CreateUnbounded<string?>();
+    private readonly CancellationTokenSource _unhang = new();
     private readonly List<(TimeSpan Length, TaskCompletionSource Done)> _delays = [];
     private WebApplication _app = null!;
     private Uri _base = null!;
@@ -45,6 +48,18 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
         _app.Map(DeskApi.AttachPath, context => ServeAsync(context, "Bearer " + AttachToken, null, _attaches));
         // The node: a session's socket, with the host's ticket.
         _app.Map("/r/{session}", context => ServeAsync(context, "Bearer " + Ticket, (string?)context.Request.RouteValues["session"], _legs));
+        _app.Map("/hung/r/{session}", async context =>
+        {
+            await _hung.Writer.WriteAsync((string?)context.Request.RouteValues["session"]);
+            using var gone = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _unhang.Token);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, gone.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
         await _app.StartAsync();
         _base = new Uri(_app.Urls.First());
     }
@@ -56,6 +71,7 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
             stop.Cancel();
         }
 
+        _unhang.Cancel();
         await _app.StopAsync();
         await _app.DisposeAsync();
     }
@@ -222,7 +238,8 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
 
     private sealed record Running(Matgate.Agent.Desk.DeskHost Host, Questions Questions, Peer Attach);
 
-    private async Task<Running> StartHostAsync(TimeSpan? relayWait = null)
+    // anonymous: the program shows anonymous connections as such (DeskHostOptions.AllowAnonymous) - the sessions on relay legs are anonymous ones.
+    private async Task<Running> StartHostAsync(TimeSpan? relayWait = null, bool anonymous = true, TimeSpan? relayConnectTimeout = null)
     {
         var questions = new Questions();
         var host = new Matgate.Agent.Desk.DeskHost(new DeskHostOptions
@@ -236,8 +253,9 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
             Delay = DelayAsync,
             NewPassword = () => "Abc234",
             UsePcKey = false,
-            RelayConnectTimeout = TimeSpan.FromSeconds(5),
+            RelayConnectTimeout = relayConnectTimeout ?? TimeSpan.FromSeconds(5),
             RelayWait = relayWait ?? TimeSpan.FromSeconds(30),
+            AllowAnonymous = anonymous,
         });
         var stop = new CancellationTokenSource();
         _stops.Add(stop);
@@ -246,7 +264,7 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
         var hello = await attach.ExpectAsync("hello");
         var features = hello.Data!["deskFeatures"]!.AsArray().Select(feature => feature!.GetValue<string>()).ToList();
         Assert.Contains(DeskApi.HostFeatureRelay, features);
-        Assert.Contains(DeskApi.HostFeatureAnonymous, features);
+        Assert.Equal(anonymous, features.Contains(DeskApi.HostFeatureAnonymous));
         await Until(() => host.State == DeskState.Online);
         return new Running(host, questions, attach);
     }
@@ -478,6 +496,53 @@ public sealed class DeskHostRelayTests : IAsyncLifetime
         Assert.Equal(("refused-0001", Matgate.Agent.Desk.DeskHost.RelayRefused), (refused.Text("session"), refused.Text("reason")));
 
         Assert.Equal(0, _legs.Reader.Count);
+        Assert.Equal(DeskState.Online, running.Host.State);
+    }
+
+    [Fact]
+    public async Task A_relay_that_fails_after_the_attach_socket_connected_again_is_told_on_the_new_attach_socket()
+    {
+        var running = await StartHostAsync(relayConnectTimeout: TimeSpan.FromSeconds(2));
+        var hung = new UriBuilder(_base) { Scheme = "ws", Path = "/hung" + DeskApi.RelayPath(Session) }.Uri.ToString();
+
+        // The host tries a node that does not answer ...
+        await running.Attach.SendMessageAsync(DeskOps.Relay, new DeskRelayOrder(Session, hung, Ticket, _now.AddSeconds(60)));
+        using (var knock = new CancellationTokenSource(Wait))
+        {
+            Assert.Equal(Session, await _hung.Reader.ReadAsync(knock.Token));
+        }
+
+        // ... while its attach socket breaks and it connects again (the network flapped).
+        running.Attach.Drop();
+        var again = await NextAsync(_attaches);
+        await again.ExpectAsync("hello");
+
+        // The node's time runs out: the server hears it on the attach socket the host has now, not on the broken one.
+        var failed = await again.ExpectAsync(DeskOps.RelayFailed);
+        Assert.Equal((Session, Matgate.Agent.Desk.DeskHost.RelayUnreachable), (failed.Text("session"), failed.Text("reason")));
+        Assert.DoesNotContain(running.Attach.All, frame => frame.Op == DeskOps.RelayFailed);
+        Assert.Equal(DeskState.Online, running.Host.State);
+    }
+
+    [Fact]
+    public async Task A_host_whose_program_does_not_show_anonymous_connections_does_not_say_it_can_and_refuses_one_that_comes_anyway()
+    {
+        // StartHostAsync checks the hello: "relay", but no "anonymous".
+        var running = await StartHostAsync(anonymous: false);
+
+        await running.Attach.SendMessageAsync(DeskOps.Hello, new DeskHello("anonymous-01", "Microsoft Support", "Desk", InviteOwner: true) { Anonymous = true, Limit = 900 });
+        var denied = await running.Attach.ExpectAsync(DeskOps.Denied);
+        Assert.Equal(("anonymous-01", DeskDeniedReasons.Declined), (denied.Text("session"), denied.Text("reason")));
+        Assert.Equal(0, running.Questions.Count);
+        Assert.Null(running.Host.Viewer);
+        Assert.False(running.Host.ViewerAnonymous);
+
+        // Nor on a relay leg.
+        var leg = await OrderRelayAsync(running);
+        await leg.SendMessageAsync(DeskOps.Hello, new DeskHello(Session, "Microsoft Support", "Desk") { Anonymous = true, Limit = 900 });
+        Assert.Equal(DeskDeniedReasons.Declined, (await leg.ExpectAsync(DeskOps.Denied)).Text("reason"));
+        await leg.Closed.Task.WaitAsync(Wait);
+        Assert.Equal(0, running.Questions.Count);
         Assert.Equal(DeskState.Online, running.Host.State);
     }
 }

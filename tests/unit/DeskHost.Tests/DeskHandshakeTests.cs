@@ -15,9 +15,10 @@ public sealed class DeskHandshakeTests
     {
         private readonly Queue<TaskCompletionSource<bool>> _answers = new();
 
-        public Rig(string password = "Abc234")
+        // allowAnonymous: the program shows an anonymous connection as one (DeskHostOptions.AllowAnonymous); the rigs of these tests do.
+        public Rig(string password = "Abc234", bool allowAnonymous = true)
         {
-            Handshake = new DeskHandshake(Ask, () => Now, () => password) { Delay = Wait };
+            Handshake = new DeskHandshake(Ask, () => Now, () => password) { Delay = Wait, AllowAnonymous = allowAnonymous };
         }
 
         // The waits for a limited session's time (step 13): the test lets each one run out.
@@ -394,6 +395,29 @@ public sealed class DeskHandshakeTests
     // ---- step 13: anonymous viewers
 
     [Fact]
+    public async Task A_host_whose_program_does_not_show_anonymous_connections_refuses_an_anonymous_viewer_without_asking_anybody()
+    {
+        var rig = new Rig(allowAnonymous: false);
+        var ended = new List<string>();
+        rig.Handshake.Ended += ended.Add;
+
+        // A server or node that does not keep to the host's features sends one anyway: refused at once - no password, no question without the label.
+        await rig.AnonymousHello(900);
+
+        Assert.Equal(DeskDeniedReasons.Declined, (await rig.Sent.NextAsync(DeskOps.Denied)).Text("reason"));
+        Assert.Equal(0, rig.Sent.Count(DeskOps.Auth));
+        Assert.Empty(rig.Asked);
+        Assert.Null(rig.Handshake.Viewer);
+        Assert.False(rig.Handshake.ViewerAnonymous);
+        Assert.Equal([Session], ended);
+
+        // A viewer with an account is let in as before.
+        await rig.Hello("viewer-session-2", invited: true);
+        await rig.Sent.WaitFor(() => rig.Asked.Count == 1);
+        Assert.False(rig.Asked.Single().Anonymous);
+    }
+
+    [Fact]
     public async Task An_anonymous_viewer_always_needs_the_password_and_is_never_named_by_itself()
     {
         var rig = new Rig();
@@ -624,6 +648,10 @@ public sealed class DeskHandshakeTests
 
         Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous], Features(new DeskGate(new FakeScreenPlugin(), rig.Handshake)));
         Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous, DeskApi.HostFeatureRelay],
-            Features(new DeskGate(new FakeScreenPlugin(), new DeskHandshake(_ => Task.FromResult(false)), relay: (_, _) => Task.CompletedTask)));
+            Features(new DeskGate(new FakeScreenPlugin(), new DeskHandshake(_ => Task.FromResult(false)) { AllowAnonymous = true }, relay: _ => Task.CompletedTask)));
+        // A program that did not opt in (its window does not show "ANONYME VERBINDUNG") does not say it, whatever else it can.
+        Assert.Equal([DeskApi.HostFeatureViewMode], Features(new DeskGate(new FakeScreenPlugin(), new Rig(allowAnonymous: false).Handshake)));
+        Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureRelay],
+            Features(new DeskGate(new FakeScreenPlugin(), new DeskHandshake(_ => Task.FromResult(false)), relay: _ => Task.CompletedTask)));
     }
 }

@@ -113,7 +113,9 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
 
     private sealed record Running(Matgate.Agent.Desk.DeskHost Host, Task Task, Questions Questions);
 
-    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null, string? pcKey = null, TimeSpan? controlTimeout = null)
+    // anonymous: the program shows anonymous connections as such (DeskHostOptions.AllowAnonymous), as QuickDesk does once its window has the label.
+    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null, string? pcKey = null, TimeSpan? controlTimeout = null,
+        bool anonymous = true, TimeSpan? relayConnectTimeout = null)
     {
         var questions = new Questions();
         var host = new Matgate.Agent.Desk.DeskHost(new DeskHostOptions
@@ -129,6 +131,8 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
             DownloadsFolder = downloads is null ? null : () => downloads,
             PcKeyProvider = pcKey is null ? null : _ => pcKey,
             ControlRequestTimeout = controlTimeout ?? TimeSpan.FromSeconds(60),
+            AllowAnonymous = anonymous,
+            RelayConnectTimeout = relayConnectTimeout ?? TimeSpan.FromSeconds(15),
         });
         var stop = new CancellationTokenSource();
         _stops.Add(stop);

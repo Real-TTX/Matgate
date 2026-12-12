@@ -63,9 +63,9 @@ public static class SessionPassword
 //  - A wrong password: three tries, then desk.denied "password" and no new session for 30 seconds.
 //  - One viewer at a time: another one is told "busy".
 //  - desk.bye (the viewer left, the server gave up waiting) and a lost connection end the question or the session.
-//  - An anonymous viewer (step 13, desk.hello "anonymous" - only the server or a relay node sets it): always the password (an "inviteOwner" does not count), the viewer's name is always
-//    DeskApi.AnonymousViewer, and the session ends by itself "limit" seconds after the yes (at most DeskApi.AnonymousLimit): desk.accepted says until when, the screen says
-//    screen.ended "time_limit".
+//  - An anonymous viewer (step 13, desk.hello "anonymous" - only the server or a relay node sets it), on a host whose program opted in (AllowAnonymous; any other host refuses it
+//    as "declined"): always the password (an "inviteOwner" does not count), the viewer's name is always DeskApi.AnonymousViewer, and the session ends by itself "limit" seconds after
+//    the yes (at most DeskApi.AnonymousLimit): desk.accepted says until when, the screen says screen.ended "time_limit".
 //  - A session belongs to the connection its hello came on (step 13: the attach socket or a relay leg): everything of it goes out there, and only there its password and its requests count.
 //  - The mode (step 10): desk.hello says whether the viewer wants to watch ("view") or control; the question to the person names it and desk.accepted carries it. In "view" the host drops
 //    whatever would reach the machine (DeskGate asks IsViewOnly). The viewer may then ask for control (desk.requestControl): the person is asked again (default no, runs out after
@@ -153,6 +153,11 @@ public sealed class DeskHandshake
 
     // How the host waits for a limited session's time (step 13); tests give their own.
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+
+    // Step 13: whether this host takes anonymous viewers at all - the program sets it once its window shows DeskRequest.Anonymous ("ANONYME VERBINDUNG"), ViewerAnonymous and SessionUntil.
+    // Only then does the host say so (DeskGate: deskFeatures "anonymous"); a hello with "anonymous" that comes anyway (a server or node that does not keep to it) is refused as "declined",
+    // and the person is never asked without the label.
+    public bool AllowAnonymous { get; init; }
 
     // Something about the state changed (a new password, a viewer asking, a session over): a window shows it.
     public event Action? Changed;
@@ -395,6 +400,11 @@ public sealed class DeskHandshake
             {
                 // Three wrong passwords, and the lock is not over: not even a try.
                 refused = DeskDeniedReasons.Password;
+            }
+            else if (frame.Bool("anonymous") && !AllowAnonymous)
+            {
+                // Step 13: this program does not show an anonymous connection as one - nobody is asked about it.
+                refused = DeskDeniedReasons.Declined;
             }
             else
             {

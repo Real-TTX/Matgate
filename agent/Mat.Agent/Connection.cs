@@ -14,11 +14,15 @@ public sealed class Connection(WebSocket socket, AgentCoreConfig config, string 
 {
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
+    // Told once the hello is out: the sender of this connection (the same one the plugins get), for a program that sends on it by itself - the desk host's desk.relayFailed (step 13).
+    public Action<Func<AgentFrame, Task>>? Opened { get; init; }
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         try
         {
             await SendAsync(Hello());
+            Opened?.Invoke(SendAsync);
             while (socket.State == WebSocketState.Open)
             {
                 var frame = await AgentWire.ReceiveAsync(socket, cancellationToken);

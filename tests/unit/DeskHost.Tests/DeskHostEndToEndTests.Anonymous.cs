@@ -1,7 +1,9 @@
 extern alias MatgateServer;
 
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json.Nodes;
 using Mat.Remote.Contracts.Desk;
@@ -40,8 +42,9 @@ public sealed partial class DeskHostEndToEndTests
         }
     }
 
-    // A relay node next to Matgate: Matgate knows its key, the node learns the ticket key from Matgate's heartbeat answer. Healthy once this returns.
-    private async Task<Uri> StartNodeAsync()
+    // A relay node next to Matgate: Matgate knows its key, the node learns the ticket key from Matgate's heartbeat answer. Healthy once this returns. publicAddress: what the node says
+    // its address is (by default its own listener).
+    private async Task<Uri> StartNodeAsync(string? publicAddress = null)
     {
         DeskOptions.NodeKeys.Add(NodeName + "=" + NodeKey);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _folder, EnvironmentName = "Test" });
@@ -67,7 +70,7 @@ public sealed partial class DeskHostEndToEndTests
         });
         var address = new Uri(node.Urls.First());
         // Its public address is known only now; the node reports nothing before it has one.
-        node.Services.GetRequiredService<ServerDesk.DeskRelayNodeOptions>().PublicAddress = $"ws://127.0.0.1:{address.Port}";
+        node.Services.GetRequiredService<ServerDesk.DeskRelayNodeOptions>().PublicAddress = publicAddress ?? $"ws://127.0.0.1:{address.Port}";
         await Until(() => Nodes.AnyHealthy);
         return address;
     }
@@ -276,6 +279,67 @@ public sealed partial class DeskHostEndToEndTests
         await Until(() => _journal.Recent(5).Any(entry => entry.Node == NodeName));
         var line = _journal.Recent(5).Single(entry => entry.Node == NodeName);
         Assert.Equal(("accepted", ScreenEnded.Admin, true), (line.Outcome, line.EndReason, line.Anonymous));
+    }
+
+    [Fact]
+    public async Task A_host_whose_program_does_not_show_anonymous_connections_gets_no_anonymous_viewer()
+    {
+        AllowAnonymous();
+        var running = await StartHostAsync(anonymous: false);
+
+        // Its hello does not say "anonymous": Matgate answers that the program is too old for it, and the host stays free.
+        using var http = new HttpClient { BaseAddress = _base };
+        var response = await http.PostAsJsonAsync(DeskApi.AnonymousPath, new AnonymousRequest(running.Host.DeskId!), DeskApi.Json);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(AnonymousErrors.HostTooOld, (await response.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>());
+        Assert.False(_registry.HasSession(running.Host.DeskId!));
+        Assert.Empty(running.Questions.Asked);
+    }
+
+    [Fact]
+    public async Task A_host_that_cannot_reach_the_node_after_its_attach_socket_connected_again_is_free_at_once()
+    {
+        AllowAnonymous();
+        // A node whose address answers nothing: the host's connection there hangs until its RelayConnectTimeout.
+        var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var knocked = new TaskCompletionSource<TcpClient>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                knocked.TrySetResult(await silent.AcceptTcpClientAsync());
+            }
+            catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
+            {
+            }
+        });
+        _cleanups.Add(() =>
+        {
+            silent.Stop();
+            return Task.CompletedTask;
+        });
+        await StartNodeAsync($"ws://127.0.0.1:{((IPEndPoint)silent.LocalEndpoint).Port}");
+        var running = await StartHostAsync(relayConnectTimeout: TimeSpan.FromSeconds(3));
+        var host = running.Host;
+        var deskId = host.DeskId!;
+
+        var session = await AnonymousSessionAsync(deskId);
+        Assert.StartsWith($"ws://127.0.0.1:{((IPEndPoint)silent.LocalEndpoint).Port}/", session.Relay);
+        using var waiting = await knocked.Task.WaitAsync(Wait);
+        Assert.True(_registry.HasSession(deskId));
+
+        // While the host tries the node, its attach socket breaks (the network flapped) and it connects again.
+        var before = _registry.Find(deskId)!.Link!;
+        before.Dispose();
+        await Until(() => _registry.Find(deskId) is { IsConnected: true, Link: { } now } && !ReferenceEquals(now, before));
+
+        // The node's time runs out: Matgate hears desk.relayFailed on the new attach socket, and the host is free at once (not when the held session runs out, a minute later).
+        await Until(() => !_registry.HasSession(deskId));
+        Assert.Null(host.Viewer);
+        Assert.Equal(DeskState.Online, host.State);
+        var next = await AnonymousSessionAsync(deskId);
+        Assert.NotEqual(session.Session, next.Session);
     }
 
     [Fact]

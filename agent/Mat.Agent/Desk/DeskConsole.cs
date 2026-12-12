@@ -24,6 +24,8 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             Log = text => WriteLine("  (" + text + ")"),
             NewPassword = newPassword,
             PcKeyProvider = pcKey,
+            // The console names an anonymous connection as one (ANONYMOUS CONNECTION in the question and the status line, with the time left).
+            AllowAnonymous = true,
         };
         var host = new DeskHost(options);
         host.Notice += notice => WriteLine("  " + Describe(notice));

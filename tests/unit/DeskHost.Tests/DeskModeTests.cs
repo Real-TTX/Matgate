@@ -168,7 +168,8 @@ public sealed class DeskModeTests : IDisposable
         var plugins = new JsonArray();
         var hello = new JsonObject();
         Gate.Describe(plugins, hello);
-        Assert.Equal([DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous], hello["deskFeatures"]!.AsArray().Select(feature => feature!.GetValue<string>()));
+        // "anonymous" only from a program that opted in (DeskHandshake.AllowAnonymous), which this one did not.
+        Assert.Equal([DeskApi.HostFeatureViewMode], hello["deskFeatures"]!.AsArray().Select(feature => feature!.GetValue<string>()));
     }
 
     // ---- what the host holds a watching viewer to

@@ -32,16 +32,17 @@ public sealed class DeskGate : IAgentPlugin
     private readonly DeskFiles _files;
     private readonly Action<DeskNotice> _notice;
     private readonly DeskPermanentHost? _permanent;
-    private readonly Func<DeskRelayOrder, Func<AgentFrame, Task>, Task>? _relay;
+    private readonly Func<DeskRelayOrder, Task>? _relay;
     private readonly Dictionary<string, ImageUpload> _imageUploads = [];
     // The connection's sender as the screen plugin gets it, one wrapper per connection (Guard).
     private readonly Dictionary<Func<AgentFrame, Task>, Func<AgentFrame, Task>> _guards = [];
     private bool _audio;
     private bool _inputPaused;
 
-    // relay (step 13): what the host does with the server's desk.relay (open the session's relay leg; it returns at once). Without it the host does not say it can ("relay" in its hello).
+    // relay (step 13): what the host does with the server's desk.relay (open the session's relay leg; it returns at once, and tells a failure on the attach socket the host has at that moment).
+    // Without it the host does not say it can ("relay" in its hello).
     public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null, DeskPermanentHost? permanent = null,
-        Func<DeskRelayOrder, Func<AgentFrame, Task>, Task>? relay = null)
+        Func<DeskRelayOrder, Task>? relay = null)
     {
         _permanent = permanent;
         _relay = relay;
@@ -116,8 +117,14 @@ public sealed class DeskGate : IAgentPlugin
     {
         _screen.Describe(plugins, hello);
         // A server asks this host for the mode "view" only when it says it knows it (an older host would let a watcher steer). Step 13: it sends an anonymous viewer only to a host that names
-        // the connection so and ends it after the limit (the handshake does), and a relay order only to a host that opens relay legs.
-        var features = new JsonArray(DeskApi.HostFeatureViewMode, DeskApi.HostFeatureAnonymous);
+        // the connection so and ends it after the limit - the handshake ends it, the program's window names it, so only a program that opted in says so (DeskHandshake.AllowAnonymous) -,
+        // and a relay order only to a host that opens relay legs.
+        var features = new JsonArray(DeskApi.HostFeatureViewMode);
+        if (_handshake.AllowAnonymous)
+        {
+            features.Add(DeskApi.HostFeatureAnonymous);
+        }
+
         if (_relay is not null)
         {
             features.Add(DeskApi.HostFeatureRelay);
@@ -170,7 +177,7 @@ public sealed class DeskGate : IAgentPlugin
             // Step 13: the server puts a session on a relay node. Not a viewer's word: the host opens the leg (on its own task) and serves that one session there.
             if (_relay is not null && frame.Data is { } data && data.Deserialize<DeskRelayOrder>(DeskApi.Json) is { } order)
             {
-                await _relay(order, send);
+                await _relay(order);
             }
 
             return;

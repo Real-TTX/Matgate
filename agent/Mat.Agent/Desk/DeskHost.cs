@@ -97,6 +97,11 @@ public sealed class DeskHostOptions
     public TimeSpan RelayConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     public TimeSpan RelayWait { get; init; } = DeskApi.TicketLifetime + TimeSpan.FromSeconds(30);
+
+    // Step 13: the program takes anonymous viewers (a viewer without an account, sent by a server that allows it). Set it only once the window shows such a connection as one:
+    // DeskRequest.Anonymous in the question ("ANONYME VERBINDUNG" / "ANONYMOUS CONNECTION"), DeskHost.ViewerAnonymous while it runs, and the countdown to DeskHost.SessionUntil. Off: the
+    // host does not say it can (deskFeatures "anonymous"), a server sends it no anonymous viewer, and one that comes anyway is refused without asking the person.
+    public bool AllowAnonymous { get; init; }
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
@@ -108,7 +113,7 @@ public sealed class DeskHostOptions
 // at the node's address with the ticket of the order, says its agent hello there as on /api/desk/attach, and serves that one session on it: the node speaks the server's part (desk.hello,
 // screen.open ...). Everything of the session goes out on the leg, nothing on the attach socket. The leg closes when its session ends; the attach socket dropping meanwhile does not end
 // the session, the leg closing ends only its session. A leg that cannot be opened (bad address, node not reachable within RelayConnectTimeout, ticket refused) is told to the server
-// with desk.relayFailed.
+// with desk.relayFailed - on the attach socket the host has at that moment (it may have connected again while it tried the node), not necessarily the one the order came on.
 public sealed class DeskHost
 {
     private const string Local = "localhost";
@@ -119,6 +124,10 @@ public sealed class DeskHost
     public const string RelayRefused = "refused";
 
     private static readonly TimeSpan RelayCloseWait = TimeSpan.FromSeconds(5);
+
+    // How long desk.relayFailed waits for an attach socket when there is none (the host is connecting again), and how often it looks.
+    private static readonly TimeSpan RelayFailedWait = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan RelayFailedLook = TimeSpan.FromMilliseconds(100);
 
     private readonly DeskHostOptions _options;
     private readonly DeskHandshake _handshake;
@@ -131,6 +140,8 @@ public sealed class DeskHost
     // The relay legs that are open or opening, by session; RunAsync's token ends them all.
     private readonly ConcurrentDictionary<string, RelayLeg> _legs = new();
     private CancellationToken _running;
+    // The sender of the attach socket that is open right now (its hello is out), or null between two.
+    private Func<AgentFrame, Task>? _attach;
 
     public DeskHost(DeskHostOptions options)
     {
@@ -142,6 +153,7 @@ public sealed class DeskHost
             ControlRequestTimeout = options.ControlRequestTimeout,
             ControlRefusedPause = options.ControlRefusedPause,
             Delay = options.Delay ?? Task.Delay,
+            AllowAnonymous = options.AllowAnonymous,
         };
         _handshake.Changed += () => Changed?.Invoke();
         // A session is over: its relay leg (if it has one) closes.
@@ -334,20 +346,21 @@ public sealed class DeskHost
         public Task? Task { get; set; }
     }
 
-    // desk.relay from the server (the attach socket's sender is `attach`): the leg is opened on its own task - the attach socket goes on reading meanwhile.
-    private async Task RelayAsync(DeskRelayOrder order, Func<AgentFrame, Task> attach)
+    // desk.relay from the server: the leg is opened on its own task - the attach socket goes on reading meanwhile.
+    private Task RelayAsync(DeskRelayOrder order)
     {
         var session = order.Session;
         if (session is not { Length: >= 8 and <= 64 } || !session.All(character => char.IsAsciiLetterOrDigit(character) || character == '-'))
         {
-            return;
+            return Task.CompletedTask;
         }
 
         if (RelayAddress(order.Relay, session) is not { } address || order.Ticket is not { Length: > 0 } ticket || ticket.Length > DeskTicketText.MaxLength || ticket.Any(char.IsControl))
         {
             _options.Log?.Invoke($"The desk server's relay order for {session} is not one to follow.");
-            await RelayFailedAsync(attach, session, RelayBadOrder);
-            return;
+            // Not on the attach socket's reading: should that socket break just now, the report waits for the next one, which cannot come while this one is still reading.
+            _ = Task.Run(() => RelayFailedAsync(session, RelayBadOrder), CancellationToken.None);
+            return Task.CompletedTask;
         }
 
         var leg = new RelayLeg(_running);
@@ -355,13 +368,14 @@ public sealed class DeskHost
         {
             // The same order twice: the leg is open already.
             leg.Stop.Dispose();
-            return;
+            return Task.CompletedTask;
         }
 
-        leg.Task = Task.Run(() => RunRelayLegAsync(session, address, ticket, leg, attach), CancellationToken.None);
+        leg.Task = Task.Run(() => RunRelayLegAsync(session, address, ticket, leg), CancellationToken.None);
+        return Task.CompletedTask;
     }
 
-    private async Task RunRelayLegAsync(string session, Uri address, string ticket, RelayLeg leg, Func<AgentFrame, Task> attach)
+    private async Task RunRelayLegAsync(string session, Uri address, string ticket, RelayLeg leg)
     {
         var socket = new ClientWebSocket();
         try
@@ -379,7 +393,7 @@ public sealed class DeskHost
             {
                 var refused = socket.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
                 _options.Log?.Invoke($"The relay node for {session} {(refused ? "refused the ticket" : "cannot be reached: " + exception.Message)}.");
-                await RelayFailedAsync(attach, session, refused ? RelayRefused : RelayUnreachable);
+                await RelayFailedAsync(session, refused ? RelayRefused : RelayUnreachable);
                 return;
             }
 
@@ -448,16 +462,44 @@ public sealed class DeskHost
         }
     }
 
-    private async Task RelayFailedAsync(Func<AgentFrame, Task> attach, string session, string reason)
+    // desk.relayFailed goes out on the attach socket that is open now - the one the order came on may have broken meanwhile (the network flapped, which is often why the node was not
+    // reached), and the server hears it on whichever attach socket the host has. Between two attach sockets it waits a little for the next one; when none comes (or the program stops),
+    // the server frees the host itself once the session's ticket has run out.
+    private async Task RelayFailedAsync(string session, string reason)
     {
-        try
+        var data = JsonSerializer.SerializeToNode(new DeskRelayFailed(session, reason), DeskApi.Json)!.AsObject();
+        var deadline = DateTime.UtcNow + RelayFailedWait;
+        Func<AgentFrame, Task>? tried = null;
+        while (!_running.IsCancellationRequested)
         {
-            var data = JsonSerializer.SerializeToNode(new DeskRelayFailed(session, reason), DeskApi.Json)!.AsObject();
-            await attach(new AgentFrame { Kind = "evt", Op = DeskOps.RelayFailed, Data = data });
-        }
-        catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
-        {
-            // The attach socket is gone as well: the server ends the session for the viewer anyway.
+            if (Volatile.Read(ref _attach) is { } attach && !ReferenceEquals(attach, tried))
+            {
+                try
+                {
+                    await attach(new AgentFrame { Kind = "evt", Op = DeskOps.RelayFailed, Data = data.DeepClone().AsObject() });
+                    return;
+                }
+                catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
+                {
+                    // That attach socket broke just now: the next one.
+                    tried = attach;
+                }
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                _options.Log?.Invoke($"desk.relayFailed for {session} could not be told: no connection to the desk server.");
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(RelayFailedLook, _running);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 
@@ -567,12 +609,23 @@ public sealed class DeskHost
         _lastOnline = _clock();
         SetState(DeskState.Online);
         _options.Log?.Invoke($"Desk host {DeskId} is online.");
+        Func<AgentFrame, Task>? mine = null;
         try
         {
-            await new Connection(socket, new AgentCoreConfig { Name = _options.Name }, _options.Version, [_plugin]).RunAsync(cancellationToken);
+            var connection = new Connection(socket, new AgentCoreConfig { Name = _options.Name }, _options.Version, [_plugin])
+            {
+                // From now on the host's own frames to the server (desk.relayFailed) go out on this socket.
+                Opened = send => Volatile.Write(ref _attach, mine = send),
+            };
+            await connection.RunAsync(cancellationToken);
         }
         finally
         {
+            if (mine is not null)
+            {
+                Interlocked.CompareExchange(ref _attach, null, mine);
+            }
+
             _lastOnline = _clock();
         }
 
