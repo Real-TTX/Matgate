@@ -326,6 +326,20 @@ public sealed class ScreenPlugin : IAgentScreen
                     return;
                 case "screen.close":
                     _viewers.TryRemove(id, out _);
+                    if (EndReason(frame) is { } reason and not "closed")
+                    {
+                        // The helper's own screen.ended finds no viewer any more (removed above): a reason the viewer must hear (step 13: "time_limit") is told from here.
+                        var ended = new AgentFrame { Kind = "evt", Op = "screen.ended", Data = new JsonObject { ["session"] = id, ["reason"] = reason } };
+                        Observe(ended);
+                        try
+                        {
+                            viewer.Send(ended).GetAwaiter().GetResult();
+                        }
+                        catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
+                        {
+                        }
+                    }
+
                     break;
                 case "screen.config":
                     // Kept for a new helper (another session): it opens with the latest wishes.
@@ -386,10 +400,14 @@ public sealed class ScreenPlugin : IAgentScreen
                 session.Microphone(frame);
                 break;
             case "screen.close":
-                Close(session, "closed");
+                Close(session, EndReason(frame) ?? "closed");
                 break;
         }
     }
+
+    // Why a screen.close ends the session, as screen.ended says it ("closed" when it does not say; step 13: "time_limit" from a desk host whose anonymous session ran out). A short word only.
+    private static string? EndReason(AgentFrame frame) =>
+        frame.Text("reason") is { Length: > 0 and <= 32 } reason && reason != "gone" && reason.All(character => char.IsAsciiLetterLower(character) || character == '_') ? reason : null;
 
     // A file the machine copied, read in pieces for a download in the browser.
     public async Task<AgentFrame> ReadClipAsync(AgentFrame request)
@@ -413,10 +431,9 @@ public sealed class ScreenPlugin : IAgentScreen
         return clean.Length > 60 ? clean[..60].Trim() : clean;
     }
 
+    // A connection went: its sessions stop. A session of another connection goes on (a desk host serves a relay leg next to its attach socket, step 13) - with its mode and its name.
     public void DetachAll(Func<AgentFrame, Task> send)
     {
-        _viewOnly.Clear();
-        _names.Clear();
         if (_helper)
         {
             foreach (var viewer in _viewers.Values.Where(viewer => Equals(viewer.Send, send)).ToList())
@@ -425,6 +442,7 @@ public sealed class ScreenPlugin : IAgentScreen
                 _host!.Post("screen.close", new JsonObject { ["session"] = viewer.Id });
             }
 
+            ForgetAllBut(_viewers.Keys);
             return;
         }
 
@@ -437,6 +455,25 @@ public sealed class ScreenPlugin : IAgentScreen
         if (session is not null)
         {
             Close(session, "gone");
+        }
+
+        lock (_gate)
+        {
+            ForgetAllBut(_session is { } open ? [open.Id] : []);
+        }
+    }
+
+    // The mode and the name of every session that is not open any more go (also those of an opening that failed).
+    private void ForgetAllBut(ICollection<string> open)
+    {
+        foreach (var id in _viewOnly.Keys.Where(id => !open.Contains(id)).ToList())
+        {
+            _viewOnly.TryRemove(id, out _);
+        }
+
+        foreach (var id in _names.Keys.Where(id => !open.Contains(id)).ToList())
+        {
+            _names.TryRemove(id, out _);
         }
     }
 

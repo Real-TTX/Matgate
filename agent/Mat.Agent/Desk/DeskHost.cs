@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
@@ -87,15 +88,37 @@ public sealed class DeskHostOptions
     // What a device that is set up on this PC already is, asked when the question is shown (DeskPermanentRequest.Replaces); null from it = nothing. By default the installed agent is asked
     // (Matgate.Agent.Install.DeskReplacement.ExistingDescription: its status pipe). Tests give their own.
     public Func<string?>? ReplacesProvider { get; init; }
+
+    // Step 13: how the host waits for the time of a limited (anonymous) session - it ends the session itself when Clock says the time is up. Tests give their own.
+    public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+
+    // Step 13: how long opening a relay leg may take (then desk.relayFailed), and how long a leg that is open waits for its session's hello (the viewer's ticket is good for
+    // DeskApi.TicketLifetime) before it closes again.
+    public TimeSpan RelayConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+    public TimeSpan RelayWait { get; init; } = DeskApi.TicketLifetime + TimeSpan.FromSeconds(30);
 }
 
 // A machine that shares its screen with a supporter through a desk server (QuickDesk, ThixDesk "share this PC"): it asks the server for an ID
 // (POST /api/desk/quick), connects outwards (/api/desk/attach, no port is opened), and shows its ID and its password. A viewer is let in only
 // through the handshake (DeskHandshake). When the connection breaks, the host connects again with the same token - for two minutes the ID is
 // still its own; after that, or when the server has forgotten it, it asks for a new one.
+//
+// Step 13, relay nodes: the server may put a session on a relay node (desk.relay on the attach socket, DeskRelayOrder). The host then opens a second socket - the session's relay leg -
+// at the node's address with the ticket of the order, says its agent hello there as on /api/desk/attach, and serves that one session on it: the node speaks the server's part (desk.hello,
+// screen.open ...). Everything of the session goes out on the leg, nothing on the attach socket. The leg closes when its session ends; the attach socket dropping meanwhile does not end
+// the session, the leg closing ends only its session. A leg that cannot be opened (bad address, node not reachable within RelayConnectTimeout, ticket refused) is told to the server
+// with desk.relayFailed.
 public sealed class DeskHost
 {
     private const string Local = "localhost";
+
+    // The reasons of desk.relayFailed: the order was not one to follow (an address that is not wss, or ws on this machine), the node could not be reached, it refused the ticket.
+    public const string RelayBadOrder = "bad_order";
+    public const string RelayUnreachable = "unreachable";
+    public const string RelayRefused = "refused";
+
+    private static readonly TimeSpan RelayCloseWait = TimeSpan.FromSeconds(5);
 
     private readonly DeskHostOptions _options;
     private readonly DeskHandshake _handshake;
@@ -105,14 +128,30 @@ public sealed class DeskHost
     private TimeSpan _idleLifetime = TimeSpan.FromMinutes(2);
     private DateTimeOffset _lastOnline;
     private readonly IAgentScreen _screen;
+    // The relay legs that are open or opening, by session; RunAsync's token ends them all.
+    private readonly ConcurrentDictionary<string, RelayLeg> _legs = new();
+    private CancellationToken _running;
 
     public DeskHost(DeskHostOptions options)
     {
         CheckServer(options.Server);
         _options = options;
         _clock = options.Clock ?? (() => DateTimeOffset.UtcNow);
-        _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword) { ControlRequestTimeout = options.ControlRequestTimeout, ControlRefusedPause = options.ControlRefusedPause };
+        _handshake = new DeskHandshake(options.Confirm, _clock, options.NewPassword)
+        {
+            ControlRequestTimeout = options.ControlRequestTimeout,
+            ControlRefusedPause = options.ControlRefusedPause,
+            Delay = options.Delay ?? Task.Delay,
+        };
         _handshake.Changed += () => Changed?.Invoke();
+        // A session is over: its relay leg (if it has one) closes.
+        _handshake.Ended += session =>
+        {
+            if (_legs.TryGetValue(session, out var leg))
+            {
+                leg.Over.TrySetResult();
+            }
+        };
         var screen = options.Screen ?? new Screen.ScreenPlugin(new AgentCoreConfig { Name = options.Name });
         _screen = screen;
         // The notice on the PC (the program's frame and bar) goes around the monitor shown: Changed when that changes.
@@ -124,7 +163,7 @@ public sealed class DeskHost
             Permanent.Changed += () => Changed?.Invoke();
         }
 
-        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake, Policy, new DeskFiles(options.DownloadsFolder), notice => Notice?.Invoke(notice), Permanent);
+        _plugin = new DeskGate(new ScreenAgentPlugin(screen), _handshake, Policy, new DeskFiles(options.DownloadsFolder), notice => Notice?.Invoke(notice), Permanent, RelayAsync);
     }
 
     // What the person at the machine lets a viewer do (the clipboard, the sound, files): changeable at any time, also while somebody watches.
@@ -162,6 +201,13 @@ public sealed class DeskHost
     // The viewer has asked for control and the person at the machine is being asked (a window shows the question; see DeskRequest.Kind).
     public bool ControlRequested => _handshake.ControlRequested;
 
+    // Step 13: the viewer who is asking or watching has no account - the window says "ANONYME VERBINDUNG" / "ANONYMOUS CONNECTION" (Changed is raised when it changes).
+    public bool ViewerAnonymous => _handshake.ViewerAnonymous;
+
+    // Step 13: when the open session ends by itself (an anonymous one, DeskApi.AnonymousLimit after the yes); null while nobody watches or the session has no limit. The window counts down
+    // to it on its own ticker; Changed is raised when it is set and when it goes.
+    public DateTimeOffset? SessionUntil => _handshake.SessionUntil;
+
     // The id is this PC's fixed one (the server gave it for the key; it stays for the next start while the PC is used at least every KeptDays days). False: a random id.
     public bool IdIsFixed { get; private set; }
 
@@ -195,6 +241,21 @@ public sealed class DeskHost
         }
     }
 
+    // Step 13: the address of a session's relay leg as the server orders it, or null when it is not one to connect to: wss (ws only on this machine), no user info, ending in the session's
+    // RelayPath ("/r/<session>").
+    public static Uri? RelayAddress(string? relay, string session)
+    {
+        if (!Uri.TryCreate(relay, UriKind.Absolute, out var address))
+        {
+            return null;
+        }
+
+        var local = address.IsLoopback || address.Host.Equals(Local, StringComparison.OrdinalIgnoreCase);
+        var secure = address.Scheme == Uri.UriSchemeWss || (address.Scheme == Uri.UriSchemeWs && local);
+        var shaped = address.AbsolutePath.EndsWith(DeskApi.RelayPath(session), StringComparison.Ordinal) && address.Fragment.Length == 0;
+        return secure && shaped && string.IsNullOrEmpty(address.UserInfo) ? address : null;
+    }
+
     // Runs until cancelled (or until the server turns this host away for good: State Failed).
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -202,6 +263,7 @@ public sealed class DeskHost
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
+        _running = cancellationToken;
         var delay = _options.RetryDelay;
         try
         {
@@ -252,7 +314,167 @@ public sealed class DeskHost
         finally
         {
             await _handshake.AbortAsync();
+            await StopRelayLegsAsync();
             SetState(State == DeskState.Failed ? DeskState.Failed : DeskState.Stopped);
+        }
+    }
+
+    // ---- relay legs (step 13)
+
+    private sealed class RelayLeg(CancellationToken running)
+    {
+        // Ends the leg at once (the program stops, or a leg that does not close in time).
+        public CancellationTokenSource Stop { get; } = CancellationTokenSource.CreateLinkedTokenSource(running);
+
+        // The leg's session is over (or never began): the leg closes.
+        public TaskCompletionSource Over { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public volatile bool HelloSeen;
+
+        public Task? Task { get; set; }
+    }
+
+    // desk.relay from the server (the attach socket's sender is `attach`): the leg is opened on its own task - the attach socket goes on reading meanwhile.
+    private async Task RelayAsync(DeskRelayOrder order, Func<AgentFrame, Task> attach)
+    {
+        var session = order.Session;
+        if (session is not { Length: >= 8 and <= 64 } || !session.All(character => char.IsAsciiLetterOrDigit(character) || character == '-'))
+        {
+            return;
+        }
+
+        if (RelayAddress(order.Relay, session) is not { } address || order.Ticket is not { Length: > 0 } ticket || ticket.Length > DeskTicketText.MaxLength || ticket.Any(char.IsControl))
+        {
+            _options.Log?.Invoke($"The desk server's relay order for {session} is not one to follow.");
+            await RelayFailedAsync(attach, session, RelayBadOrder);
+            return;
+        }
+
+        var leg = new RelayLeg(_running);
+        if (!_legs.TryAdd(session, leg))
+        {
+            // The same order twice: the leg is open already.
+            leg.Stop.Dispose();
+            return;
+        }
+
+        leg.Task = Task.Run(() => RunRelayLegAsync(session, address, ticket, leg, attach), CancellationToken.None);
+    }
+
+    private async Task RunRelayLegAsync(string session, Uri address, string ticket, RelayLeg leg, Func<AgentFrame, Task> attach)
+    {
+        var socket = new ClientWebSocket();
+        try
+        {
+            socket.Options.CollectHttpResponseDetails = true;
+            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            socket.Options.SetRequestHeader("Authorization", "Bearer " + ticket);
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(leg.Stop.Token);
+                timeout.CancelAfter(_options.RelayConnectTimeout);
+                await socket.ConnectAsync(address, timeout.Token);
+            }
+            catch (Exception exception) when (exception is WebSocketException or HttpRequestException or OperationCanceledException && !leg.Stop.IsCancellationRequested)
+            {
+                var refused = socket.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+                _options.Log?.Invoke($"The relay node for {session} {(refused ? "refused the ticket" : "cannot be reached: " + exception.Message)}.");
+                await RelayFailedAsync(attach, session, refused ? RelayRefused : RelayUnreachable);
+                return;
+            }
+
+            _options.Log?.Invoke($"Relay leg for {session} is open.");
+            var plugin = new DeskRelayLegPlugin(_plugin, session, () => leg.HelloSeen = true);
+            var running = new Connection(socket, new AgentCoreConfig { Name = _options.Name }, _options.Version, [plugin]).RunAsync(leg.Stop.Token);
+            _ = CloseIfNeverBegunAsync(leg);
+            await Task.WhenAny(running, leg.Over.Task);
+            if (!running.IsCompleted)
+            {
+                // The session is over (what it had to say - screen.ended - is out): the leg closes, the node answers the close; one that does not is cut.
+                await CloseQuietlyAsync(socket);
+                if (await Task.WhenAny(running, Task.Delay(RelayCloseWait, CancellationToken.None)) != running)
+                {
+                    leg.Stop.Cancel();
+                }
+
+                await running;
+            }
+
+            await CloseQuietlyAsync(socket);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _legs.TryRemove(KeyValuePair.Create(session, leg));
+            leg.Stop.Cancel();
+            leg.Stop.Dispose();
+            socket.Dispose();
+        }
+    }
+
+    // A leg whose session never says hello (the viewer did not come; the node gave the session to nobody) does not stay open.
+    private async Task CloseIfNeverBegunAsync(RelayLeg leg)
+    {
+        try
+        {
+            await Task.Delay(_options.RelayWait, leg.Stop.Token);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!leg.HelloSeen)
+        {
+            leg.Over.TrySetResult();
+        }
+    }
+
+    private static async Task CloseQuietlyAsync(ClientWebSocket socket)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(RelayCloseWait);
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session ended", timeout.Token);
+            }
+        }
+        catch (Exception exception) when (exception is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Gone already.
+        }
+    }
+
+    private async Task RelayFailedAsync(Func<AgentFrame, Task> attach, string session, string reason)
+    {
+        try
+        {
+            var data = JsonSerializer.SerializeToNode(new DeskRelayFailed(session, reason), DeskApi.Json)!.AsObject();
+            await attach(new AgentFrame { Kind = "evt", Op = DeskOps.RelayFailed, Data = data });
+        }
+        catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The attach socket is gone as well: the server ends the session for the viewer anyway.
+        }
+    }
+
+    private async Task StopRelayLegsAsync()
+    {
+        var legs = _legs.Values.ToList();
+        foreach (var leg in legs)
+        {
+            leg.Over.TrySetResult();
+        }
+
+        try
+        {
+            await Task.WhenAll(legs.Select(leg => leg.Task ?? Task.CompletedTask)).WaitAsync(RelayCloseWait * 2);
+        }
+        catch (TimeoutException)
+        {
         }
     }
 

@@ -14,7 +14,18 @@ public sealed record DeskRequest(string Viewer, string Server, bool Invited, Can
     public string Mode { get; init; } = DeskModes.Control;
 
     public DeskRequestKind Kind { get; init; } = DeskRequestKind.Access;
+
+    // Step 13: the viewer has no account (an anonymous connection). Viewer is then always DeskApi.AnonymousViewer - never a name the viewer chose -, the password was asked, and the window
+    // says "ANONYME VERBINDUNG" / "ANONYMOUS CONNECTION" in its own words.
+    public bool Anonymous { get; init; }
+
+    // How long the session may run once the person says yes (an anonymous one: at most DeskApi.AnonymousLimit); null = no limit. The host ends it itself when the time is up.
+    public TimeSpan? Limit { get; init; }
 }
+
+// A session that had been let in is over (DeskHandshake.AcceptedEnded): which one, why - "closed" (the viewer left, the person ended it, the connection broke) or ScreenEnded.TimeLimit (its time
+// ran out) - and the connection it ran on (step 13: the attach socket or a relay leg), where the end is to be told.
+public sealed record DeskSessionEnd(string Session, string Reason, Func<AgentFrame, Task>? Send);
 
 public enum DeskRequestKind
 {
@@ -52,6 +63,10 @@ public static class SessionPassword
 //  - A wrong password: three tries, then desk.denied "password" and no new session for 30 seconds.
 //  - One viewer at a time: another one is told "busy".
 //  - desk.bye (the viewer left, the server gave up waiting) and a lost connection end the question or the session.
+//  - An anonymous viewer (step 13, desk.hello "anonymous" - only the server or a relay node sets it): always the password (an "inviteOwner" does not count), the viewer's name is always
+//    DeskApi.AnonymousViewer, and the session ends by itself "limit" seconds after the yes (at most DeskApi.AnonymousLimit): desk.accepted says until when, the screen says
+//    screen.ended "time_limit".
+//  - A session belongs to the connection its hello came on (step 13: the attach socket or a relay leg): everything of it goes out there, and only there its password and its requests count.
 //  - The mode (step 10): desk.hello says whether the viewer wants to watch ("view") or control; the question to the person names it and desk.accepted carries it. In "view" the host drops
 //    whatever would reach the machine (DeskGate asks IsViewOnly). The viewer may then ask for control (desk.requestControl): the person is asked again (default no, runs out after
 //    ControlRequestTimeout, no new question for a while after a no) and desk.mode answers. The person may take control back at any time (RevokeControlAsync): desk.mode "revoked", the session stays.
@@ -72,7 +87,13 @@ public sealed class DeskHandshake
         Accepted,
     }
 
-    private sealed class Pending(string session, string viewer, string server, bool invited, string mode)
+    // The reason of an end that is not the time limit (the word ScreenPlugin has always said in screen.ended).
+    public const string EndClosed = "closed";
+
+    // A limited session's time is checked at least this often (a PC that slept does not stretch it).
+    private static readonly TimeSpan LimitCheck = TimeSpan.FromSeconds(30);
+
+    private sealed class Pending(string session, string viewer, string server, bool invited, string mode, bool anonymous, TimeSpan? limit, Func<AgentFrame, Task> send)
     {
         // The mode the viewer asked for, and - once accepted - the mode the session runs in (it changes with a granted request and with RevokeControlAsync).
         public string Mode { get; set; } = mode;
@@ -92,6 +113,16 @@ public sealed class DeskHandshake
 
         public bool Invited { get; } = invited;
 
+        // Step 13: no account; how long the session may run after the yes, and - once accepted - until when.
+        public bool Anonymous { get; } = anonymous;
+
+        public TimeSpan? Limit { get; } = limit;
+
+        public DateTimeOffset? Until { get; set; }
+
+        // The connection the hello came on: everything of this session goes out there.
+        public Func<AgentFrame, Task> Send { get; } = send;
+
         public Step Step { get; set; } = Step.Password;
 
         public int Tries { get; set; }
@@ -103,7 +134,6 @@ public sealed class DeskHandshake
     private readonly Func<DeskRequest, Task<bool>> _confirm;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<string> _newPassword;
-    private Func<AgentFrame, Task>? _send;
     private Pending? _current;
     private DateTimeOffset _lockedUntil = DateTimeOffset.MinValue;
     private string _password;
@@ -121,11 +151,17 @@ public sealed class DeskHandshake
 
     public TimeSpan ControlRefusedPause { get; init; } = TimeSpan.FromSeconds(10);
 
+    // How the host waits for a limited session's time (step 13); tests give their own.
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+
     // Something about the state changed (a new password, a viewer asking, a session over): a window shows it.
     public event Action? Changed;
 
-    // Told when a session that had been accepted ends (the screen has to stop).
-    public Func<string, Task>? AcceptedEnded { get; set; }
+    // Told when a session that had been accepted ends (the screen has to stop): which, why, and on which connection it ran.
+    public Func<DeskSessionEnd, Task>? AcceptedEnded { get; set; }
+
+    // A session is over on this host, whatever step it had reached - also a hello that was turned away (busy, locked) and a no (step 13: its relay leg closes). Any thread.
+    public event Action<string>? Ended;
 
     public string Password
     {
@@ -159,6 +195,48 @@ public sealed class DeskHandshake
             {
                 return _current?.Mode;
             }
+        }
+    }
+
+    // Step 13: the viewer who is asking or watching has no account (DeskRequest.Anonymous).
+    public bool ViewerAnonymous
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current is { Anonymous: true };
+            }
+        }
+    }
+
+    // When the session that was let in ends by itself (an anonymous one); null when nobody was let in or the session has no limit.
+    public DateTimeOffset? SessionUntil
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current is { Step: Step.Accepted } current ? current.Until : null;
+            }
+        }
+    }
+
+    // Whether this session (asking or let in) is an anonymous one.
+    public bool IsAnonymous(string? session)
+    {
+        lock (_gate)
+        {
+            return _current is { Anonymous: true } current && current.Session == session;
+        }
+    }
+
+    // The connection this session (asking or let in) came on - where everything of it goes out -, or null when it is not the current one.
+    public Func<AgentFrame, Task>? SenderOf(string? session)
+    {
+        lock (_gate)
+        {
+            return _current is { } current && current.Session == session ? current.Send : null;
         }
     }
 
@@ -229,12 +307,20 @@ public sealed class DeskHandshake
         }
     }
 
+    // The same, for what came on this connection: a session's screen and input count only on the connection it came on (step 13: a relay leg's session is not steered over the attach socket).
+    public bool IsAccepted(string? session, Func<AgentFrame, Task> send)
+    {
+        lock (_gate)
+        {
+            return _current is { Step: Step.Accepted } current && current.Session == session && Equals(current.Send, send);
+        }
+    }
+
     public static bool TakesEvent(string op) => op.StartsWith(DeskOps.Prefix, StringComparison.Ordinal);
 
     // An event of the viewer (through the server). Returns quickly: the question to the person goes its own way.
     public async Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
     {
-        _send = send;
         var session = frame.Text("session");
         if (string.IsNullOrWhiteSpace(session) || session.Length > MaxSessionLength)
         {
@@ -253,23 +339,39 @@ public sealed class DeskHandshake
                 ControlRequest(session, send);
                 break;
             case DeskOps.Bye:
-                await EndAsync(session);
+                // From either connection: the server may end a session that runs on a relay leg over the attach socket (an administrator, the node is gone).
+                await EndAsync(session, EndClosed);
                 break;
         }
     }
 
-    // The connection is gone: nobody is asking or watching any more.
+    // Nobody is asking or watching any more (the program stops, the person ends the session).
     public async Task AbortAsync()
     {
-        string? session;
+        Pending? current;
         lock (_gate)
         {
-            session = _current?.Session;
+            current = _current;
         }
 
-        if (session is not null)
+        if (current is not null)
         {
-            await EndAsync(session);
+            await EndAsync(current, EndClosed);
+        }
+    }
+
+    // A connection is gone: the session that came on it ends - one on another connection (step 13: a relay leg while the attach socket drops, or the other way round) goes on.
+    public async Task AbortAsync(Func<AgentFrame, Task> send)
+    {
+        Pending? current;
+        lock (_gate)
+        {
+            current = _current is { } pending && Equals(pending.Send, send) ? pending : null;
+        }
+
+        if (current is not null)
+        {
+            await EndAsync(current, EndClosed);
         }
     }
 
@@ -296,14 +398,33 @@ public sealed class DeskHandshake
             }
             else
             {
-                pending = new Pending(session, Clean(frame.Text("viewer"), "?"), Clean(frame.Text("server"), "?"), frame.Bool("inviteOwner"), DeskModes.Normalize(ModeOf(frame)));
+                // Step 13: an anonymous viewer is never invited (the password is always asked), never named by itself, and limited.
+                var anonymous = frame.Bool("anonymous");
+                pending = new Pending(
+                    session,
+                    anonymous ? DeskApi.AnonymousViewer : Clean(frame.Text("viewer"), "?"),
+                    Clean(frame.Text("server"), "?"),
+                    !anonymous && frame.Bool("inviteOwner"),
+                    DeskModes.Normalize(ModeOf(frame)),
+                    anonymous,
+                    anonymous ? LimitOf(frame) : null,
+                    send);
                 _current = pending;
             }
         }
 
         if (pending is null)
         {
-            await send(Denied(session, refused!));
+            // Told after the answer is out (a relay leg closes on Ended).
+            try
+            {
+                await send(Denied(session, refused!));
+            }
+            finally
+            {
+                Ended?.Invoke(session);
+            }
+
             return;
         }
 
@@ -328,7 +449,7 @@ public sealed class DeskHandshake
         var locked = false;
         lock (_gate)
         {
-            if (_current is not { Step: Step.Password } current || current.Session != session || offered.Length > MaxPasswordLength)
+            if (_current is not { Step: Step.Password } current || current.Session != session || !Equals(current.Send, send) || offered.Length > MaxPasswordLength)
             {
                 return;
             }
@@ -354,7 +475,15 @@ public sealed class DeskHandshake
         else if (locked)
         {
             pending.Cancel.Cancel();
-            await send(Denied(session, DeskDeniedReasons.Password));
+            try
+            {
+                await send(Denied(session, DeskDeniedReasons.Password));
+            }
+            finally
+            {
+                Ended?.Invoke(session);
+            }
+
             Changed?.Invoke();
         }
         else
@@ -377,7 +506,7 @@ public sealed class DeskHandshake
             var yes = false;
             try
             {
-                yes = await _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, pending.Cancel.Token) { Mode = pending.Mode });
+                yes = await _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, pending.Cancel.Token) { Mode = pending.Mode, Anonymous = pending.Anonymous, Limit = pending.Limit });
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -395,6 +524,8 @@ public sealed class DeskHandshake
                 if (yes)
                 {
                     pending.Step = Step.Accepted;
+                    // Step 13: the time of a limited session runs from the yes.
+                    pending.Until = _clock() + pending.Limit;
                 }
                 else
                 {
@@ -404,15 +535,61 @@ public sealed class DeskHandshake
 
             try
             {
-                await send(yes ? Accepted(pending.Session, pending.Mode) : Denied(pending.Session, DeskDeniedReasons.Declined));
+                await send(yes ? Accepted(pending.Session, pending.Mode, pending.Until) : Denied(pending.Session, DeskDeniedReasons.Declined));
+                if (yes && pending.Until is { } until)
+                {
+                    _ = EndAtLimitAsync(pending, until);
+                }
             }
             catch (Exception exception) when (exception is System.Net.WebSockets.WebSocketException or ObjectDisposedException or InvalidOperationException)
             {
-                await EndAsync(pending.Session);
+                await EndAsync(pending, EndClosed);
+            }
+
+            if (!yes)
+            {
+                // After the "no" is out (a relay leg closes on Ended).
+                Ended?.Invoke(pending.Session);
             }
 
             Changed?.Invoke();
         });
+    }
+
+    // Step 13: the host holds a limited session to its time itself - also when the server or the node would not. The screen then says screen.ended "time_limit", and the viewer has to connect anew
+    // (the password and the question again).
+    private async Task EndAtLimitAsync(Pending pending, DateTimeOffset until)
+    {
+        try
+        {
+            for (var left = until - _clock(); left > TimeSpan.Zero; left = until - _clock())
+            {
+                await Delay(left < LimitCheck ? left : LimitCheck, pending.Cancel.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The session ended before its time.
+            return;
+        }
+
+        try
+        {
+            await EndAsync(pending, ScreenEnded.TimeLimit);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Nobody awaits this task: what went wrong is written down, the session is over anyway.
+            AgentLog.Write("Ending a session after its time limit failed: " + exception.Message);
+        }
+    }
+
+    // How long an anonymous session may run: what the server says, never longer than DeskApi.AnonymousLimit; nothing (or nonsense) = the whole limit.
+    private static TimeSpan LimitOf(AgentFrame frame)
+    {
+        var most = (int)DeskApi.AnonymousLimit.TotalSeconds;
+        var seconds = frame.Int("limit");
+        return TimeSpan.FromSeconds(seconds is > 0 ? Math.Min(seconds, most) : most);
     }
 
     // The viewer of the session in "view" asks for control. The person is asked (on its own task, like the first question); nobody is asked while another request is open or shortly after a no.
@@ -422,7 +599,7 @@ public sealed class DeskHandshake
         bool refuse;
         lock (_gate)
         {
-            if (_current is not { Step: Step.Accepted } current || current.Session != session)
+            if (_current is not { Step: Step.Accepted } current || current.Session != session || !Equals(current.Send, send))
             {
                 return;
             }
@@ -461,7 +638,13 @@ public sealed class DeskHandshake
             var timedOut = false;
             try
             {
-                var question = Task.Run(() => _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, asking.Token) { Mode = DeskModes.Control, Kind = DeskRequestKind.ControlRequest }));
+                var question = Task.Run(() => _confirm(new DeskRequest(pending.Viewer, pending.Server, pending.Invited, asking.Token)
+                {
+                    Mode = DeskModes.Control,
+                    Kind = DeskRequestKind.ControlRequest,
+                    Anonymous = pending.Anonymous,
+                    Limit = pending.Limit,
+                }));
                 var finished = await Task.WhenAny(question, Task.Delay(ControlRequestTimeout, asking.Token));
                 if (finished == question)
                 {
@@ -536,10 +719,8 @@ public sealed class DeskHandshake
             await revoked(pending.Session);
         }
 
-        if (_send is { } send)
-        {
-            await SendQuietAsync(send, ModeChanged(pending.Session, DeskModes.View, DeskModeReasons.Revoked));
-        }
+        // On the connection the session runs on (step 13: a relay leg's session hears it there, not on the attach socket).
+        await SendQuietAsync(pending.Send, ModeChanged(pending.Session, DeskModes.View, DeskModeReasons.Revoked));
 
         Changed?.Invoke();
         return true;
@@ -561,26 +742,40 @@ public sealed class DeskHandshake
     }
 
     // The viewer left, or the connection went: the question is withdrawn, an open session stops.
-    private async Task EndAsync(string session)
+    private async Task EndAsync(string session, string reason)
     {
-        Pending ended;
+        Pending? current;
         lock (_gate)
         {
-            if (_current is not { } current || current.Session != session)
+            current = _current is { } pending && pending.Session == session ? pending : null;
+        }
+
+        if (current is not null)
+        {
+            await EndAsync(current, reason);
+        }
+    }
+
+    // Only this one: a timer or a connection of an earlier session must not end the next one.
+    private async Task EndAsync(Pending pending, string reason)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_current, pending))
             {
                 return;
             }
 
-            ended = current;
             _current = null;
         }
 
-        ended.Cancel.Cancel();
-        if (ended.Step == Step.Accepted && AcceptedEnded is { } stop)
+        pending.Cancel.Cancel();
+        if (pending.Step == Step.Accepted && AcceptedEnded is { } stop)
         {
-            await stop(session);
+            await stop(new DeskSessionEnd(pending.Session, reason, pending.Send));
         }
 
+        Ended?.Invoke(pending.Session);
         Changed?.Invoke();
     }
 
@@ -601,7 +796,7 @@ public sealed class DeskHandshake
     private static AgentFrame Auth(string session, int triesLeft) =>
         Message(DeskOps.Auth, new DeskAuth(session, PasswordRequired: true) { AttemptsLeft = triesLeft });
 
-    private static AgentFrame Accepted(string session, string mode) => Message(DeskOps.Accepted, new DeskAccepted(session, mode));
+    private static AgentFrame Accepted(string session, string mode, DateTimeOffset? until) => Message(DeskOps.Accepted, new DeskAccepted(session, mode) { Until = until });
 
     private static AgentFrame ModeChanged(string session, string mode, string reason) => Message(DeskOps.Mode, new DeskModeChanged(session, mode, reason));
 
