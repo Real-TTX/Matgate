@@ -882,8 +882,9 @@ public sealed class DeskRegistry
 
     // ---- running sessions (for the pages of the host program and the journal)
 
-    // A viewer takes the host and a session starts (waiting for the answer of the host: Mode is null). Null when somebody else has it. It gives it back with EndViewer.
-    public DeskActiveSession? BeginSession(string deskId, string hostName, string viewer, Guid viewerId = default)
+    // A viewer takes the host and a session starts (waiting for the answer of the host: Mode is null). Null when somebody else has it. It gives it back with EndViewer (or EndSession).
+    // Step 13: the session's id, whether the viewer has no account and the relay node it runs on, for the pages of the host program.
+    public DeskActiveSession? BeginSession(string deskId, string hostName, string viewer, Guid viewerId = default, string? session = null, bool anonymous = false, string? node = null)
     {
         lock (_gate)
         {
@@ -892,15 +893,46 @@ public sealed class DeskRegistry
                 return null;
             }
 
-            var session = new DeskActiveSession { DeskId = deskId, HostName = hostName, Viewer = viewer, ViewerId = viewerId, Started = _clock() };
-            _sessions[deskId] = session;
-            Touch(deskId, session.Started);
-            return session;
+            var active = new DeskActiveSession { DeskId = deskId, HostName = hostName, Viewer = viewer, ViewerId = viewerId, Started = _clock(), Session = session, Anonymous = anonymous, Node = node };
+            _sessions[deskId] = active;
+            Touch(deskId, active.Started);
+            return active;
+        }
+    }
+
+    // Whether somebody has the host right now (a viewer, or an anonymous session that is being opened).
+    public bool HasSession(string deskId)
+    {
+        lock (_gate)
+        {
+            return _sessions.ContainsKey(deskId);
+        }
+    }
+
+    // Gives back this very session (a newer one of the same host is left alone).
+    public void EndSession(string deskId, DeskActiveSession active)
+    {
+        lock (_gate)
+        {
+            if (_sessions.TryGetValue(deskId, out var current) && ReferenceEquals(current, active))
+            {
+                _sessions.Remove(deskId);
+            }
+        }
+    }
+
+    // Changes what the pages show of a running session (its end, its mode on a node) under the registry's lock.
+    internal void UpdateSession(Action change)
+    {
+        lock (_gate)
+        {
+            change();
         }
     }
 
     // The mode the session runs in now (the host said yes; or it changed: control granted or taken back).
-    public void SetSessionMode(string deskId, string mode)
+    // prove: the session proves the PC's id (DeskPcId.Proven) - not one of a viewer without an account (step 13): whoever registers a host could connect to it anonymously himself.
+    public void SetSessionMode(string deskId, string mode, bool prove = true)
     {
         lock (_gate)
         {
@@ -909,7 +941,10 @@ public sealed class DeskRegistry
                 session.StartMode ??= mode;
                 session.Mode = mode;
                 session.ControlGranted |= mode == DeskModes.Control && session.StartMode == DeskModes.View;
-                MarkProven(deskId, _clock());
+                if (prove)
+                {
+                    MarkProven(deskId, _clock());
+                }
             }
         }
     }

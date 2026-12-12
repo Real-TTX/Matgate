@@ -36,6 +36,7 @@ public sealed class DeskSettingsStore
                 DisplayName = displayName ?? "",
                 MaxDevicesPerAccount = _settings.MaxDevicesPerAccount,
                 QuickDeskUnattended = _settings.QuickDeskUnattended,
+                AnonymousConnections = _settings.AnonymousConnections,
             });
             _store.SaveSettings(Copy(_settings));
         }
@@ -57,6 +58,7 @@ public sealed class DeskSettingsStore
         DisplayName = DeskSettings.CleanName(settings.DisplayName),
         MaxDevicesPerAccount = DeskSettings.NormalizeMaxDevices(settings.MaxDevicesPerAccount),
         QuickDeskUnattended = settings.QuickDeskUnattended,
+        AnonymousConnections = settings.AnonymousConnections,
     };
 
     private static DeskSettings Copy(DeskSettings settings) => new()
@@ -65,5 +67,6 @@ public sealed class DeskSettingsStore
         DisplayName = settings.DisplayName,
         MaxDevicesPerAccount = settings.MaxDevicesPerAccount,
         QuickDeskUnattended = settings.QuickDeskUnattended,
+        AnonymousConnections = settings.AnonymousConnections,
     };
 }

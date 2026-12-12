@@ -5,7 +5,9 @@
 
       ids of hosts (DeskRegistry), invitations, the connection of a host (AgentLink, the "attach" side), the passing on between host and viewer (DeskRelay),
       the tokens of apps (AppDeviceStore: PKCE sign-in, mgd_ tokens), the QuickDesk program handed out under the name of an invitation (QuickDeskFiles) and
-      the throttles of the open ways (DeskQuickLimiter, DeskDownloadLimiter).
+      the throttles of the open ways (DeskQuickLimiter, DeskDownloadLimiter, DeskAnonymousLimiter).
+    Step 13: anonymous viewers (DeskAnonymous), the signed tickets of a session (Nodes/DeskTickets), the relay nodes the coordinator hands sessions to (Nodes/DeskNodes) and the
+      node itself (Nodes/DeskRelayNode: AddDeskRelayNode / MapDeskRelayNode - the same library, another host program or the same image in another role).
 
     What the library does not know is where things are kept and who the people are: the host program gives it
       IDeskStore      invitations, the fixed ids of devices, the settings, the tokens of apps   (Matgate: JSON files in its data folder, as before)
@@ -21,11 +23,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Mat.Desk.Server</RootNamespace>
-    <VersionPrefix>0.4.0</VersionPrefix>
+    <VersionPrefix>0.5.0</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Step 13: the tickets of relay nodes are signed with Ed25519, which .NET has no class for. Fully managed (nothing native to ship), and the version SSH.NET pulls into Matgate. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>
 
   <!-- The tests that run the registry without a socket (DeskRegistry.Claim). -->

@@ -77,7 +77,11 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     }
 
     // The viewer's socket, to its end. Everything that happened goes to the journal once.
-    public async Task ServeViewerAsync(WebSocket socket, DeskViewer viewer, DeskTarget target, DeskScreenRequest request, CancellationToken cancellationToken)
+    public Task ServeViewerAsync(WebSocket socket, DeskViewer viewer, DeskTarget target, DeskScreenRequest request, CancellationToken cancellationToken) =>
+        ServeViewerAsync(socket, viewer, target, request, DeskSessionTerms.Default, cancellationToken);
+
+    // The same with what the caller already knows about the session (step 13: an anonymous viewer, a session on a relay node - DeskSessionTerms).
+    public async Task ServeViewerAsync(WebSocket socket, DeskViewer viewer, DeskTarget target, DeskScreenRequest request, DeskSessionTerms terms, CancellationToken cancellationToken)
     {
         var entry = new DeskLogEntry
         {
@@ -87,31 +91,46 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             DeskId = target.DeskId,
             HostName = target.HostName,
             HostKind = target.Kind,
+            Anonymous = terms.Anonymous,
+            Node = terms.Node,
+            // Somebody without an account is known by nothing else.
+            Address = terms.Anonymous && viewer.Address.Length > 0 ? viewer.Address : null,
         };
 
         await using var queue = new ViewerQueue(socket);
-        if (registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName, viewer.UserId) is null)
+        var active = terms.Reservation ?? registry.BeginSession(target.DeskId, target.HostName, viewer.DisplayName, viewer.UserId, request.Session, terms.Anonymous, terms.Node);
+        if (active is null)
         {
             queue.Post(Denied(request.Session, DeskDeniedReasons.Busy));
             entry.Outcome = DeskDeniedReasons.Busy;
             entry.Mode = DeskModes.Normalize(request.Mode);
-            Finish(entry);
+            Finish(entry, terms);
             return;
         }
 
         var link = target.Link;
-        var state = new SessionState(registry, target, DeskModes.Normalize(request.Mode), request.ModeGiven);
+        var state = new SessionState(registry, target, DeskModes.Normalize(request.Mode), request.ModeGiven) { Limit = terms.Limit, Clock = terms.Clock, Active = active, OnUntil = terms.Accepted, Anonymous = terms.Anonymous };
         var decision = new Decision(queue);
         var opened = 0;
         var greeted = 0;
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var deadlines = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var listener = new HostListener(request.Session, queue, decision, state, permanent is null ? null : frame => permanent.OnHostFrameAsync(request.Session, frame, link));
+        var listener = new HostListener(request.Session, queue, decision, state, permanent is null || terms.Anonymous ? null : frame => permanent.OnHostFrameAsync(request.Session, frame, link));
         link.ListenScreen(request.Session, listener);
         try
         {
             _ = HelloDeadlineAsync(() => Volatile.Read(ref greeted) == 1, queue, reading, deadlines.Token);
             _ = OpenWhenAcceptedAsync(link, request, state, queue, decision, reading, () => Interlocked.Exchange(ref opened, 1), viewer.DisplayName, cancellationToken);
+            if (terms.Limit is { } limit)
+            {
+                _ = LimitAsync(request.Session, limit, state, queue, decision, reading, deadlines.Token);
+            }
+
+            if (terms.Stop is { } stop)
+            {
+                _ = StoppedAsync(request.Session, stop, state, queue, decision, reading, deadlines.Token);
+            }
+
             while (socket.State is WebSocketState.Open or WebSocketState.CloseSent)
             {
                 AgentFrame? frame;
@@ -153,14 +172,19 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     }
                     else
                     {
+                        // An anonymous viewer is "Anonym" to the host whatever it calls itself, and never the one whose invitation the host started with (the password is always asked).
                         await link.SendEventAsync(DeskOps.Hello, ToData(new DeskHello(
                             request.Session,
-                            viewer.DisplayName,
-                            settings.Current.DisplayName is { Length: > 0 } name ? name : options.DefaultName,
-                            target.InviteOwnerId == viewer.UserId,
+                            terms.Anonymous ? DeskApi.AnonymousViewer : viewer.DisplayName,
+                            terms.Server ?? (settings.Current.DisplayName is { Length: > 0 } name ? name : options.DefaultName),
+                            !terms.Anonymous && target.InviteOwnerId == viewer.UserId,
                             request.Picture,
                             request.Quality,
-                            wanted)));
+                            wanted)
+                        {
+                            Anonymous = terms.Anonymous,
+                            Limit = terms.Limit is { } seconds ? LimitSeconds(seconds) : null,
+                        }));
                         _ = AnswerDeadlineAsync(request.Session, decision, AnswerTimeout, deadlines.Token);
                     }
 
@@ -197,7 +221,12 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 if (frame.Op == DeskOps.OfferPermanent)
                 {
                     // Step 11 B: the supporter offers permanent access. Only in an accepted session; what is checked and what is asked is DeskPermanentAccess's.
-                    if (permanent is null)
+                    // Never for somebody without an account (step 13): there is nobody the device could belong to. Not journaled - a stranger could repeat it as often as they like.
+                    if (terms.Anonymous)
+                    {
+                        queue.Post(Message(DeskOps.Permanent, new DeskPermanentState(request.Session, DeskPermanentStates.Refused, DeskPermanentRefusals.NotAllowed)));
+                    }
+                    else if (permanent is null)
                     {
                         queue.Post(Message(DeskOps.Permanent, new DeskPermanentState(request.Session, DeskPermanentStates.Refused, DeskPermanentRefusals.NotSupported)));
                     }
@@ -240,7 +269,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         {
             deadlines.Cancel();
             link.StopListeningScreen(request.Session, listener);
-            if (permanent is not null)
+            if (permanent is not null && !terms.Anonymous)
             {
                 await permanent.ViewerLeftAsync(request.Session, link);
             }
@@ -267,10 +296,69 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             entry.Outcome = decision.Result ?? "none";
             entry.Mode = state.StartMode ?? state.Requested;
             entry.ControlGranted = state.ControlGranted;
-            registry.EndViewer(target.DeskId);
+            // Why it ended is written where it matters (anonymous sessions, those of a node) or when the server ended it; a line of a signed-in viewer looks as it always did.
+            var reason = state.EndReason ?? (entry.Outcome != Accepted ? entry.Outcome : state.HostGone ? DeskDeniedReasons.Gone : "closed");
+            if (terms.Anonymous || terms.Node is not null || state.EndReason is not null)
+            {
+                entry.EndReason = reason;
+            }
+
+            registry.EndSession(target.DeskId, active);
             decision.TryDecide("none", null);
-            Finish(entry);
+            Finish(entry, terms);
         }
+    }
+
+    // How a limit goes into desk.hello: whole seconds, at least one.
+    private static int LimitSeconds(TimeSpan limit) => Math.Max(1, (int)Math.Ceiling(limit.TotalSeconds));
+
+    // A limited session (an anonymous viewer) ends when its time from desk.accepted is up - here, whatever the host does: the viewer is told why, and both sides end.
+    private async Task LimitAsync(string session, TimeSpan limit, SessionState state, ViewerQueue queue, Decision decision, CancellationTokenSource reading, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await decision.Outcome.WaitAsync(cancellationToken) != Accepted)
+            {
+                return;
+            }
+
+            await Task.Delay(limit, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await EndForAsync(session, ScreenEnded.TimeLimit, state, queue, reading);
+    }
+
+    // An administrator ended the session (DeskSessionStop).
+    private async Task StoppedAsync(string session, DeskSessionStop stop, SessionState state, ViewerQueue queue, Decision decision, CancellationTokenSource reading, CancellationToken cancellationToken)
+    {
+        string reason;
+        try
+        {
+            reason = await stop.Requested.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        // Before an answer the viewer is told what it would be told for a host that went away; the outcome is "none" (nobody answered).
+        decision.TryDecide("none", Denied(session, DeskDeniedReasons.Gone));
+        await EndForAsync(session, reason, state, queue, reading);
+    }
+
+    private async Task EndForAsync(string session, string reason, SessionState state, ViewerQueue queue, CancellationTokenSource reading)
+    {
+        if (!state.TryEnd(reason))
+        {
+            return;
+        }
+
+        queue.Post(new AgentFrame { Kind = "evt", Op = ScreenEnded.Op, Data = new JsonObject { ["session"] = session, ["reason"] = reason } });
+        await EndAsync(queue, reading);
     }
 
     // The viewer of a session in "view" asks for control. A device does not ask anybody (nobody sits at it): the person's rights decide - one who may only watch is told no, anybody
@@ -314,12 +402,29 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
     private static string? SafeText(AgentFrame frame, string name) => frame.Data?[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-    private void Finish(DeskLogEntry entry)
+    private static DateTimeOffset? SafeTime(AgentFrame frame, string name) =>
+        SafeText(frame, name) is { } text && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var time) ? time : null;
+
+    private void Finish(DeskLogEntry entry, DeskSessionTerms terms)
     {
         entry.Ended = DateTimeOffset.UtcNow;
-        audit.Record(entry);
-        logger.LogInformation("Desk session: {User} on {DeskId} ({Host}, {Kind}) from {Started:u} to {Ended:u}: {Outcome}, mode {Mode}{Granted}.",
-            entry.UserName, entry.DeskId, entry.HostName, entry.HostKind, entry.Started, entry.Ended, entry.Outcome, entry.Mode ?? "-", entry.ControlGranted ? " (control granted)" : "");
+        if (terms.Journal)
+        {
+            audit.Record(entry);
+        }
+
+        try
+        {
+            terms.Finished?.Invoke(entry);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "The end of desk session on {DeskId} could not be passed on.", entry.DeskId);
+        }
+
+        logger.LogInformation("Desk session: {User} on {DeskId} ({Host}, {Kind}) from {Started:u} to {Ended:u}: {Outcome}, mode {Mode}{Granted}{Anonymous}{Node}{Reason}.",
+            entry.UserName, entry.DeskId, entry.HostName, entry.HostKind, entry.Started, entry.Ended, entry.Outcome, entry.Mode ?? "-", entry.ControlGranted ? " (control granted)" : "",
+            entry.Anonymous ? ", anonymous from " + entry.Address : "", entry.Node is null ? "" : ", on node " + entry.Node, entry.EndReason is null ? "" : ", ended: " + entry.EndReason);
     }
 
     // The answer of the host decides: accepted -> the screen opens; anything else ends the session after the viewer has been told.
@@ -449,6 +554,50 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     private sealed class SessionState(DeskRegistry registry, DeskTarget target, string requested, bool explicitMode)
     {
         private volatile string _mode = DeskModes.Control;
+        private string? _endReason;
+        private volatile bool _hostGone;
+
+        // Step 13: how long the session may run from desk.accepted (null: no limit), by which clock, the registry's entry of it (for its end on the pages) and who wants to know the end.
+        public TimeSpan? Limit { get; init; }
+
+        public Func<DateTimeOffset> Clock { get; init; } = () => DateTimeOffset.UtcNow;
+
+        public DeskActiveSession? Active { get; init; }
+
+        public Action<DateTimeOffset>? OnUntil { get; init; }
+
+        // The viewer has no account (its session does not prove the PC's id).
+        public bool Anonymous { get; init; }
+
+        // Why the server ended the session (time_limit, admin); null when the viewer or the host did.
+        public string? EndReason => Volatile.Read(ref _endReason);
+
+        // The host's side went away while the session ran.
+        public bool HostGone => _hostGone;
+
+        public bool TryEnd(string reason) => Interlocked.CompareExchange(ref _endReason, reason, null) is null;
+
+        public void MarkHostGone() => _hostGone = true;
+
+        // When a limited session ends, said when the host says yes: the host's own end (it counts its time itself and says until when) but never later than the server's - an older
+        // host that says nothing gets the server's. Null for a session without a limit.
+        public DateTimeOffset? Accept(DateTimeOffset? fromHost)
+        {
+            if (Limit is not { } limit)
+            {
+                return fromHost;
+            }
+
+            var own = Clock() + limit;
+            var until = fromHost is { } given && given < own ? given : own;
+            if (Active is { } active)
+            {
+                registry.UpdateSession(() => active.Until = until);
+            }
+
+            OnUntil?.Invoke(until);
+            return until;
+        }
 
         public DeskTarget Target { get; } = target;
 
@@ -479,7 +628,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             var mode = Requested == DeskModes.View || grantedByHost == DeskModes.View || Target.WatchOnly ? DeskModes.View : DeskModes.Control;
             StartMode = mode;
             _mode = mode;
-            registry.SetSessionMode(Target.DeskId, mode);
+            registry.SetSessionMode(Target.DeskId, mode, prove: !Anonymous);
             return mode;
         }
 
@@ -493,7 +642,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
 
             ControlGranted |= mode == DeskModes.Control && StartMode == DeskModes.View;
             _mode = mode;
-            registry.SetSessionMode(Target.DeskId, mode);
+            registry.SetSessionMode(Target.DeskId, mode, prove: !Anonymous);
         }
 
         // The frame that tells the viewer the mode it starts in; none for a viewer that did not name one.
@@ -561,7 +710,9 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                     {
                         // The host sets the mode it let the viewer in with (one that knows modes always does; an older one says nothing, which is control, and was only asked for control).
                         var mode = state.Start(DeskModes.Normalize(SafeText(frame, "mode")));
-                        decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(session, mode)), state.StartFrame(session));
+                        // Step 13: a limited session says until when - the host's word, passed on (and set by the server for a host that says nothing).
+                        var until = state.Accept(SafeTime(frame, "until"));
+                        decision.TryDecide(Accepted, Message(DeskOps.Accepted, new DeskAccepted(session, mode) { Until = until }), state.StartFrame(session));
                     }
 
                     break;
@@ -603,6 +754,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         {
             if (!decision.TryDecide(DeskDeniedReasons.Gone, Denied(session, DeskDeniedReasons.Gone)))
             {
+                state.MarkHostGone();
                 // The host went away while the screen was on: the viewer is told, and its socket closes.
                 queue.Post(new AgentFrame { Kind = "evt", Op = "screen.error", Data = new JsonObject { ["message"] = "The connection to the host was lost." } });
                 _ = queue.CloseAsync();

@@ -23,6 +23,14 @@ public sealed partial class HtmlViews
             _ => de ? "Ohne Antwort beendet" : "Ended without an answer",
         };
 
+        // Step 13: why the server ended a session (only the ones it ended itself are worth a word).
+        string? EndReason(string? reason) => reason switch
+        {
+            "time_limit" => de ? "Zeitlimit" : "time limit",
+            "admin" => de ? "vom Administrator beendet" : "ended by the administrator",
+            _ => null,
+        };
+
         string ModeName(string mode) => mode switch
         {
             DeskModes.View => de ? "Nur ansehen" : "View only",
@@ -77,6 +85,10 @@ public sealed partial class HtmlViews
                         <label class="check"><input type="checkbox" name="quickDeskUnattended" value="on"{{Checked(desk.Settings.QuickDeskUnattended)}}> <span>{{(de ? "Dauerhafter Zugriff aus QuickDesk" : "Permanent access from QuickDesk")}} <span class="muted">– {{(de ? "ein Supporter darf in einer laufenden Sitzung anbieten, dass dieser Rechner künftig ohne Nachfrage erreichbar ist; der Kunde entscheidet am Rechner" : "a supporter may offer, in a running session, that the machine stays reachable without asking; the customer decides at the machine")}}</span></span></label>
                         <label class="bf-field"><span>{{(de ? "Geräte je Konto (höchstens)" : "Devices per account (at most)")}}</span><input type="number" name="maxDevices" min="1" max="{{DeskApi.MaxDevicesPerAccountLimit}}" value="{{desk.Settings.MaxDevicesPerAccount}}" data-desk-max-devices><small class="muted">{{(de ? "Gilt für den unbeaufsichtigten Zugriff aus ThixDesk und den dauerhaften Zugriff aus QuickDesk." : "Applies to unattended access from ThixDesk and permanent access from QuickDesk.")}}</small></label>
                     </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>{{(de ? "Anonyme Verbindungen" : "Anonymous connections")}}</legend>
+                        <label class="check"><input type="checkbox" name="anonymousConnections" value="on"{{Checked(desk.Settings.AnonymousConnections)}} data-desk-anonymous> <span>{{(de ? "Anonyme Verbindungen" : "Anonymous connections")}} <span class="muted">– {{(de ? "wer kein Konto hat, darf sich mit ID und Kennwort mit einem QuickDesk-Rechner verbinden – nie mit einem Gerät, immer mit Nachfrage am Rechner, der „ANONYME VERBINDUNG“ zeigt, und höchstens 15 Minuten je Verbindung" : "a viewer without an account may connect to a QuickDesk machine with its ID and password - never to a device, always with the question at the machine, which shows \"ANONYMOUS CONNECTION\", and at most 15 minutes per connection")}}</span></span></label>
+                    </fieldset>
                     <div class="bf-fields">
                         <label class="bf-field"><span>{{(de ? "Anzeigename" : "Display name")}}</span><input type="text" name="displayName" value="{{A(desk.Settings.DisplayName)}}" maxlength="60" placeholder="Matgate" autocomplete="off"><small class="muted">{{(de ? "So nennen die Apps diesen Server, und so sieht ihn die Person am Rechner („… möchte zugreifen“)." : "What the apps call this server, and what the person at the machine sees (\"... wants to access\").")}}</small></label>
                     </div>
@@ -88,11 +100,11 @@ public sealed partial class HtmlViews
         var rows = string.Join("", desk.Recent.Select(entry => $$"""
             <tr>
                 <td data-sort-value="{{entry.Started.UtcDateTime:O}}">{{E(When(entry.Started))}}{{(entry.Ended is { } ended ? " – " + E(ended.ToLocalTime().ToString("HH:mm")) : "")}}</td>
-                <td>{{E(entry.UserName)}}</td>
+                <td>{{E(entry.UserName)}}{{(entry.Anonymous ? " <span class=\"badge\" data-desk-log-anonymous>" + (de ? "anonym" : "anonymous") + "</span> <span class=\"muted\">" + E(entry.Address ?? "") + "</span>" : "")}}{{(entry.Node is { } node ? " <span class=\"badge\">" + E((de ? "über " : "via ") + node) + "</span>" : "")}}</td>
                 <td>{{E(entry.HostName)}} <span class="muted">{{E(DeskApi.FormatId(entry.DeskId))}}</span></td>
                 <td><span class="badge">{{E(entry.HostKind == "device" ? (de ? "Gerät" : "Device") : "QuickDesk")}}</span></td>
                 <td>{{E(ModeOf(entry))}}</td>
-                <td>{{E(DeviceEvent(entry) ?? Outcome(entry.Outcome))}}</td>
+                <td>{{E(DeviceEvent(entry) ?? Outcome(entry.Outcome))}}{{(EndReason(entry.EndReason) is { } why ? " <span class=\"muted\">(" + E(why) + ")</span>" : "")}}</td>
             </tr>
             """));
         var headers = $$"""<th data-sortable>{{(de ? "Zeit" : "Time")}}</th><th data-sortable>{{(de ? "Wer" : "Who")}}</th><th data-sortable>{{(de ? "Rechner" : "Machine")}}</th><th data-sortable>{{(de ? "Art" : "Kind")}}</th><th data-sortable>{{(de ? "Modus" : "Mode")}}</th><th data-sortable>{{(de ? "Ergebnis" : "Result")}}</th>""";
@@ -124,13 +136,22 @@ public sealed partial class HtmlViews
             </section>
             """;
 
+        // Step 13: an anonymous session says so (and until when it may run), one on a relay node names the node.
+        string LiveExtras(Mat.Desk.Server.DeskActiveSession session) =>
+            (session.Anonymous ? $" <span class=\"badge\" data-desk-live-anonymous>{(de ? "anonym" : "anonymous")}</span>" : "")
+            + (session.Until is { } until ? $" <span class=\"muted\">{E((de ? "bis " : "until ") + until.ToLocalTime().ToString("HH:mm"))}</span>" : "")
+            + (session.Node is { } node ? $" <span class=\"badge\" data-desk-live-node=\"{A(node)}\">{E((de ? "über " : "via ") + node)}</span>" : "")
+            + (session.Anonymous && session.Session is { } id
+                ? $" <form method=\"post\" action=\"/admin/desk/close\" style=\"display:inline\" data-desk-live-close>{Csrf(context)}<input type=\"hidden\" name=\"session\" value=\"{A(id)}\"><button type=\"submit\" class=\"danger\">{(de ? "Beenden" : "End")}</button></form>"
+                : "");
+
         var live = desk.Active.Count == 0
             ? ""
             : $$"""
                 <section class="bf-section" data-desk-live>
                     <h3>{{(de ? "Laufende Sitzungen" : "Running sessions")}}</h3>
                     <ul class="muted">
-                        {{string.Join("", desk.Active.Select(session => $"<li data-desk-live-row data-mode=\"{A(session.Mode ?? "waiting")}\">{E(session.Viewer)} → {E(session.HostName)} <span class=\"muted\">{E(DeskApi.FormatId(session.DeskId))}</span> <span class=\"badge\">{E(session.Mode is null ? (de ? "wartet auf Zustimmung" : "waiting for permission") : session.Mode == DeskModes.View ? (de ? "sieht" : "watching") : (de ? "steuert" : "controlling"))}</span></li>"))}}
+                        {{string.Join("", desk.Active.Select(session => $"<li data-desk-live-row data-mode=\"{A(session.Mode ?? "waiting")}\">{E(session.Viewer)} → {E(session.HostName)} <span class=\"muted\">{E(DeskApi.FormatId(session.DeskId))}</span> <span class=\"badge\">{E(session.Mode is null ? (de ? "wartet auf Zustimmung" : "waiting for permission") : session.Mode == DeskModes.View ? (de ? "sieht" : "watching") : (de ? "steuert" : "controlling"))}</span>{LiveExtras(session)}</li>"))}}
                     </ul>
                 </section>
                 """;

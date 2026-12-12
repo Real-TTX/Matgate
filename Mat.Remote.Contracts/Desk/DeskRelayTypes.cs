@@ -150,8 +150,11 @@ public static class DeskTicketText
 public sealed record NodeHeartbeat(string Name, string Address, string Version, IReadOnlyList<NodeSession> Sessions);
 
 // A session on a node: who (DeskId, the host's name), since when, until when (a limited session), anonymous, the bytes passed (both ways), its state ("waiting" for the
-// second socket, "open").
-public sealed record NodeSession(string Session, string DeskId, string HostName, DateTimeOffset Started, DateTimeOffset? Until, bool Anonymous, long Bytes, string State);
+// second socket, "open"). Mode: the mode it runs in once the host said yes (DeskModes), null before that - for the coordinator's list of running sessions.
+public sealed record NodeSession(string Session, string DeskId, string HostName, DateTimeOffset Started, DateTimeOffset? Until, bool Anonymous, long Bytes, string State)
+{
+    public string? Mode { get; init; }
+}
 
 // The coordinator's answer: the sessions the node is to end now (an administrator pressed "Beenden"), and the public key the tickets are signed with (base64url, raw 32 bytes) -
 // a node that was started without one takes it from here (the node key is the trust).
