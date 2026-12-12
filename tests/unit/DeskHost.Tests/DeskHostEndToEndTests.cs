@@ -199,10 +199,12 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
         // Reads on until the host's frame with this op (whatever else comes before - pictures, sound - is skipped).
         public async Task<AgentFrame> ExpectAnyAsync(string op)
         {
+            // Each frame must come within Wait and the wanted one within a minute: a host that keeps sending pictures but never this frame must fail the test, not hang the run.
+            using var overall = new CancellationTokenSource(TimeSpan.FromMinutes(1));
             while (true)
             {
                 _pending ??= ReadAsync();
-                var frame = await _pending.WaitAsync(Wait) ?? throw new InvalidOperationException($"The socket closed while waiting for {op}.");
+                var frame = await _pending.WaitAsync(Wait, overall.Token) ?? throw new InvalidOperationException($"The socket closed while waiting for {op}.");
                 _pending = null;
                 if (frame.Op == op)
                 {

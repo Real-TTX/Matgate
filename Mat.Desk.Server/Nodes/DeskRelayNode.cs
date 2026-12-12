@@ -121,6 +121,12 @@ public sealed class DeskRelayNode
         }
 
         var slot = _slots.GetOrAdd(session, _ => new Slot(session, ticket, _options.Clock()));
+        if (_closed.ContainsKey(session))
+        {
+            // Close ran between the check above and GetOrAdd and found no slot: this one is given up as well, so the socket does not wait until its ticket runs out.
+            slot.Cancel();
+        }
+
         if (!slot.Take(ticket.Role))
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
