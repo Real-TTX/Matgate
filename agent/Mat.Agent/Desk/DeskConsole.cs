@@ -24,6 +24,8 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
             Log = text => WriteLine("  (" + text + ")"),
             NewPassword = newPassword,
             PcKeyProvider = pcKey,
+            // The console names an anonymous connection as one (ANONYMOUS CONNECTION in the question and the status line, with the time left).
+            AllowAnonymous = true,
         };
         var host = new DeskHost(options);
         host.Notice += notice => WriteLine("  " + Describe(notice));
@@ -55,7 +57,7 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
     private static string Describe(DeskHost host) => host.State switch
     {
         DeskState.Online => host.DeskId is { } id
-            ? $"Online.  ID: {DeskApi.FormatId(id)}{(host.IdIsFixed ? $" (this PC's ID, kept {host.IdKeptDays} days without use)" : host.FixedIdBusy ? " (this PC's fixed ID is busy - this ID is good for this start only)" : "")}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({viewer} {ModeVerb(host.ViewerMode, host.HasSession)})" : "")
+            ? $"Online.  ID: {DeskApi.FormatId(id)}{(host.IdIsFixed ? $" (this PC's ID, kept {host.IdKeptDays} days without use)" : host.FixedIdBusy ? " (this PC's fixed ID is busy - this ID is good for this start only)" : "")}   Password: {host.Password}" + (host.Viewer is { } viewer ? $"   ({(host.ViewerAnonymous ? Anonymous : viewer)} {ModeVerb(host.ViewerMode, host.HasSession)}{TimeLeft(host.SessionUntil)})" : "")
             : "Online.",
         DeskState.Reconnecting => "Connection lost - trying again (the ID stays for two minutes).",
         DeskState.Failed => "The server will not have this host: " + Reason(host.Problem),
@@ -75,6 +77,13 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
         DeskNoticeKind.SoundStopped => "The viewer stopped listening.",
         _ => notice.Kind.ToString(),
     };
+
+    // Step 13: a viewer without an account is never shown by a name of its own.
+    private const string Anonymous = "ANONYMOUS CONNECTION:";
+
+    private static string TimeLeft(DateTimeOffset? until) => until is { } end
+        ? $", ends by itself at {end.ToLocalTime():HH:mm:ss} ({Math.Max(0, (int)Math.Ceiling((end - DateTimeOffset.UtcNow).TotalMinutes))} min left)"
+        : "";
 
     private static string ModeVerb(string? mode, bool watching) => (mode, watching) switch
     {
@@ -104,7 +113,9 @@ public sealed class DeskConsole(TextReader input, TextWriter output)
         var wants = request.Kind == DeskRequestKind.ControlRequest
             ? "wants to control this PC now (so far only watching)"
             : request.Mode == DeskModes.View ? "wants to look at this screen (watch only)" : "wants to control this PC";
-        WriteLine($"{request.Viewer} from {request.Server} {wants}" + (request.Invited ? " (with the invitation of this program)" : "") + ". Allow? [y/N]");
+        var who = request.Anonymous ? $"{Anonymous} somebody without an account" : request.Viewer;
+        var limit = request.Limit is { } most ? $" (it ends by itself after {Math.Ceiling(most.TotalMinutes)} minutes)" : "";
+        WriteLine($"{who} from {request.Server} {wants}" + (request.Invited ? " (with the invitation of this program)" : "") + limit + ". Allow? [y/N]");
         using var withdrawn = request.Cancelled.Register(() =>
         {
             WriteLine("  The question is withdrawn.");

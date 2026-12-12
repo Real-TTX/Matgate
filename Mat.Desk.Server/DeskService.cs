@@ -11,7 +11,8 @@ public sealed class DeskService(
     DeskQuickLimiter limiter,
     IDeskDirectory directory,
     IDeskAudit audit,
-    DeskServerOptions options)
+    DeskServerOptions options,
+    DeskNodes? nodes = null)
 {
     // The app that signs in for the Desk-API (client_id of /app/authorize).
     public const string App = "thixdesk";
@@ -45,16 +46,35 @@ public sealed class DeskService(
     public DeskInfo Info(string version)
     {
         var current = settings.Current;
+        var quickDesk = current.QuickDesk != DeskApi.QuickOff;
+        List<string> features = [.. DeskApi.Features];
+        if (directory.SupportsDevices)
+        {
+            features.Add(DeskApi.FeatureUnattended);
+            if (current.QuickDeskUnattended && quickDesk)
+            {
+                features.Add(DeskApi.FeatureQuickDeskUnattended);
+            }
+        }
+
+        // Step 13: anonymous viewers where the administrator allows them (they reach QuickDesk hosts only); relay while a node takes sessions.
+        if (current.AnonymousConnections && quickDesk)
+        {
+            features.Add(DeskApi.FeatureAnonymous);
+        }
+
+        if (nodes is { AnyHealthy: true })
+        {
+            features.Add(DeskApi.FeatureRelay);
+        }
+
         return new DeskInfo(
             DeskApi.Version,
             options.Kind,
             current.DisplayName.Length > 0 ? current.DisplayName : options.DefaultName,
             version,
-            current.QuickDesk != DeskApi.QuickOff,
-            !directory.SupportsDevices ? DeskApi.Features
-                : current.QuickDeskUnattended && current.QuickDesk != DeskApi.QuickOff
-                    ? [.. DeskApi.Features, DeskApi.FeatureUnattended, DeskApi.FeatureQuickDeskUnattended]
-                    : [.. DeskApi.Features, DeskApi.FeatureUnattended])
+            quickDesk,
+            features)
         {
             QuickDeskMode = current.QuickDesk,
         };
@@ -373,7 +393,14 @@ public sealed class DeskService(
     public bool IsInviteValid(string? code) => registry.IsInviteValid(code);
 
     // The sessions that run or wait for the host's answer right now (the pages of the host program show them with their mode).
+    // Step 13: with the anonymous ones and those on relay nodes (DeskActiveSession.Anonymous, Until, Node).
     public IReadOnlyList<DeskActiveSession> ActiveSessions() => registry.ActiveSessions();
+
+    // Step 13: the relay nodes as their heartbeats tell them (empty for a server without nodes).
+    public IReadOnlyList<DeskNodeState> Nodes() => nodes?.Nodes() ?? [];
+
+    // Step 13: an administrator ends an anonymous session or one on a relay node ("Beenden"). False for any other.
+    public bool CloseSession(string session) => nodes?.Close(session) ?? false;
 
     // The setting of the server: whether QuickDesk may be used at all.
     public bool QuickDeskAllowed => settings.Current.QuickDesk != DeskApi.QuickOff;

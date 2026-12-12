@@ -32,6 +32,12 @@ namespace Mat.Desk.Server;
 //   DELETE /app/api/desk/devices/{deskId} Bearer mgd_ take one of the person's own devices away (204; 404); ?scope=all: an administrator takes any (403 for anybody else). An agent that is online and that an app set up removes itself (desk.uninstall).
 //   GET  /app/api/desk/{deskId}/screen   WebSocket, Bearer mgd_  the screen of a host (the handshake is passed on to the host); ?mode=view|control (the mode in desk.hello counts first)
 //   GET  /desk/quick/{invite}/{system}   anonymous    the QuickDesk program of an invitation, renamed for this server (windows, macos, macos-x64; QuickDeskFiles); ten requests a minute for an address (429)
+//   POST /api/desk/anonymous             anonymous    step 13: a viewer without an account asks for a session with a QuickDesk host (AnonymousRequest -> AnonymousResponse; 429 too_many_requests,
+//                                                     403 anonymous_off / not_anonymous / host_too_old, 404 unknown_id, 409 busy; ten a minute for an address, thirty an hour for an id)
+//   GET  /r/{session}                    WebSocket    step 13: the anonymous viewer's socket while the coordinator serves the session itself (no healthy node, or a host without "relay"):
+//                                                     its ticket as "Authorization: Bearer" or query "ticket", plus the query of the screen; any other ticket gets 401
+//   POST /api/desk/nodes/heartbeat       Bearer node key  step 13: a relay node's heartbeat (NodeHeartbeat -> NodeHeartbeatAnswer); 404 when the server has no node keys
+//   POST /api/desk/nodes/report          Bearer node key  step 13: the end of a session on a node (NodeSessionReport; 204) - journaled, the host is free again
 //
 //   app.MapDeskAppSignIn("login")               the end of the app sign-in (the page that asks the person, /app/authorize, is the host program's):
 //   POST /app/api/token                  anonymous    the app trades its one-time code for its token (AppTokenResponse; 400 invalid_grant); the host's rate limit policy goes on it
@@ -56,7 +62,12 @@ public static class DeskEndpoints
         services.TryAddSingleton(_ => new DeskPermits());
         services.TryAddSingleton<DeskPermanentAccess>();
         services.TryAddSingleton<DeskRelay>();
+        services.TryAddSingleton(_ => new DeskAnonymousLimiter());
+        services.TryAddSingleton(provider => new DeskTickets(provider.GetRequiredService<DeskServerOptions>()));
+        services.TryAddSingleton<DeskNodes>();
+        services.TryAddSingleton<DeskAnonymous>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DeskIdCleanup>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DeskNodeSweep>());
         return services;
     }
 
@@ -76,6 +87,10 @@ public static class DeskEndpoints
         app.MapDelete("/app/api/desk/devices/{deskId}", RemoveDeviceAsync).AllowAnonymous();
         app.Map("/app/api/desk/{deskId}/screen", ScreenAsync).AllowAnonymous();
         app.MapGet("/desk/quick/{invite}/{system}", QuickDownloadAsync).AllowAnonymous();
+        app.MapPost(DeskApi.AnonymousPath, AnonymousAsync).AllowAnonymous();
+        app.Map("/r/{session}", RelaySocketAsync).AllowAnonymous();
+        app.MapPost(DeskApi.NodeHeartbeatPath, NodeHeartbeatAsync).AllowAnonymous();
+        app.MapPost(DeskApi.NodeReportPath, NodeReportAsync).AllowAnonymous();
         return app;
     }
 
@@ -456,20 +471,13 @@ public static class DeskEndpoints
             return;
         }
 
-        var query = context.Request.Query;
-        var session = query["session"].ToString();
+        var session = context.Request.Query["session"].ToString();
         if (session.Length == 0)
         {
             session = "d" + Guid.NewGuid().ToString("N");
         }
 
-        var picture = query["picture"].ToString();
-        if (picture.Length == 0)
-        {
-            picture = DeskApi.PictureTiles;
-        }
-
-        if (!ScreenOps.SessionIdPattern.IsMatch(session) || picture is not (DeskApi.PictureTiles or DeskApi.PictureH264))
+        if (ScreenRequest(context.Request.Query, session) is not { } request)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -487,21 +495,147 @@ public static class DeskEndpoints
             return;
         }
 
-        var request = new DeskScreenRequest(
+        var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName, options.ClientAddress(context));
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);
+    }
+
+    // What a viewer asks for in the address of its screen (ScreenPath, and the same on "/r/{session}"); null for a picture there is none of. defaultMode: the mode when the address names none.
+    internal static DeskScreenRequest? ScreenRequest(IQueryCollection query, string session, string defaultMode = DeskModes.Control)
+    {
+        var picture = query["picture"].ToString();
+        if (picture.Length == 0)
+        {
+            picture = DeskApi.PictureTiles;
+        }
+
+        if (!ScreenOps.SessionIdPattern.IsMatch(session) || picture is not (DeskApi.PictureTiles or DeskApi.PictureH264))
+        {
+            return null;
+        }
+
+        var named = query["mode"].ToString();
+        return new DeskScreenRequest(
             session,
             picture,
             query["quality"].ToString() is { Length: > 0 and <= 16 } quality ? quality : "auto",
-            query["resolution"].ToString() is { Length: > 0 and <= 16 } resolution2 ? resolution2 : "native",
+            query["resolution"].ToString() is { Length: > 0 and <= 16 } resolution ? resolution : "native",
             // Without a monitor (or a negative one) the host shows the primary one.
             int.TryParse(query["monitor"], out var monitor) ? monitor : -1,
             int.TryParse(query["maxWidth"], out var maxWidth) ? maxWidth : 2560,
             int.TryParse(query["fitWidth"], out var fitWidth) ? Math.Clamp(fitWidth, 0, 16384) : 0,
             int.TryParse(query["fitHeight"], out var fitHeight) ? Math.Clamp(fitHeight, 0, 16384) : 0,
-            DeskModes.Normalize(query["mode"].ToString()),
-            query["mode"].ToString().Length > 0,
+            DeskModes.Normalize(named.Length > 0 ? named : defaultMode),
+            named.Length > 0,
             ScreenFrames.IsMark(query[ScreenFrames.SelfMark]) ? query[ScreenFrames.SelfMark].ToString() : "");
-        var viewer = new DeskViewer(person.Id, person.UserName, person.ShownName, options.ClientAddress(context));
-        using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        await relay.ServeViewerAsync(socket, viewer, target, request, context.RequestAborted);
+    }
+
+    // The ticket of a socket on "/r/{session}": "Authorization: Bearer <ticket>", or the query "ticket" (a browser cannot set headers on a WebSocket).
+    internal static string? TicketOf(HttpRequest request)
+    {
+        var header = request.Headers.Authorization.ToString();
+        if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return header[7..].Trim();
+        }
+
+        return request.Query["ticket"].ToString() is { Length: > 0 } ticket ? ticket : null;
+    }
+
+    // Step 13: an anonymous viewer asks for a session (DeskAnonymous). Errors as AnonymousErrors.
+    private static async Task<IResult> AnonymousAsync(HttpContext context, DeskAnonymous anonymous, DeskServerOptions options)
+    {
+        AnonymousRequest? body;
+        try
+        {
+            body = await context.Request.ReadFromJsonAsync<AnonymousRequest>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            body = null;
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        var result = await anonymous.RequestAsync(body, options.ClientAddress(context), options.PublicAddress(context));
+        return result.Outcome switch
+        {
+            DeskAnonymous.Outcome.Ok => Results.Json(result.Response, DeskApi.Json),
+            DeskAnonymous.Outcome.TooMany => Results.Json(new { error = AnonymousErrors.TooMany }, statusCode: StatusCodes.Status429TooManyRequests),
+            DeskAnonymous.Outcome.Off => Results.Json(new { error = AnonymousErrors.Off }, statusCode: StatusCodes.Status403Forbidden),
+            DeskAnonymous.Outcome.NotAnonymous => Results.Json(new { error = AnonymousErrors.NotAnonymous }, statusCode: StatusCodes.Status403Forbidden),
+            DeskAnonymous.Outcome.HostTooOld => Results.Json(new { error = AnonymousErrors.HostTooOld }, statusCode: StatusCodes.Status403Forbidden),
+            DeskAnonymous.Outcome.Busy => Results.Json(new { error = AnonymousErrors.Busy }, statusCode: StatusCodes.Status409Conflict),
+            _ => Results.Json(new { error = AnonymousErrors.UnknownId }, statusCode: StatusCodes.Status404NotFound),
+        };
+    }
+
+    // Step 13: the anonymous viewer's socket of a session the coordinator serves itself. Whatever is wrong with the ticket, the answer is the same 401. What is wrong with the request
+    // itself (no WebSocket, a picture there is none of) is refused before the ticket is looked at: neither the ticket nor the host is used up by a request that cannot be served.
+    private static async Task RelaySocketAsync(string session, HttpContext context, DeskAnonymous anonymous)
+    {
+        if (!context.WebSockets.IsWebSocketRequest || ScreenRequest(context.Request.Query, session) is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        if (anonymous.TakeViewer(session, TicketOf(context.Request), out var ticket) is not { } reservation || ticket is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        try
+        {
+            var request = ScreenRequest(context.Request.Query, session, ticket.Mode)!;
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            await anonymous.ServeViewerAsync(socket, reservation, request, context.RequestAborted);
+        }
+        finally
+        {
+            // Whatever happened (the upgrade failed, the relay never started): the host is free again. After a relay this changes nothing - its end gave the host back.
+            anonymous.Abandon(reservation);
+        }
+    }
+
+    private static async Task<IResult> NodeHeartbeatAsync(HttpContext context, DeskNodes nodes)
+    {
+        var beat = await ReadAsync<NodeHeartbeat>(context);
+        return nodes.Heartbeat(context.Request.Headers.Authorization.ToString(), beat, out var answer) switch
+        {
+            DeskNodes.KeyCheck.Ok => Results.Json(answer, DeskApi.Json),
+            var problem => NodeProblem(problem),
+        };
+    }
+
+    private static async Task<IResult> NodeReportAsync(HttpContext context, DeskNodes nodes)
+    {
+        var report = await ReadAsync<NodeSessionReport>(context);
+        return nodes.Report(context.Request.Headers.Authorization.ToString(), report) switch
+        {
+            DeskNodes.KeyCheck.Ok => Results.NoContent(),
+            var problem => NodeProblem(problem),
+        };
+    }
+
+    private static IResult NodeProblem(DeskNodes.KeyCheck problem) => problem switch
+    {
+        DeskNodes.KeyCheck.NoNodes => Results.NotFound(),
+        DeskNodes.KeyCheck.Wrong => Results.Unauthorized(),
+        DeskNodes.KeyCheck.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+        _ => Results.BadRequest(),
+    };
+
+    private static async Task<T?> ReadAsync<T>(HttpContext context)
+        where T : class
+    {
+        try
+        {
+            return await context.Request.ReadFromJsonAsync<T>(DeskApi.Json, context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 }

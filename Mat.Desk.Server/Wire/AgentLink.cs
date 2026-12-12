@@ -341,6 +341,37 @@ public sealed class AgentLink : IDisposable
         };
     }
 
+    // Ends the connection the polite way (step 13: a relay node lets a host's session leg go when the session is over): what was sent before goes out, the close frame follows, and the
+    // other side has "wait" to answer it before the socket is cut.
+    public async Task CloseAsync(TimeSpan wait)
+    {
+        try
+        {
+            if (_socket.State == WebSocketState.Open)
+            {
+                using var cancel = new CancellationTokenSource(wait);
+                await _sendLock.WaitAsync(cancel.Token);
+                try
+                {
+                    await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", cancel.Token);
+                }
+                finally
+                {
+                    _sendLock.Release();
+                }
+            }
+
+            await Completion.WaitAsync(wait);
+        }
+        catch (Exception exception) when (exception is WebSocketException or OperationCanceledException or TimeoutException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            Dispose();
+        }
+    }
+
     public void Dispose()
     {
         _closed.Cancel();

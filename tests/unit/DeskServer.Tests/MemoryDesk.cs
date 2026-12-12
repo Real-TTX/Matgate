@@ -44,13 +44,13 @@ internal sealed class MemoryDesk : IDeskStore, IDeskAudit
         }
     }
 
-    public DeskSettings LoadSettings() => new() { QuickDesk = Settings.QuickDesk, DisplayName = Settings.DisplayName, MaxDevicesPerAccount = Settings.MaxDevicesPerAccount, QuickDeskUnattended = Settings.QuickDeskUnattended };
+    public DeskSettings LoadSettings() => new() { QuickDesk = Settings.QuickDesk, DisplayName = Settings.DisplayName, MaxDevicesPerAccount = Settings.MaxDevicesPerAccount, QuickDeskUnattended = Settings.QuickDeskUnattended, AnonymousConnections = Settings.AnonymousConnections };
 
     public void SaveSettings(DeskSettings settings)
     {
         lock (_gate)
         {
-            Settings = new DeskSettings { QuickDesk = settings.QuickDesk, DisplayName = settings.DisplayName, MaxDevicesPerAccount = settings.MaxDevicesPerAccount, QuickDeskUnattended = settings.QuickDeskUnattended };
+            Settings = new DeskSettings { QuickDesk = settings.QuickDesk, DisplayName = settings.DisplayName, MaxDevicesPerAccount = settings.MaxDevicesPerAccount, QuickDeskUnattended = settings.QuickDeskUnattended, AnonymousConnections = settings.AnonymousConnections };
         }
     }
 

@@ -33,6 +33,10 @@ public static class MatgateDesk
         services.AddSingleton<IDeskStore>(provider => provider.GetRequiredService<DeskJsonStore>());
         services.AddSingleton<IDeskAudit>(provider => provider.GetRequiredService<DeskJsonStore>());
         services.AddSingleton<IDeskDirectory, MatgateDeskDirectory>();
+        // Step 13: the key the tickets of anonymous sessions are signed with, kept in the data folder (desk-ticket.key, made the first time it is needed).
+        services.AddSingleton(provider => new DeskTickets(
+            provider.GetRequiredService<DeskServerOptions>(),
+            Path.Combine(provider.GetRequiredService<JsonDataStore>().DataDirectory, "desk-ticket.key")));
         return services.AddDeskServer(options =>
         {
             options.Kind = Mat.Remote.Contracts.Desk.DeskApi.KindMatgate;
@@ -52,6 +56,11 @@ public static class MatgateDesk
 
             options.QuickDeskCacheFolder = Path.Combine(
                 Environment.GetEnvironmentVariable("MATGATE_DATA_DIR") is { Length: > 0 } data ? data : Path.GetTempPath(), "quickdesk");
+            // Step 13: the relay nodes that may report here, each with its key (MATGATE_DESK_NODE_KEYS, comma-separated "name=key" pairs, e.g. "server1=secret1,server2=secret2" - a
+            // key speaks for its node only; none: no nodes, every session runs on Matgate itself).
+            options.NodeKeys = (Environment.GetEnvironmentVariable("MATGATE_DESK_NODE_KEYS") ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
             options.QuickDeskNeedsHttpsMessage = "QuickDesk needs the https address of this server (MAT_PUBLIC_URL).";
             // MAT_PUBLIC_URL where it is set (behind a proxy, in MatOS), else the address of the request: the address goes into the name of the QuickDesk file, so
             // it has to be the one the other computer can use.

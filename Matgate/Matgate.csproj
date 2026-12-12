@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- The H.264 encoder of Matgate's own display engine is called through function pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <VersionPrefix>0.76.0</VersionPrefix>
+    <VersionPrefix>0.77.0</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,6 +32,9 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.13" />
     <PackageReference Include="QRCoder" Version="1.8.0" />
+    <!-- Pulled in by Microsoft.IdentityModel.Tokens (JwtBearer, SqlClient) as 10.0.2, which has a known
+         vulnerability (GHSA-jhxf-6qff-p2jg, NU1903): lift it to the latest 10.0 service release. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

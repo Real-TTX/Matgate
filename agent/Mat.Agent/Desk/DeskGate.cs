@@ -20,6 +20,10 @@ namespace Matgate.Agent.Desk;
 //
 // Each of these is only done when the person at the machine allows it (DeskPolicy, changeable at any time), is shown to that person as a notice
 // (DeskNotice) and is told to the viewer (DeskSessionFeatures), so the viewer's switches follow what the host really does.
+//
+// Step 13: one gate serves more than one connection - the attach socket and, for a session the server put on a relay node, that session's relay leg (DeskHost). A session belongs to the
+// connection its hello came on (DeskHandshake.SenderOf): its screen opens and its input counts only there, and whatever the host tells it (the features, the end of the screen, "revoked")
+// goes out there. A connection that goes ends only its own session. desk.relay (the server's order to open a relay leg) goes to the host's relay callback.
 public sealed class DeskGate : IAgentPlugin
 {
     private readonly IAgentPlugin _screen;
@@ -28,16 +32,20 @@ public sealed class DeskGate : IAgentPlugin
     private readonly DeskFiles _files;
     private readonly Action<DeskNotice> _notice;
     private readonly DeskPermanentHost? _permanent;
+    private readonly Func<DeskRelayOrder, Task>? _relay;
     private readonly Dictionary<string, ImageUpload> _imageUploads = [];
-    private Func<AgentFrame, Task>? _send;
-    private Func<AgentFrame, Task>? _guardOf;
-    private Func<AgentFrame, Task>? _guard;
+    // The connection's sender as the screen plugin gets it, one wrapper per connection (Guard).
+    private readonly Dictionary<Func<AgentFrame, Task>, Func<AgentFrame, Task>> _guards = [];
     private bool _audio;
     private bool _inputPaused;
 
-    public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null, DeskPermanentHost? permanent = null)
+    // relay (step 13): what the host does with the server's desk.relay (open the session's relay leg; it returns at once, and tells a failure on the attach socket the host has at that moment).
+    // Without it the host does not say it can ("relay" in its hello).
+    public DeskGate(IAgentPlugin screen, DeskHandshake handshake, DeskPolicy? policy = null, DeskFiles? files = null, Action<DeskNotice>? notice = null, DeskPermanentHost? permanent = null,
+        Func<DeskRelayOrder, Task>? relay = null)
     {
         _permanent = permanent;
+        _relay = relay;
         if (permanent is not null)
         {
             permanent.Changed += PermanentChanged;
@@ -48,10 +56,11 @@ public sealed class DeskGate : IAgentPlugin
         _policy = policy ?? new DeskPolicy();
         _files = files ?? new DeskFiles();
         _notice = notice ?? (_ => { });
-        // A session that was accepted has ended (bye, lost connection): the screen of that viewer stops.
-        _handshake.AcceptedEnded = async session =>
+        // A session that was accepted has ended (bye, lost connection, its time ran out): the screen of that viewer stops and tells it why (screen.ended "closed" / "time_limit") - on the
+        // connection the session ran on.
+        _handshake.AcceptedEnded = async end =>
         {
-            _permanent?.SessionEnded(session);
+            _permanent?.SessionEnded(end.Session);
             _files.DiscardAll();
             lock (_imageUploads)
             {
@@ -59,9 +68,10 @@ public sealed class DeskGate : IAgentPlugin
             }
 
             StopSound();
-            if (_send is { } send)
+            if (end.Send is { } send)
             {
-                await _screen.EventAsync(new AgentFrame { Kind = "evt", Op = "screen.close", Data = new JsonObject { ["session"] = session } }, Guard(send));
+                var close = new JsonObject { ["session"] = end.Session, ["reason"] = end.Reason };
+                await _screen.EventAsync(new AgentFrame { Kind = "evt", Op = "screen.close", Data = close }, Guard(send));
             }
         };
         _policy.Changed += () => _ = PolicyChangedAsync();
@@ -86,7 +96,7 @@ public sealed class DeskGate : IAgentPlugin
             _inputPaused = paused;
         }
 
-        if (opened && _handshake.AcceptedSession is { } session && _send is { } send)
+        if (opened && _handshake.AcceptedSession is { } session && _handshake.SenderOf(session) is { } send)
         {
             _ = ReleaseHeldAsync(session, send);
         }
@@ -106,8 +116,26 @@ public sealed class DeskGate : IAgentPlugin
     public void Describe(JsonArray plugins, JsonObject hello)
     {
         _screen.Describe(plugins, hello);
-        // A server asks this host for the mode "view" only when it says it knows it (an older host would let a watcher steer).
-        hello["deskFeatures"] = _permanent is null ? new JsonArray(DeskApi.HostFeatureViewMode) : new JsonArray(DeskApi.HostFeatureViewMode, DeskApi.HostFeaturePermanent);
+        // A server asks this host for the mode "view" only when it says it knows it (an older host would let a watcher steer). Step 13: it sends an anonymous viewer only to a host that names
+        // the connection so and ends it after the limit - the handshake ends it, the program's window names it, so only a program that opted in says so (DeskHandshake.AllowAnonymous) -,
+        // and a relay order only to a host that opens relay legs.
+        var features = new JsonArray(DeskApi.HostFeatureViewMode);
+        if (_handshake.AllowAnonymous)
+        {
+            features.Add(DeskApi.HostFeatureAnonymous);
+        }
+
+        if (_relay is not null)
+        {
+            features.Add(DeskApi.HostFeatureRelay);
+        }
+
+        if (_permanent is not null)
+        {
+            features.Add(DeskApi.HostFeaturePermanent);
+        }
+
+        hello["deskFeatures"] = features;
     }
 
     public bool Answers(string op) => _screen.Answers(op);
@@ -115,12 +143,11 @@ public sealed class DeskGate : IAgentPlugin
     public async Task<AgentFrame> AnswerAsync(AgentFrame request, Func<AgentFrame, Task> send, CancellationToken cancellationToken)
     {
         var session = request.Text("session");
-        if (!_handshake.IsAccepted(session))
+        if (!_handshake.IsAccepted(session, send))
         {
             throw new InvalidOperationException("The person at this machine has not allowed it.");
         }
 
-        _send = send;
         if (request.Op == "screen.open" && request.Data is { } open)
         {
             // The gate holds the session to its mode itself; the screen is not told (it would hold it to "view" for good, also after control is granted).
@@ -145,10 +172,26 @@ public sealed class DeskGate : IAgentPlugin
 
     public async Task EventAsync(AgentFrame frame, Func<AgentFrame, Task> send)
     {
-        _send = send;
+        if (frame.Op == DeskOps.Relay)
+        {
+            // Step 13: the server puts a session on a relay node. Not a viewer's word: the host opens the leg (on its own task) and serves that one session there.
+            if (_relay is not null && frame.Data is { } data && data.Deserialize<DeskRelayOrder>(DeskApi.Json) is { } order)
+            {
+                await _relay(order);
+            }
+
+            return;
+        }
+
         if (_permanent is not null && DeskPermanentHost.TakesEvent(frame.Op))
         {
-            // Step 11 B: the question about permanent access and the permit. Outside the handshake: the person's yes is asked for here, and only here.
+            // Step 11 B: the question about permanent access and the permit. Outside the handshake: the person's yes is asked for here, and only here. Never for a viewer without an account
+            // (step 13; the server refuses it as well).
+            if (frame.Op == DeskOps.OfferPermanent && _handshake.IsAnonymous(frame.Text("session")))
+            {
+                return;
+            }
+
             await _permanent.EventAsync(frame, send);
             return;
         }
@@ -165,9 +208,15 @@ public sealed class DeskGate : IAgentPlugin
         }
 
         var session = frame.Text("session");
-        if (!_handshake.IsAccepted(session))
+        if (!_handshake.IsAccepted(session, send))
         {
             return;
+        }
+
+        if (frame.Op == "screen.close")
+        {
+            // Why a screen ends is the host's to say (DeskSessionEnd), not the viewer's.
+            frame.Data?.Remove("reason");
         }
 
         try
@@ -202,13 +251,22 @@ public sealed class DeskGate : IAgentPlugin
         }
     }
 
+    // A connection is gone: the session that came on it ends (and with it its screen); a session on another connection (step 13: a relay leg while the attach socket drops) goes on.
     public void Detached(Func<AgentFrame, Task> send)
     {
-        _permanent?.SessionEnded(null);
-        _handshake.AbortAsync().GetAwaiter().GetResult();
-        _files.DiscardAll();
-        StopSound();
+        _handshake.AbortAsync(send).GetAwaiter().GetResult();
+        if (_handshake.Viewer is null)
+        {
+            _permanent?.SessionEnded(null);
+            _files.DiscardAll();
+            StopSound();
+        }
+
         _screen.Detached(Guard(send));
+        lock (_guards)
+        {
+            _guards.Remove(send);
+        }
     }
 
     // The person took control back: whatever the viewer held down on the machine is let go, what it was sending (files, a picture for the clipboard) is dropped.
@@ -220,7 +278,7 @@ public sealed class DeskGate : IAgentPlugin
             _imageUploads.Clear();
         }
 
-        if (_send is { } send)
+        if (_handshake.SenderOf(session) is { } send)
         {
             try
             {
@@ -492,17 +550,20 @@ public sealed class DeskGate : IAgentPlugin
     // ---- what the machine sends
 
     // The connection's sender as the screen plugin gets it: what the machine copies and plays goes to the viewer only when the person allows it
-    // (and the clipboard only as text or picture). The same wrapper for the same sender - the screen plugin finds its sessions by it.
+    // (and the clipboard only as text or picture). The same wrapper for the same sender, per connection - the screen plugin finds its sessions by it (step 13: the attach socket and a
+    // relay leg each keep theirs; Detached lets go of it).
     private Func<AgentFrame, Task> Guard(Func<AgentFrame, Task> send)
     {
-        if (_guard is not null && Equals(_guardOf, send))
+        lock (_guards)
         {
-            return _guard;
-        }
+            if (!_guards.TryGetValue(send, out var guard))
+            {
+                guard = frame => FromMachine(frame, send);
+                _guards[send] = guard;
+            }
 
-        _guardOf = send;
-        _guard = frame => FromMachine(frame, send);
-        return _guard;
+            return guard;
+        }
     }
 
     private Task FromMachine(AgentFrame frame, Func<AgentFrame, Task> send)
@@ -543,7 +604,7 @@ public sealed class DeskGate : IAgentPlugin
     {
         try
         {
-            if (_handshake.AcceptedSession is not { } session || _send is not { } send)
+            if (_handshake.AcceptedSession is not { } session || _handshake.SenderOf(session) is not { } send)
             {
                 return;
             }

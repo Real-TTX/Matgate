@@ -29,6 +29,7 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "matgate-deskhost-" + Guid.NewGuid().ToString("N"));
     private readonly List<CancellationTokenSource> _stops = [];
+    private readonly List<Func<Task>> _cleanups = [];
     private WebApplication _app = null!;
     private ServerServices.JsonDataStore _store = null!;
     private ServerDesk.AppDeviceStore _devices = null!;
@@ -74,6 +75,12 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
             stop.Cancel();
         }
 
+        // What a test started next to Matgate (a relay node) goes first.
+        foreach (var cleanup in _cleanups)
+        {
+            await cleanup();
+        }
+
         await _app.StopAsync();
         await _app.DisposeAsync();
         if (Directory.Exists(_folder))
@@ -106,7 +113,9 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
 
     private sealed record Running(Matgate.Agent.Desk.DeskHost Host, Task Task, Questions Questions);
 
-    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null, string? pcKey = null, TimeSpan? controlTimeout = null)
+    // anonymous: the program shows anonymous connections as such (DeskHostOptions.AllowAnonymous), as QuickDesk does once its window has the label.
+    private async Task<Running> StartHostAsync(string? invite = null, Func<DateTimeOffset>? clock = null, bool waitOnline = true, TimeSpan? retry = null, string? downloads = null, string? pcKey = null, TimeSpan? controlTimeout = null,
+        bool anonymous = true, TimeSpan? relayConnectTimeout = null)
     {
         var questions = new Questions();
         var host = new Matgate.Agent.Desk.DeskHost(new DeskHostOptions
@@ -122,6 +131,8 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
             DownloadsFolder = downloads is null ? null : () => downloads,
             PcKeyProvider = pcKey is null ? null : _ => pcKey,
             ControlRequestTimeout = controlTimeout ?? TimeSpan.FromSeconds(60),
+            AllowAnonymous = anonymous,
+            RelayConnectTimeout = relayConnectTimeout ?? TimeSpan.FromSeconds(15),
         });
         var stop = new CancellationTokenSource();
         _stops.Add(stop);
@@ -188,10 +199,12 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
         // Reads on until the host's frame with this op (whatever else comes before - pictures, sound - is skipped).
         public async Task<AgentFrame> ExpectAnyAsync(string op)
         {
+            // Each frame must come within Wait and the wanted one within a minute: a host that keeps sending pictures but never this frame must fail the test, not hang the run.
+            using var overall = new CancellationTokenSource(TimeSpan.FromMinutes(1));
             while (true)
             {
                 _pending ??= ReadAsync();
-                var frame = await _pending.WaitAsync(Wait) ?? throw new InvalidOperationException($"The socket closed while waiting for {op}.");
+                var frame = await _pending.WaitAsync(Wait, overall.Token) ?? throw new InvalidOperationException($"The socket closed while waiting for {op}.");
                 _pending = null;
                 if (frame.Op == op)
                 {

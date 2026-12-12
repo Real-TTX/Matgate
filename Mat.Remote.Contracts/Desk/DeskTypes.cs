@@ -191,6 +191,12 @@ public static class DeskOps
     // server -> the agent of an installed device (event, no session): the device was taken away on the server - an agent that an app set up (DeskManaged) removes itself.
     public const string Uninstall = "desk.uninstall";
 
+    // server -> host (step 13, DeskRelayOrder): open this session's screen leg at a relay node. Only to a host with DeskApi.HostFeatureRelay.
+    public const string Relay = "desk.relay";
+
+    // host -> server (step 13, DeskRelayFailed): the host could not reach the node (the server ends the session for the viewer).
+    public const string RelayFailed = "desk.relayFailed";
+
     public const string Prefix = "desk.";
 }
 
@@ -252,7 +258,16 @@ public sealed record DeskUninstall(string Reason);
 // The viewer's first message. The server adds what the host may trust and the viewer cannot claim: the name of the supporter,
 // the server's name, and whether the supporter made the invitation this host started with (then no password, the question stays).
 // Mode (step 10): what the viewer wants - DeskModes.View (watch only) or DeskModes.Control; absent = control (an older viewer). The host names it when it asks the person at the machine.
-public sealed record DeskHello(string Session, string? Viewer = null, string? Server = null, bool InviteOwner = false, string? Picture = null, string? Quality = null, string? Mode = null);
+// Anonymous/Limit (step 13): the viewer has no account (Viewer is then DeskApi.AnonymousViewer, InviteOwner always false - the password is always asked); the session may run Limit seconds
+// from desk.accepted (DeskApi.AnonymousLimit). Only the server/node sets them, from what it checked itself - a host that knows them (HostFeatureAnonymous) names the connection
+// "ANONYME VERBINDUNG" and ends it itself when the time is up.
+public sealed record DeskHello(string Session, string? Viewer = null, string? Server = null, bool InviteOwner = false, string? Picture = null, string? Quality = null, string? Mode = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Anonymous { get; init; }
+
+    public int? Limit { get; init; }
+}
 
 // The host's answer: does it want a password?
 // "AttemptsLeft" is set when the host asks again after a wrong password (three tries, then DeskDenied "password" and a lock of 30 seconds).
@@ -265,7 +280,11 @@ public sealed record DeskPassword(string Session, string Password);
 
 // After the person at the machine said yes. Mode (step 10): the mode the session runs in - the host sets it (a host that knows modes always does); the server tells the viewer
 // the one that counts (control for a host that does not say, view when it forces watching: a device the person may only watch). A viewer goes by the one it gets from the server.
-public sealed record DeskAccepted(string Session, string? Mode = null);
+// Until (step 13): when a limited (anonymous) session ends - the host sets it, the server passes it on; null = no limit.
+public sealed record DeskAccepted(string Session, string? Mode = null)
+{
+    public DateTimeOffset? Until { get; init; }
+}
 
 // Reasons: "password" (wrong, too often), "declined" (the person said no), "busy" (somebody else watches), "gone" (the host left),
 // "timeout" (nobody answered), "view_unsupported" (step 10: the host cannot do the mode "view" - an older program; the server says it, the viewer may connect to control).

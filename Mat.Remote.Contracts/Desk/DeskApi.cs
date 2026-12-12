@@ -83,6 +83,46 @@ public static class DeskApi
     // "desk.offerPermanent" only to a host that says so.
     public const string HostFeaturePermanent = "permanent";
 
+    // ---- step 13 (docs/thixdesk-plan.md): anonymous viewers, relay nodes ----
+
+    // "anonymous": a viewer WITHOUT an account may connect to a QuickDesk host (QuickDesk, "Diesen PC freigeben") with the Desk-ID and the session password - never to a
+    // device of the unattended access, always with the password and the question at the PC, at most AnonymousLimit per connection. Listed only when the administrator allows it
+    // (DeskSettings.AnonymousConnections) and QuickDesk is not off. An app offers "connect without sign-in" only for a server that lists it.
+    public const string FeatureAnonymous = "anonymous";
+
+    // "relay": the server hands out sessions on relay nodes (POST /api/desk/anonymous answers a node's address). Listed while at least one node is healthy.
+    public const string FeatureRelay = "relay";
+
+    // The host's side (its hello's "deskFeatures"): "anonymous" = it reads DeskHello.Anonymous/Limit, shows "ANONYME VERBINDUNG" and ends the session itself after the limit. The
+    // server sends an anonymous viewer only to a host that says so. "relay" = it opens a session's screen leg at a relay node when the server orders it (DeskOps.Relay); a host
+    // without it gets its sessions over its attach socket as before.
+    public const string HostFeatureAnonymous = "anonymous";
+    public const string HostFeatureRelay = "relay";
+
+    // POST: an anonymous viewer asks for a session with a host (AnonymousRequest -> AnonymousResponse; AnonymousErrors). Rate-limited, no token.
+    public const string AnonymousPath = "/api/desk/anonymous";
+
+    // A relay node's calls to the server that hands out its sessions (the coordinator): every NodeHeartbeatInterval (NodeHeartbeat -> NodeHeartbeatAnswer), and the end of each
+    // session (NodeSessionReport). Both carry "Authorization: Bearer <node key>".
+    public const string NodeHeartbeatPath = "/api/desk/nodes/heartbeat";
+    public const string NodeReportPath = "/api/desk/nodes/report";
+
+    // A session's sockets on a relay node (and on the coordinator itself while no node is healthy): the viewer and the host connect to the same "/r/{session}", each with its
+    // ticket (query "ticket" - the browser cannot set headers on a WebSocket - or "Authorization: Bearer <ticket>"). The viewer adds the query of ScreenPath (picture, quality, ...).
+    public static string RelayPath(string session) => $"/r/{session}";
+
+    // How long one anonymous connection may run, counted from desk.accepted (the owner: "immer 15min begrenzt", "Nach 15min muss man sich immer neu verbinden"). Fixed in v1.
+    public static readonly TimeSpan AnonymousLimit = TimeSpan.FromMinutes(15);
+
+    // How long a ticket may wait to be used (it is used once); how often a node reports; when the coordinator counts a node as gone.
+    public static readonly TimeSpan TicketLifetime = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan NodeHeartbeatInterval = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan NodeHealthyFor = TimeSpan.FromSeconds(45);
+
+    // What the host is told for the viewer's name of an anonymous session (DeskHello.Viewer): never a name the viewer chose ("Microsoft Support"). Apps show their own words
+    // ("Anonym" / "Anonymous") by DeskRequest.Anonymous.
+    public const string AnonymousViewer = "Anonym";
+
     // The one-time permit has a prefix of its own (the agent's token, the host program's connection password, has none).
     public const string PermitPrefix = "mdp_";
 

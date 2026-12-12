@@ -1,6 +1,6 @@
 name: Desk tests
 
-# The unit tests of the desk side (docs/thixdesk-plan.md): the library Mat.Desk.Server on its own (DeskServer.Tests: sign-in of the apps, handshake, devices) and Matgate's
+# The unit tests of the desk side (docs/thixdesk-plan.md): the library Mat.Desk.Server on its own (DeskServer.Tests: sign-in of the apps, handshake, devices, anonymous viewers and relay nodes on two listeners) and Matgate's
 # use of it (Desk.Tests: data in the old format, relay, QuickDesk files). They need no Docker and no screen.
 on:
   pull_request:
