@@ -218,6 +218,13 @@ public sealed class ScreenPlugin : IAgentScreen
             }
         }
 
+        // For the tests: a machine that says no as a Mac without its permission does (MATGATE_AGENT_SCREEN_TEST_FAIL
+        // is the sentence it says).
+        if (TestMode && Environment.GetEnvironmentVariable("MATGATE_AGENT_SCREEN_TEST_FAIL") is { Length: > 0 } refusal)
+        {
+            throw new InvalidOperationException(refusal);
+        }
+
         var session = new ScreenSession(id, send, request, _config.Microphone, _config.Gamepads, Observe);
         ScreenSession? previous;
         lock (_gate)
@@ -242,6 +249,8 @@ public sealed class ScreenPlugin : IAgentScreen
                 ["monitors"] = Monitors(),
                 ["microphone"] = MicrophoneState,
                 ["gamepad"] = GamepadState,
+                // "blocked": the system drops mouse and keys (a Mac without "Accessibility") - the viewer says so.
+                ["input"] = TestMode ? Environment.GetEnvironmentVariable("MATGATE_AGENT_SCREEN_TEST_INPUT") ?? "ok" : ScreenPlatform.Current.InputState,
             },
         };
     }
@@ -851,13 +860,15 @@ internal sealed unsafe class ScreenSession
     {
         _thread = new Thread(Loop) { IsBackground = true, Name = "Matgate screen" };
         _thread.Start();
-        if (!_opened.Task.Wait(TimeSpan.FromSeconds(10)))
+        if (!((IAsyncResult)_opened.Task).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(10)))
         {
             Stop("error");
             throw new InvalidOperationException("The screen could not be captured.");
         }
 
-        return _opened.Task.Result;
+        // The capture's own exception, not one wrapped around it: its sentence is what the viewer sees (a Mac's
+        // missing permission, nobody signed in).
+        return _opened.Task.GetAwaiter().GetResult();
     }
 
     public void Stop(string reason)

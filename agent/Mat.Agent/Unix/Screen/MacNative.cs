@@ -27,19 +27,54 @@ internal struct CMTime
     public long Epoch;
 }
 
-// What the screen uses of macOS: CoreGraphics (the monitors, their picture, mouse and keys), VideoToolbox
-// with CoreMedia and CoreVideo (H.264 from the machine's own encoder), and the Objective-C runtime for the
-// pasteboard.
+[StructLayout(LayoutKind.Sequential)]
+internal struct CFRange
+{
+    public nint Location;
+    public nint Length;
+}
+
+// How sound comes in: rate, format and layout of its samples.
+[StructLayout(LayoutKind.Sequential)]
+internal struct AudioStreamBasicDescription
+{
+    public double SampleRate;
+    public uint FormatId;
+    public uint FormatFlags;
+    public uint BytesPerPacket;
+    public uint FramesPerPacket;
+    public uint BytesPerFrame;
+    public uint ChannelsPerFrame;
+    public uint BitsPerChannel;
+    public uint Reserved;
+}
+
+// One buffer of an AudioBufferList (which is a 32-bit count, then these, eight bytes in).
+[StructLayout(LayoutKind.Sequential)]
+internal struct AudioBuffer
+{
+    public uint Channels;
+    public uint ByteSize;
+    public nint Data;
+}
+
+// What the screen uses of macOS: CoreGraphics (the monitors, their modes, their picture and windows, mouse
+// and keys), VideoToolbox with CoreMedia and CoreVideo (H.264 from the machine's own encoder), the
+// accessibility API (bringing a window to the front), ScreenCaptureKit (the sound) and the Objective-C
+// runtime for the pasteboard and ScreenCaptureKit.
 internal static unsafe class Mac
 {
     private const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
     private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     private const string ApplicationServices = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
+    private const string HIServices = "/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices";
     private const string VideoToolbox = "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox";
     private const string CoreMedia = "/System/Library/Frameworks/CoreMedia.framework/CoreMedia";
     private const string CoreVideo = "/System/Library/Frameworks/CoreVideo.framework/CoreVideo";
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
+    public const string LibSystem = "/usr/lib/libSystem.B.dylib";
     public const string AppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
+    public const string ScreenCaptureKit = "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit";
 
     // A constant a framework exports as a variable (a CFString, a CFBoolean): its value.
     public static nint Constant(string library, string name) =>
@@ -59,6 +94,115 @@ internal static unsafe class Mac
 
     public static nint Dictionary(nint key, nint value) =>
         CFDictionaryCreate(0, &key, &value, 1, Address(CoreFoundation, "kCFTypeDictionaryKeyCallBacks"), Address(CoreFoundation, "kCFTypeDictionaryValueCallBacks"));
+
+    public static nint GraphicsConstant(string name) => Constant(CoreGraphics, name);
+
+    // A CFString of our own (released by whoever asked for it).
+    public static nint Text(string text)
+    {
+        fixed (char* characters = text)
+        {
+            return CFStringCreateWithCharacters(0, characters, text.Length);
+        }
+    }
+
+    // A CFString's text; null for anything that is not one.
+    public static string? StringOf(nint value)
+    {
+        if (value == 0 || CFGetTypeID(value) != CFStringGetTypeID())
+        {
+            return null;
+        }
+
+        var length = CFStringGetLength(value);
+        if (length <= 0)
+        {
+            return "";
+        }
+
+        var buffer = new char[length];
+        fixed (char* target = buffer)
+        {
+            CFStringGetCharacters(value, new CFRange { Location = 0, Length = length }, target);
+        }
+
+        return new string(buffer);
+    }
+
+    // A CFNumber as a whole number or as a fraction; null for anything that is not a number.
+    public static long? LongOf(nint value)
+    {
+        long number = 0;
+        return value != 0 && CFGetTypeID(value) == CFNumberGetTypeID() && CFNumberGetValue(value, 4, &number) != 0 ? number : null;
+    }
+
+    public static double? DoubleOf(nint value)
+    {
+        double number = 0;
+        return value != 0 && CFGetTypeID(value) == CFNumberGetTypeID() && CFNumberGetValue(value, 13, &number) != 0 ? number : null;
+    }
+
+    public static bool? BoolOf(nint value) =>
+        value != 0 && CFGetTypeID(value) == CFBooleanGetTypeID() ? CFBooleanGetValue(value) != 0 : null;
+
+    // An Objective-C BOOL as objc_msgSend hands it back: only the lowest byte counts.
+    public static bool Yes(nint value) => (value & 0xFF) != 0;
+
+    // An NSError's sentence, for the log.
+    public static string ErrorText(nint error)
+    {
+        if (error == 0)
+        {
+            return "no reason given";
+        }
+
+        var description = Send(error, sel_registerName("localizedDescription"));
+        var text = description == 0 ? null : Marshal.PtrToStringUTF8(Send(description, sel_registerName("UTF8String")));
+        return string.IsNullOrWhiteSpace(text) ? "error " + Send(error, sel_registerName("code")) : text;
+    }
+
+    // Whether this process may send mouse and keys. `ask`: if not, macOS shows the person at the Mac where it
+    // is allowed (and lists this program there).
+    public static bool Trusted(bool ask)
+    {
+        if (!ask)
+        {
+            return AXIsProcessTrusted() != 0;
+        }
+
+        var key = Constant(ApplicationServices, "kAXTrustedCheckOptionPrompt");
+        var ownKey = key == 0 ? Text("AXTrustedCheckOptionPrompt") : 0;
+        var options = Dictionary(key != 0 ? key : ownKey, True);
+        try
+        {
+            return AXIsProcessTrustedWithOptions(options) != 0;
+        }
+        finally
+        {
+            CFRelease(options);
+            if (ownKey != 0)
+            {
+                CFRelease(ownKey);
+            }
+        }
+    }
+
+    // The window server's number of a window the accessibility API names - a function of Apple's own that is
+    // not in its headers, but has been there for many years. Zero where it is not.
+    public static uint WindowOf(nint element)
+    {
+        if (WindowNumberFunction == 0 || element == 0)
+        {
+            return 0;
+        }
+
+        uint number = 0;
+        return ((delegate* unmanaged[Cdecl]<nint, uint*, int>)WindowNumberFunction)(element, &number) == 0 ? number : 0;
+    }
+
+    private static readonly nint WindowNumberFunction = Address(HIServices, "_AXUIElementGetWindow") is var found and not 0
+        ? found
+        : Address(ApplicationServices, "_AXUIElementGetWindow");
 
     // ---- monitors and their picture ------------------------------------------------------------------------
 
@@ -113,6 +257,55 @@ internal static unsafe class Mac
     [DllImport(ApplicationServices)]
     public static extern byte AXIsProcessTrusted();
 
+    [DllImport(ApplicationServices)]
+    private static extern byte AXIsProcessTrustedWithOptions(nint options);
+
+    // ---- the modes of a monitor ------------------------------------------------------------------------------
+
+    [DllImport(CoreGraphics)]
+    public static extern nint CGDisplayCopyAllDisplayModes(uint display, nint options);
+
+    [DllImport(CoreGraphics)]
+    public static extern nuint CGDisplayModeGetWidth(nint mode);
+
+    [DllImport(CoreGraphics)]
+    public static extern nuint CGDisplayModeGetHeight(nint mode);
+
+    [DllImport(CoreGraphics)]
+    public static extern double CGDisplayModeGetRefreshRate(nint mode);
+
+    [DllImport(CoreGraphics)]
+    public static extern byte CGDisplayModeIsUsableForDesktopGUI(nint mode);
+
+    [DllImport(CoreGraphics)]
+    public static extern int CGDisplaySetDisplayMode(uint display, nint mode, nint options);
+
+    [DllImport(CoreGraphics)]
+    public static extern void CGRestorePermanentDisplayConfiguration();
+
+    // ---- the windows ---------------------------------------------------------------------------------------
+
+    [DllImport(CoreGraphics)]
+    public static extern nint CGWindowListCopyWindowInfo(uint option, uint relativeToWindow);
+
+    [DllImport(CoreGraphics)]
+    public static extern byte CGRectMakeWithDictionaryRepresentation(nint dictionary, out CGRect rect);
+
+    [DllImport(ApplicationServices)]
+    public static extern nint AXUIElementCreateApplication(int pid);
+
+    [DllImport(ApplicationServices)]
+    public static extern int AXUIElementCopyAttributeValue(nint element, nint attribute, out nint value);
+
+    [DllImport(ApplicationServices)]
+    public static extern int AXUIElementSetAttributeValue(nint element, nint attribute, nint value);
+
+    [DllImport(ApplicationServices)]
+    public static extern int AXUIElementPerformAction(nint element, nint action);
+
+    [DllImport(ApplicationServices)]
+    public static extern int AXUIElementSetMessagingTimeout(nint element, float seconds);
+
     // ---- mouse and keys ------------------------------------------------------------------------------------
 
     [DllImport(CoreGraphics)]
@@ -158,6 +351,45 @@ internal static unsafe class Mac
 
     [DllImport(CoreFoundation)]
     private static extern nint CFDictionaryCreate(nint allocator, nint* keys, nint* values, nint count, nint keyCallbacks, nint valueCallbacks);
+
+    [DllImport(CoreFoundation)]
+    public static extern nint CFDictionaryGetValue(nint dictionary, nint key);
+
+    [DllImport(CoreFoundation)]
+    public static extern nint CFArrayGetCount(nint array);
+
+    [DllImport(CoreFoundation)]
+    public static extern nint CFArrayGetValueAtIndex(nint array, nint index);
+
+    [DllImport(CoreFoundation)]
+    public static extern nint CFRetain(nint value);
+
+    [DllImport(CoreFoundation)]
+    private static extern nuint CFGetTypeID(nint value);
+
+    [DllImport(CoreFoundation)]
+    private static extern nuint CFStringGetTypeID();
+
+    [DllImport(CoreFoundation)]
+    private static extern nuint CFNumberGetTypeID();
+
+    [DllImport(CoreFoundation)]
+    private static extern nuint CFBooleanGetTypeID();
+
+    [DllImport(CoreFoundation)]
+    private static extern nint CFStringGetLength(nint text);
+
+    [DllImport(CoreFoundation)]
+    private static extern void CFStringGetCharacters(nint text, CFRange range, char* buffer);
+
+    [DllImport(CoreFoundation)]
+    private static extern nint CFStringCreateWithCharacters(nint allocator, char* characters, nint length);
+
+    [DllImport(CoreFoundation)]
+    private static extern byte CFNumberGetValue(nint number, nint type, void* value);
+
+    [DllImport(CoreFoundation)]
+    private static extern byte CFBooleanGetValue(nint boolean);
 
     // ---- the encoder -----------------------------------------------------------------------------------------
 
@@ -209,7 +441,24 @@ internal static unsafe class Mac
     [DllImport(CoreMedia)]
     public static extern int CMVideoFormatDescriptionGetH264ParameterSetAtIndex(nint description, nuint index, out nint data, out nuint size, out nuint count, out int headerLength);
 
-    // ---- Objective-C (the pasteboard) --------------------------------------------------------------------------
+    // ---- sound -----------------------------------------------------------------------------------------------
+
+    [DllImport(CoreMedia)]
+    public static extern AudioStreamBasicDescription* CMAudioFormatDescriptionGetStreamBasicDescription(nint description);
+
+    [DllImport(CoreMedia)]
+    public static extern nint CMSampleBufferGetNumSamples(nint sample);
+
+    [DllImport(CoreMedia)]
+    public static extern int CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(nint sample, out nuint needed, byte* list, nuint size, nint structureAllocator, nint blockAllocator, uint flags, out nint block);
+
+    [DllImport(LibSystem)]
+    public static extern nint dispatch_queue_create(string label, nint attributes);
+
+    [DllImport(LibSystem)]
+    public static extern void dispatch_release(nint item);
+
+    // ---- Objective-C (the pasteboard, ScreenCaptureKit) ----------------------------------------------------------
 
     [DllImport(ObjC)]
     public static extern nint objc_getClass(string name);
@@ -231,6 +480,38 @@ internal static unsafe class Mac
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern nint Send(nint receiver, nint selector, nint first, nint second);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, nint first, nint second, nint third);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, nint first, nint second, nint third, nint fourth);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void Send(nint receiver, nint selector, CMTime time);
+
+    [DllImport(ObjC)]
+    public static extern nint objc_allocateClassPair(nint superclass, string name, nint extraBytes);
+
+    [DllImport(ObjC)]
+    public static extern void objc_registerClassPair(nint type);
+
+    [DllImport(ObjC)]
+    public static extern byte class_addMethod(nint type, nint selector, nint implementation, string types);
+
+    [DllImport(ObjC)]
+    public static extern byte class_addProtocol(nint type, nint protocol);
+
+    [DllImport(ObjC)]
+    public static extern nint objc_getProtocol(string name);
+
+    // A message by name: [receiver name] and [receiver name:argument].
+    public static nint Call(nint receiver, string selector) => Send(receiver, sel_registerName(selector));
+
+    public static nint Call(nint receiver, string selector, nint argument) => Send(receiver, sel_registerName(selector), argument);
+
+    // [[Class alloc] init]
+    public static nint New(string type) => Call(Call(objc_getClass(type), "alloc"), "init");
 
     [DllImport("libc", EntryPoint = "stat")]
     private static extern int Stat(string path, byte* description);

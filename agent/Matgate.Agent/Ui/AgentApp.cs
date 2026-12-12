@@ -37,17 +37,18 @@ internal sealed class AgentApp : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    // Runs the application until it is shut down; `start` shows what this start is for.
-    public static int Run(Action<AgentApp, IClassicDesktopStyleApplicationLifetime> start)
+    // Runs the application until it is shut down; `start` shows what this start is for. `dock`: a Mac shows it in
+    // the Dock (the setup, which is what the Mac's app opens); the icon in the menu bar and its windows have no
+    // place there.
+    public static int Run(Action<AgentApp, IClassicDesktopStyleApplicationLifetime> start, bool dock = false)
     {
         Started = start;
-        return Build().StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
+        return Build(dock).StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
     }
 
-    public static AppBuilder Build() => AppBuilder.Configure<AgentApp>()
+    public static AppBuilder Build(bool dock = false) => AppBuilder.Configure<AgentApp>()
         .UsePlatformDetect()
-        // An icon in the menu bar and a setup window: no place in the Dock.
-        .With(new MacOSPlatformOptions { ShowInDock = false })
+        .With(new MacOSPlatformOptions { ShowInDock = dock })
         .LogToTrace();
 
     // Whether this start can show a window at all: Windows and macOS always, Linux only with a desktop.

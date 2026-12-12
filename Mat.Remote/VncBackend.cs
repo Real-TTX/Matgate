@@ -51,6 +51,10 @@ internal sealed class VncBackend : IScreenBackend, IVncHandler, IScreenMeter
 
     public bool QualityColours => false;
 
+    // Once the server has told its screen layout (ExtendedDesktopSize) - which comes with its first picture, before
+    // anything is encoded. Apple's server never does.
+    public bool CanResize => _client?.CanResize ?? false;
+
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
         var client = new VncClient(

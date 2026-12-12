@@ -16,7 +16,7 @@ using Matgate.Agent.Ui;
 //                                      a desktop: this list
 //   matgate-agent run [--config path]  the agent itself (what the service or the logon task starts)
 //   matgate-agent setup [--port 7488] [--root Name=Path ...] [--no-claude] [--no-auto-update] [--no-screen]
-//                       [--no-tray] [--logo picture|--no-logo] [--dry-run]
+//                       [--no-tray] [--logo picture|--no-logo] [--tunnel|--no-tunnel] [--dry-run]
 //                       [--matgate-url address] [--name text] [--listen address] [--token-file file]
 //                       [--desk]   a device an app sets up for a desk server: the screen only, as a service, connected to --matgate-url with the token in --token-file
 //                       [--permit-file file --supporter name --server-name name --origin quickdesk]   step 11: instead of --token-file, the one-time permit of a QuickDesk session; it is
@@ -32,7 +32,10 @@ using Matgate.Agent.Ui;
 //   matgate-agent snapshot <dir>       every window as a picture, from sample data
 //   matgate-agent desk --server <url> [--invite code] [--name PC]
 //                                      share this screen through a desk server (ThixDesk, QuickDesk), ID and password on the console
+//   matgate-agent icon <file> [size] [--mac]  the agent's mark as a PNG (--mac: the icon of the Mac's app)
 //   matgate-agent --version
+// A Mac started from Finder may add a "-psn_..." of its own: that is no command.
+args = args.Where(argument => !argument.StartsWith("-psn_", StringComparison.Ordinal)).ToArray();
 var command = args.FirstOrDefault() ?? "";
 if (args.Length > 0)
 {
@@ -96,6 +99,8 @@ try
             // Draws every window into image files without showing them, from sample data (ANNA-PC) - for checking the
             // layout and for pictures that may be published.
             return OnWindowThread(() => Snapshot.Run(args.Length > 1 ? args[1] : "."));
+        case "icon":
+            return OnWindowThread(() => Snapshot.Icon(args.Length > 1 ? args[1] : "matgate-agent.png", args.Length > 2 && int.TryParse(args[2], out var iconSize) ? iconSize : 1024, args.Contains("--mac")));
         case "status":
             // What the tray icon sees, for a console.
             var portIndex = Array.IndexOf(args, "--port");
@@ -119,6 +124,14 @@ try
         case "screen-probe":
             // Says which screen the agent would show, and captures and encodes a little of it.
             return Matgate.Agent.Unix.Screen.UnixScreenProbe.Run(args);
+        case "mac-permissions":
+            // What the service starts in the session of whoever is signed in at a Mac: asks for the permissions
+            // the screen needs - never by hand.
+            return OperatingSystem.IsMacOS() ? Matgate.Agent.Unix.Screen.MacPermissions.Run() : 2;
+        case "login-window":
+            // What macOS starts at a Mac's sign-in window (a LaunchAgent of that window's session): starts the
+            // screen's helper there when the service asks - never by hand.
+            return OperatingSystem.IsMacOS() ? Matgate.Agent.Unix.Screen.MacLoginWindow.Run() : 2;
 #endif
         case "desk":
             return await RunDeskAsync(args, version);
@@ -230,7 +243,8 @@ static int RunSetupWindow(bool uninstall)
         return AgentInstall.RunElevated(uninstall ? ["uninstall", "--gui"] : [], wait: false) ? 0 : 1;
     }
 
-    return AgentApp.Run((_, lifetime) =>
+    // A window of its own in the Dock - the setup is what the Mac's app opens.
+    return AgentApp.Run(dock: true, start: (_, lifetime) =>
     {
         var setup = AgentSetup.Create(uninstall, AgentInstall.FindExisting(), InstallFromWindow, UninstallFromWindow);
         setup.Window.Finished += (_, _) => lifetime.Shutdown();
@@ -252,7 +266,8 @@ static SetupResult InstallFromWindow(SetupOptions options, Action<string> log)
     var lines = new List<string>();
     var arguments = AgentInstall.SetupArguments(options);
     arguments.Add("--result-json");
-    var ok = AgentInstall.RunElevated(arguments, wait: true, line =>
+    // This very program does the setup - an older one that is installed would install itself again.
+    var ok = AgentInstall.RunElevated(arguments, wait: true, self: true, output: line =>
     {
         if (line.StartsWith("RESULT ", StringComparison.Ordinal))
         {
@@ -324,6 +339,8 @@ static int RunSetup(string[] args)
             case "--shell": options.Shell = true; break;
             case "--no-auto-update": options.AutoUpdate = false; break;
             case "--no-screen": options.Screen = false; break;
+            case "--tunnel": options.Tunnel = true; break;
+            case "--no-tunnel": options.Tunnel = false; break;
             case "--logo": options.Logo = Path.GetFullPath(Next()); break;
             case "--no-logo": options.Logo = ""; break;
             case "--no-tray": options.Tray = false; break;
@@ -677,6 +694,11 @@ static async Task RunAgentAsync(string[] args, string version)
     {
         // Wanted, but something is missing on this machine: said once, with what to install.
         AgentLog.Write("Screen: " + noScreen);
+    }
+    else if (config.Screen && screen.IsAvailable && !Matgate.Agent.Screen.ScreenPlugin.TestMode)
+    {
+        // A Mac asks the person at it for what the screen needs, now rather than when somebody first looks.
+        Matgate.Agent.Screen.ScreenPlatform.Current.Prepare();
     }
 
     AgentStatus.OpenTerminals = () => terminals.Count;

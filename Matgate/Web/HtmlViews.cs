@@ -10319,7 +10319,10 @@ public sealed partial class HtmlViews
                     // pick a resolution by its numbers. Next to it the machine's own size, and the fixed sizes
                     // behind the third choice.
                     const choices = state.resolutionOptions || [];
-                    const fixed = choices.filter(item => item.value !== 'auto' && item.value !== 'native');
+                    // A machine that keeps its own resolution (a Mac) has no sizes to choose: the picture fits the
+                    // window in Matgate, or comes with every pixel.
+                    const keepsOwnSize = state.resizable === false;
+                    const fixed = keepsOwnSize ? [] : choices.filter(item => item.value !== 'auto' && item.value !== 'native');
                     const chosenFixed = fixed.some(item => item.value === state.resolution);
                     const list = document.createElement('div');
                     list.className = 'resolution-fixed-list';
@@ -10341,11 +10344,18 @@ public sealed partial class HtmlViews
                         sizes.push(opener);
                     }
                     resolutionOptions.replaceChildren(resolutionHeading(uiText.sizeHeading || 'Size'), resolutionChoices(sizes), list);
+                    if (keepsOwnSize && state.texts?.notResizable) {
+                        const note = document.createElement('p');
+                        note.className = 'resolution-note';
+                        note.dataset.notResizable = '1';
+                        note.textContent = state.texts.notResizable;
+                        resolutionOptions.appendChild(note);
+                    }
                     if (resolutionExtra) {
                         resolutionExtra.replaceChildren();
                         // The scale of "fit to window": a few steps to tap and a slider for everything between.
                         // Nobody has to know a resolution - the note says which one it comes to.
-                        if (typeof api.setScale === 'function') {
+                        if (typeof api.setScale === 'function' && !keepsOwnSize) {
                             const box = document.createElement('div');
                             box.className = 'resolution-scale';
                             const head = document.createElement('label');
@@ -29263,9 +29273,15 @@ public sealed partial class HtmlViews
                         : "The agent runs on the machine and listens on a port (default 7488). The token is what the agent's setup shows. What it offers (files, programs, the screen) is up to the agent.")}}</p>
                     <p><a href="https://github.com/Real-TTX/Matgate/releases/download/agent-latest/matgate-agent.exe" target="_blank" rel="noopener">{{(de ? "Agent für Windows herunterladen" : "Download the agent for Windows")}}</a>
                         <span class="muted">{{(de ? " - doppelklicken, Installieren; das Setup zeigt danach Port, Token und Fingerabdruck." : " - double-click, Install; the setup then shows port, token and fingerprint.")}}</span></p>
+                    <p>{{(de ? "Agent für macOS mit Fenster:" : "The agent for macOS, with a window:")}}
+                        <a href="https://github.com/Real-TTX/Matgate/releases/download/agent-latest/matgate-agent-osx-arm64.dmg" target="_blank" rel="noopener">{{(de ? "Apple-Chip" : "Apple chip")}}</a> ·
+                        <a href="https://github.com/Real-TTX/Matgate/releases/download/agent-latest/matgate-agent-osx-x64.dmg" target="_blank" rel="noopener">Intel</a>
+                        <span class="muted">{{(de
+                            ? " - öffnen, „Matgate Agent“ doppelklicken. Beim ersten Öffnen lehnt macOS die App ab (nicht von Apple beglaubigt): Systemeinstellungen > Datenschutz & Sicherheit > „Dennoch öffnen“. Danach am Mac „matgate-agent“ unter Bildschirm- & Systemaudioaufnahme und Bedienungshilfen einschalten - macOS fragt selbst."
+                            : " - open it, double-click Matgate Agent. The first time, macOS refuses the app (not notarised by Apple): System Settings > Privacy & Security > Open Anyway. Then switch on \"matgate-agent\" under Screen & System Audio Recording and Accessibility on the Mac - macOS asks.")}}</span></p>
                     <p class="muted">{{(de
-                        ? "Linux und macOS (Dateien und Terminals, als Dienst des Systems) - in einem Terminal auf dem Rechner, statt linux-x64 auch linux-arm64, osx-arm64 oder osx-x64:"
-                        : "Linux and macOS (files and terminals, as the system's service) - in a terminal on the machine; instead of linux-x64 also linux-arm64, osx-arm64 or osx-x64:")}}</p>
+                        ? "Linux und macOS ohne Fenster (als Dienst des Systems) - in einem Terminal auf dem Rechner, statt linux-x64 auch linux-arm64, osx-arm64 oder osx-x64:"
+                        : "Linux and macOS without a window (as the system's service) - in a terminal on the machine; instead of linux-x64 also linux-arm64, osx-arm64 or osx-x64:")}}</p>
                     <pre class="conn-code"><code>curl -fsSL -o matgate-agent https://github.com/Real-TTX/Matgate/releases/download/agent-latest/matgate-agent-linux-x64&#10;chmod +x matgate-agent &amp;&amp; sudo ./matgate-agent setup</code></pre>
                 </div>
             </section>

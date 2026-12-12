@@ -45,6 +45,7 @@ internal sealed unsafe class MacInput : IInputSink
     private readonly HashSet<int> _buttons = [];
     private IReadOnlyList<MacMonitor> _monitors = [];
     private long _monitorsAt;
+    private int _monitorsChanges = -1;
     private CGPoint _place;
     private long _lastClickAt;
     private CGPoint _lastClickPlace;
@@ -54,12 +55,14 @@ internal sealed unsafe class MacInput : IInputSink
     private int _wheelX;
 
     // False until somebody allowed it: then macOS drops what the agent sends.
-    public static bool Allowed => Mac.AXIsProcessTrusted() != 0;
+    public static bool Allowed => Mac.Trusted(ask: false);
 
     public void MoveTo(int x, int y)
     {
-        if (Environment.TickCount64 - _monitorsAt > 3000)
+        // Asked again every few seconds, and at once after the agent itself switched a monitor's mode.
+        if (Environment.TickCount64 - _monitorsAt > 3000 || _monitorsChanges != Volatile.Read(ref MacDisplay.Changes))
         {
+            _monitorsChanges = Volatile.Read(ref MacDisplay.Changes);
             _monitors = MacMonitors.List();
             _monitorsAt = Environment.TickCount64;
         }

@@ -380,7 +380,8 @@ internal static unsafe class UnixScreenProbe
             }
 
             Console.WriteLine("windows:  " + platform.Windows().List().Count);
-            return images > 0 && frames > 0 && keys > 0 ? 0 : 1;
+            var more = OperatingSystem.IsMacOS() ? MacProbe.Run(args) : 0;
+            return images > 0 && frames > 0 && keys > 0 && more == 0 ? 0 : 1;
         }
         catch (Exception exception) when (exception is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
         {

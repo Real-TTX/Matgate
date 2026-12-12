@@ -44,7 +44,7 @@ const GROUPS = [
   },
   {
     name: "Group 8 - an agent (updating it, its screen) and Matgate's own engine for RDP, VNC and SSH",
-    scripts: ["agent-update.js", "agent-screen.js", "agent-devices.js", "display.js", "text-input.js"],
+    scripts: ["agent-update.js", "agent-screen.js", "agent-devices.js", "agent-mac-hints.js", "display.js", "text-input.js"],
   },
   {
     name: "Group 9 - the key bar, the scale and the keyboard of a session, the connection form, fields on a phone",
@@ -82,6 +82,10 @@ const GROUPS = [
   {
     name: "Group 17 - Matgate on MatOS: the platform contract, the Terminal and the views SSH, Remote Desktop and VNC",
     scripts: ["matos-views.js", "matos-identity.js"],
+  },
+  {
+    name: "Group 18 - the size after 'bring it here', a desktop that keeps its size (a Mac over VNC)",
+    scripts: ["bring-here-size.js", "vnc-keeps-size.js"],
   },
 ];
 

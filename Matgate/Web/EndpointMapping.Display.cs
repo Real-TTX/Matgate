@@ -107,6 +107,10 @@ public static partial class EndpointMapping
         var resolution = query["resolution"].ToString() is { Length: > 0 and <= 16 } wantedResolution ? wantedResolution : "auto";
         var fitWidth = int.TryParse(query["fitWidth"], out var parsedWidth) ? Math.Clamp(parsedWidth, 0, 16384) : 0;
         var fitHeight = int.TryParse(query["fitHeight"], out var parsedHeight) ? Math.Clamp(parsedHeight, 0, 16384) : 0;
+        // The device pixels the whole picture covers in the window (zoom included): a remote desktop that cannot take
+        // the window's size gets a picture no larger than that.
+        var viewWidth = int.TryParse(query["viewWidth"], out var parsedViewWidth) ? Math.Clamp(parsedViewWidth, 0, 65536) : 0;
+        var viewHeight = int.TryParse(query["viewHeight"], out var parsedViewHeight) ? Math.Clamp(parsedViewHeight, 0, 65536) : 0;
         // How long this user's sessions keep running without a browser (Account -> Session); zero: not at all.
         var keep = SessionPreferences.KeepSessionTime(user!.Session);
 
@@ -132,6 +136,8 @@ public static partial class EndpointMapping
                     ["resolution"] = resolution,
                     ["fitWidth"] = fitWidth,
                     ["fitHeight"] = fitHeight,
+                    ["viewWidth"] = viewWidth,
+                    ["viewHeight"] = viewHeight,
                 }, default);
                 var listening = Task.Run(() => ForwardBrowserAsync(socket, running.Screen, watchOnly, context.RequestAborted));
                 await WatchScreenAsync(bridge, session, running, mine, listening, browser, keep);
@@ -157,6 +163,8 @@ public static partial class EndpointMapping
             Resolution = resolution,
             FitWidth = fitWidth,
             FitHeight = fitHeight,
+            ViewWidth = viewWidth,
+            ViewHeight = viewHeight,
         };
 
         var screen = bridge.Open(target);

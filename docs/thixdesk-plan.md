@@ -877,7 +877,7 @@ Anlass: Der Besitzer hat seinen eigenen PC (ThixDesk „Diesen PC freigeben“, 
 
 **Offen / nur auf echter Hardware zu sehen:** Verhalten von `CDS_UPDATEREGISTRY|CDS_NORESET` beim Ändern eines von mehreren Monitoren (Lage bleibt? Skalierung?), `WDA_EXCLUDEFROMCAPTURE` mit DXGI-Duplikation, physische Platzierung bei gemischter DPI, Hotspot-Korrektur gegen einen echten I-Balken, Sitzungswahl mit leerer Konsole und einer RDP-Sitzung, gedrehte Monitore (Bild und Maus noch falsch: DXGI liefert das Bild ungedreht – nicht umgesetzt), ein gemeinsames Bild „Alle Bildschirme“ (nicht umgesetzt: bräuchte mehrere Duplikationen und einen zusammengesetzten Puffer, passt nicht sauber in diesen Schritt).
 
-### Schritt 13 – Anonym verbinden (15 Minuten), Hauptserver desk.matcloud.info, Weiterleitungs-Knoten – **Kern umgesetzt (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.8.0, Agent 0.22.0, 12.12.2026), Clients, MatDesk und Betrieb offen**
+### Schritt 13 – Anonym verbinden (15 Minuten), Hauptserver desk.matcloud.info, Weiterleitungs-Knoten – **Kern umgesetzt (Matgate 0.77.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.9.0, Agent 0.23.0, 12.12.2026), Clients, MatDesk und Betrieb offen**
 
 Anlass: echte Testrunde am 11.12.2026 auf pc-terminal (ThixDesk 0.4.56, QuickDesk gegen desk.thixapps.de). Wer nur schnell helfen will, kommt
 mit ID und Kennwort nicht weiter: ThixDesk sagt „Dieser Computer ist bei desk.thixapps.de nicht angemeldet“. Wünsche des Besitzers (wörtlich):
@@ -973,7 +973,7 @@ Erst den Kern fertig und gemergt, dann die Clients (Lehre aus Schritt 11).
 
 #### Kern – so umgesetzt (12.12.2026; verbindlich für ThixDesk, QuickDesk und MatDesk)
 
-Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.8.0, Agent 0.22.0). Typen: `Mat.Remote.Contracts/Desk/DeskApi.cs`
+Branch `feature/desk-step13` (Matgate 0.77.0, Mat.Desk.Server 0.5.0, Mat.Agent 0.9.0, Agent 0.23.0). Typen: `Mat.Remote.Contracts/Desk/DeskApi.cs`
 (Block „step 13“), `DeskTypes.cs` (`DeskHello.Anonymous/Limit`, `DeskAccepted.Until`, `DeskOps.Relay/RelayFailed`), `DeskRelayTypes.cs` (alles Übrige).
 
 **Entschieden beim Bau:**
@@ -1011,7 +1011,7 @@ Branch `feature/desk-step13` (Matgate 0.76.0, Mat.Desk.Server 0.5.0, Mat.Agent 0
 
 **Rahmen:**
 - **Host-Features** im Agent-`hello` (`deskFeatures`): `anonymous` (liest `desk.hello.anonymous/limit`, zeigt „ANONYME VERBINDUNG“, beendet selbst nach der
-  Grenze) und `relay` (öffnet auf `desk.relay` ein Relay-Bein). Mat.Agent 0.8.0 nennt immer `viewmode` und `relay`, `anonymous` nur mit
+  Grenze) und `relay` (öffnet auf `desk.relay` ein Relay-Bein). Mat.Agent 0.9.0 nennt immer `viewmode` und `relay`, `anonymous` nur mit
   `DeskHostOptions.AllowAnonymous` (siehe oben), `permanent` nur mit beiden Rückrufen von Schritt 11 B.
 - **`desk.hello`** (Server/Knoten → Host): `viewer: "Anonym"`, `inviteOwner: false`, `anonymous: true`, `limit: 900`. Der Host nimmt die Grenze als
   1–900 s (fehlt, 0, negativ oder keine Zahl = 900); ohne `anonymous` übergeht er `limit` (unbegrenzt wie bisher).
