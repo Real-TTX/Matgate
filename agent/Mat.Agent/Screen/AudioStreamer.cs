@@ -14,7 +14,11 @@ public sealed class AudioStreamer : IDisposable
     public const int SampleRate = 48000;
     private const int FrameSamples = 960;
 
+    // NAudio 3.3 marks WasapiLoopbackCapture obsolete in favour of its recorder builder; the capture that was tested
+    // stays until the audio path moves over as a whole.
+#pragma warning disable CS0618
     private readonly WasapiLoopbackCapture _capture;
+#pragma warning restore CS0618
     private readonly IOpusEncoder? _opus;
     private readonly Action<byte[]> _send;
     private readonly float[] _frame = new float[FrameSamples * 2];
@@ -31,7 +35,9 @@ public sealed class AudioStreamer : IDisposable
     public AudioStreamer(bool opus, Action<byte[]> send)
     {
         _send = send;
+#pragma warning disable CS0618
         _capture = new WasapiLoopbackCapture();
+#pragma warning restore CS0618
         var format = _capture.WaveFormat;
         _channels = format.Channels;
         _rate = format.SampleRate;

@@ -40,6 +40,9 @@
     <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The DPI awareness stays in app.manifest: every process of this exe (service, screen helper, tray) is then
+         per-monitor aware from its first instruction, not only once WinForms starts; capture and input need real pixels. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationIcon>matgate-agent.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);AGENT_WINDOWS</DefineConstants>
   </PropertyGroup>

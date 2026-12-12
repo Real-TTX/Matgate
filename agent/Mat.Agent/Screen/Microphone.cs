@@ -169,7 +169,11 @@ public sealed class RecordingMicrophone(Action<string> report) : MicrophoneBase
 public sealed class MicrophonePlayer : MicrophoneBase
 {
     private readonly MMDevice _device;
+    // NAudio 3.3 marks WasapiOut obsolete in favour of WasapiPlayerBuilder; kept until the audio path moves over as a
+    // whole (see AudioStreamer).
+#pragma warning disable CS0618
     private readonly WasapiOut _output;
+#pragma warning restore CS0618
     private readonly BufferedWaveProvider _buffer;
     private readonly byte[] _bytes = new byte[5760 * 4];
 
@@ -183,7 +187,9 @@ public sealed class MicrophonePlayer : MicrophoneBase
         {
             DiscardOnBufferOverflow = true,
         };
+#pragma warning disable CS0618
         _output = new WasapiOut(_device, AudioClientShareMode.Shared, true, 40);
+#pragma warning restore CS0618
         _output.Init(_buffer);
         _output.Play();
     }
