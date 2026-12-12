@@ -503,6 +503,47 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
         Assert.Equal(ScreenEnded.TimeLimit, _memory.Log[0].EndReason);
     }
 
+    [Fact]
+    public async Task A_host_that_ends_the_session_at_its_own_limit_is_passed_on_once_and_journaled_as_time_limit()
+    {
+        _options.AnonymousLimit = TimeSpan.FromSeconds(3);
+        var (deskId, host) = await HostAsync();
+        var session = await SessionAsync(deskId);
+        using var viewer = await ViewerAsync(session);
+        await HandshakeAsync(host, viewer, session.Session, DateTimeOffset.UtcNow.AddSeconds(1));
+
+        // The host's timer is first: its screen.ended reaches the viewer, which leaves at once (as an app does) - before the server's own end.
+        await SendAsync(host, ScreenEnded.Op, new JsonObject { ["session"] = session.Session, ["reason"] = ScreenEnded.TimeLimit });
+        Assert.Equal(ScreenEnded.TimeLimit, (await ExpectAsync(viewer, ScreenEnded.Op)).Data!["reason"]!.GetValue<string>());
+        await viewer.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+        await ExpectAsync(host, "screen.close");
+        await Until(() => _memory.Log.Count == 1, "the journal");
+        Assert.Equal(ScreenEnded.TimeLimit, _memory.Log[0].EndReason);
+    }
+
+    [Fact]
+    public async Task When_the_host_ended_at_the_limit_the_servers_own_end_does_not_tell_the_viewer_a_second_time()
+    {
+        _options.AnonymousLimit = TimeSpan.FromSeconds(1);
+        var (deskId, host) = await HostAsync();
+        var session = await SessionAsync(deskId);
+        using var viewer = await ViewerAsync(session);
+        await HandshakeAsync(host, viewer, session.Session);
+
+        await SendAsync(host, ScreenEnded.Op, new JsonObject { ["session"] = session.Session, ["reason"] = ScreenEnded.TimeLimit });
+        Assert.Equal(ScreenEnded.TimeLimit, (await ExpectAsync(viewer, ScreenEnded.Op)).Data!["reason"]!.GetValue<string>());
+        // The viewer stays: the server ends the session at its limit and closes the socket - without a second screen.ended.
+        var frames = new List<string>();
+        while (await NextOrClosedAsync(viewer) is { } frame)
+        {
+            frames.Add(frame.Op);
+        }
+
+        Assert.DoesNotContain(ScreenEnded.Op, frames);
+        await Until(() => _memory.Log.Count == 1, "the journal");
+        Assert.Equal(ScreenEnded.TimeLimit, _memory.Log[0].EndReason);
+    }
+
     // ---- tickets
 
     private DeskTicket Ticket(string session, string role = DeskTicketRoles.Viewer, string node = DeskTickets.CoordinatorNode, DateTimeOffset? expires = null) => new()
@@ -671,6 +712,23 @@ public sealed class DeskAnonymousTests : IAsyncLifetime
 
         Assert.Equal(DeskDeniedReasons.Gone, (await ExpectAsync(viewer, DeskOps.Denied)).Data!["reason"]!.GetValue<string>());
         await Until(() => !Registry.HasSession(deskId), "the host to be free");
+    }
+
+    [Fact]
+    public async Task A_viewer_that_comes_to_the_node_after_the_host_could_not_is_let_go_at_once()
+    {
+        await StartNodeAsync();
+        var (deskId, attach) = await HostAsync();
+        var session = await SessionAsync(deskId);
+        await ExpectAsync(attach, DeskOps.Relay);
+
+        await SendAsync(attach, DeskOps.RelayFailed, new JsonObject { ["session"] = session.Session, ["reason"] = "unreachable" });
+        await Until(() => !Registry.HasSession(deskId), "the host to be free");
+        // The node hears of it with its next heartbeat (every 200 ms here); a viewer that comes after that does not wait until its ticket runs out.
+        await Task.Delay(TimeSpan.FromMilliseconds(600));
+        using var viewer = await ViewerAsync(session);
+        Assert.Equal(DeskDeniedReasons.Gone, (await ExpectAsync(viewer, DeskOps.Denied)).Data!["reason"]!.GetValue<string>());
+        await ClosedAsync(viewer);
     }
 
     [Fact]

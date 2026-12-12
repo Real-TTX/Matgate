@@ -57,7 +57,11 @@ public sealed class DeskRelayNode
     private readonly DeskRegistry _registry;
     private readonly DeskRelay _relay;
     private readonly DeskTicketGate _gate;
+    // A session the coordinator ended before any of its sockets came is remembered this long (longer than a ticket lives).
+    private static readonly TimeSpan ClosedKept = DeskApi.TicketLifetime * 2;
+
     private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _closed = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _soon = new(0, 1);
     private byte[]? _publicKey;
 
@@ -99,6 +103,20 @@ public sealed class DeskRelayNode
         if (ticket.Role == DeskTicketRoles.Viewer && (request = DeskEndpoints.ScreenRequest(context.Request.Query, session, ticket.Mode)) is null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        if (_closed.ContainsKey(session))
+        {
+            // The coordinator gave the session up before this socket came: the viewer is told so (as for a host that went away), the host is refused.
+            if (ticket.Role == DeskTicketRoles.Viewer)
+            {
+                using var gone = await context.WebSockets.AcceptWebSocketAsync();
+                await DeskSockets.DenyAsync(gone, session, DeskDeniedReasons.Gone);
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
 
@@ -198,7 +216,18 @@ public sealed class DeskRelayNode
         {
             slot.Stop.Request(reason);
             slot.Cancel();
+            return;
         }
+
+        // Nobody has come for it yet (the host could not open its leg - desk.relayFailed - and the viewer is still on its way): the coordinator gave the session up, so a socket
+        // that comes for it later is let go at once instead of waiting until its ticket runs out. Kept no longer than a ticket could still count.
+        var now = _options.Clock();
+        foreach (var old in _closed.Where(entry => now - entry.Value > ClosedKept))
+        {
+            _closed.TryRemove(old);
+        }
+
+        _closed[session] = now;
     }
 
     private void HeartbeatSoon()

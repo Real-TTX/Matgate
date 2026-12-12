@@ -297,7 +297,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             entry.Mode = state.StartMode ?? state.Requested;
             entry.ControlGranted = state.ControlGranted;
             // Why it ended is written where it matters (anonymous sessions, those of a node) or when the server ended it; a line of a signed-in viewer looks as it always did.
-            var reason = state.EndReason ?? (entry.Outcome != Accepted ? entry.Outcome : state.HostGone ? DeskDeniedReasons.Gone : "closed");
+            var reason = state.EndReason ?? state.HostEndReason ?? (entry.Outcome != Accepted ? entry.Outcome : state.HostGone ? DeskDeniedReasons.Gone : "closed");
             if (terms.Anonymous || terms.Node is not null || state.EndReason is not null)
             {
                 entry.EndReason = reason;
@@ -357,7 +357,12 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
             return;
         }
 
-        queue.Post(new AgentFrame { Kind = "evt", Op = ScreenEnded.Op, Data = new JsonObject { ["session"] = session, ["reason"] = reason } });
+        // The host counts the limit too and is usually a moment earlier: the viewer has its screen.ended already and is not told twice.
+        if (reason != state.HostEndReason)
+        {
+            queue.Post(new AgentFrame { Kind = "evt", Op = ScreenEnded.Op, Data = new JsonObject { ["session"] = session, ["reason"] = reason } });
+        }
+
         await EndAsync(queue, reading);
     }
 
@@ -555,6 +560,7 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
     {
         private volatile string _mode = DeskModes.Control;
         private string? _endReason;
+        private string? _hostEndReason;
         private volatile bool _hostGone;
 
         // Step 13: how long the session may run from desk.accepted (null: no limit), by which clock, the registry's entry of it (for its end on the pages) and who wants to know the end.
@@ -576,6 +582,11 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
         public bool HostGone => _hostGone;
 
         public bool TryEnd(string reason) => Interlocked.CompareExchange(ref _endReason, reason, null) is null;
+
+        // Step 13: the host ended a limited session itself (its screen.ended said time_limit) - the journal names that, not "closed", when the viewer leaves before the server's own end.
+        public string? HostEndReason => Volatile.Read(ref _hostEndReason);
+
+        public void HostEnded(string reason) => Interlocked.CompareExchange(ref _hostEndReason, reason, null);
 
         public void MarkHostGone() => _hostGone = true;
 
@@ -741,6 +752,11 @@ public sealed class DeskRelay(DeskRegistry registry, DeskSettingsStore settings,
                 default:
                     if (frame.Op.StartsWith("screen.", StringComparison.Ordinal) && decision.Result == Accepted)
                     {
+                        if (frame.Op == ScreenEnded.Op && state.Limit is not null && SafeText(frame, "reason") == ScreenEnded.TimeLimit)
+                        {
+                            state.HostEnded(ScreenEnded.TimeLimit);
+                        }
+
                         queue.Post(frame);
                     }
 

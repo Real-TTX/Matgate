@@ -29,6 +29,7 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "matgate-deskhost-" + Guid.NewGuid().ToString("N"));
     private readonly List<CancellationTokenSource> _stops = [];
+    private readonly List<Func<Task>> _cleanups = [];
     private WebApplication _app = null!;
     private ServerServices.JsonDataStore _store = null!;
     private ServerDesk.AppDeviceStore _devices = null!;
@@ -72,6 +73,12 @@ public sealed partial class DeskHostEndToEndTests : IAsyncLifetime
         foreach (var stop in _stops)
         {
             stop.Cancel();
+        }
+
+        // What a test started next to Matgate (a relay node) goes first.
+        foreach (var cleanup in _cleanups)
+        {
+            await cleanup();
         }
 
         await _app.StopAsync();
